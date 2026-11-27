@@ -14,6 +14,11 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `Server::run_http()` takes `HttpRunOptions` (loop threads, `on_start`,
   `on_drain_start`, `on_shutdown`, drain and shutdown timeouts), and the session
   manager gains `drain()` and `get_executor()`.
+- `Server::set_deprecation_handler()`, `ClientOptions::deprecation_handler` and
+  `OAuthAuthorizationConfig::deprecation_handler` receive a notice when the
+  object first uses a deprecated feature.
+- `mcp::constants::include_context` names the values of `includeContext`;
+  `g_THIS_SERVER` and `g_ALL_SERVERS` are deprecated.
 
 ### Changed
 
@@ -22,6 +27,14 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - The client parses each message it receives once, with the fast JSON parser
   the servers use, and hands each response's result to the caller without
   copying it.
+- Without a handler, the first use of a deprecated protocol feature prints one
+  line on standard error; setting `MCP_SILENCE_DEPRECATION_NOTICES` stops it.
+
+### Deprecated
+
+- The APIs of Roots, Sampling, Logging, dynamic client registration and
+  `includeContext` other than `"none"` carry `[[deprecated]]`, citing the
+  proposal and earliest removal.
 
 ### Fixed
 
@@ -31,6 +44,12 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `HttpClientTransport` retries a 2026-07-28 call after the header-mismatch error
   (-32020) only when it comes with status 400; with another status, the error
   reaches the caller.
+
+### Migrating from 0.4.0
+
+- A build that treats warnings as errors and uses a deprecated feature defines
+  `MCP_DISABLE_DEPRECATION_ATTRIBUTES`, or moves to the migration path the
+  warning names.
 
 ## [0.4.0] - 2026-11-26
 

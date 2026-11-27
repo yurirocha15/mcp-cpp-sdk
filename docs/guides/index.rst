@@ -12,3 +12,4 @@ Guides
    tls
    deployment
    older-protocols
+   deprecations
