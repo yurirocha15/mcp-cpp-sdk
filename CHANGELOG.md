@@ -51,6 +51,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - Over Streamable HTTP, a message that belongs to no request and that no stream
   can carry waits for its 2025-11-25 or earlier session's first GET stream, up
   to the queue and byte limits.
+- An open GET event stream gives back its `HttpConnectionLimits::max_requests`
+  place once its response head is written; `max_connections` and the session
+  limit bound open streams.
 
 ### Deprecated
 
