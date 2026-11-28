@@ -79,6 +79,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `HttpClientTransport` retries a 2026-07-28 call after the header-mismatch error
   (-32020) only when it comes with status 400; with another status, the error
   reaches the caller.
+- Questions a 2026-07-28 handler asks at the same time share one
+  `input_required` result also on the handler executor, where one asked a moment
+  later could miss the round.
 
 ### Migrating from 0.4.0
 
