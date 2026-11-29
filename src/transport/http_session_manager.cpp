@@ -150,8 +150,9 @@ struct SessionRuntime {
     SseEventList get_events;
     std::uint64_t get_generation{0};
     /// Messages sent while no GET stream was open and no request waited, for the stream the first
-    /// GET opens.
+    /// GET opens, and the bytes they hold.
     std::vector<std::string> held_get_messages;
+    std::size_t held_get_bytes{0};
     /// The session is over, and so are its streams.
     bool ended{false};
 
@@ -693,11 +694,12 @@ struct StreamableHttpSessionManager::Impl {
             session_strand,
             [weak_runtime, json_only = json_only_mode_,
              max_queued = stream_options_.max_queued_notifications,
+             max_queued_bytes = stream_options_.max_queued_bytes,
              counters = stream_counters_](std::string message, const std::string* related_request) {
                 if (auto session = weak_runtime.lock()) {
-                    dispatch_response_to_pending(session.get(), std::move(message),
-                                                 json_only->load(std::memory_order_acquire),
-                                                 related_request, max_queued, *counters);
+                    dispatch_response_to_pending(
+                        session.get(), std::move(message), json_only->load(std::memory_order_acquire),
+                        related_request, max_queued, max_queued_bytes, *counters);
                 }
             },
             [weak_runtime] {
@@ -1927,6 +1929,12 @@ struct StreamableHttpSessionManager::Impl {
                 co_return detail_session_mgr::make_error_response(
                     request, http::status::conflict, "This session already has a GET stream");
             }
+            // The stream holds its own copy of what was kept for it until the client has read it,
+            // so the copy counts against what requests may hold.
+            if (!bytes.grow_to(2 * session->held_get_bytes)) {
+                co_return detail_session_mgr::make_error_response(
+                    request, http::status::service_unavailable, "Server busy");
+            }
             if (session->get_stream.empty()) {
                 session->get_stream = std::to_string(++session->streams);
             }
@@ -1945,6 +1953,7 @@ struct StreamableHttpSessionManager::Impl {
                 legacy->replay.emplace_back(std::move(id), std::move(held));
             }
             session->held_get_messages.clear();
+            session->held_get_bytes = 0;
         }
         legacy->session = std::move(session);
         co_return legacy;
@@ -1960,10 +1969,12 @@ struct StreamableHttpSessionManager::Impl {
     /// only POST waiting. With several waiting it travels on the stream of the next response, and
     /// with none waiting it is held for the stream the first GET opens.
     /// Every event is stored in the event store, so a resume finds it; a connection serving the
-    /// stream also gets it, up to @p max_queued not yet written.
+    /// stream also gets it, up to @p max_queued not yet written. A message held for the first GET
+    /// counts against @p max_queued and @p max_queued_bytes too.
     static void dispatch_response_to_pending(detail_session_mgr::SessionRuntime* session,
                                              std::string message, bool json_only,
                                              const std::string* related_request, std::size_t max_queued,
+                                             std::size_t max_queued_bytes,
                                              detail::StreamCounters& counters) {
         // Routing needs only the id and whether a result or error is present, so the message is
         // scanned rather than parsed; the id alone is parsed, to key it as its request was keyed.
@@ -2044,7 +2055,10 @@ struct StreamableHttpSessionManager::Impl {
                     send_on(session->pending_responses.begin()->second, std::move(message));
                 } else if (!session->pending_responses.empty()) {
                     session->unassigned_stream_events.push_back(std::move(message));
-                } else if (session->held_get_messages.size() < max_queued) {
+                } else if (session->held_get_messages.size() < max_queued &&
+                           message.size() <= max_queued_bytes &&
+                           session->held_get_bytes <= max_queued_bytes - message.size()) {
+                    session->held_get_bytes += message.size();
                     session->held_get_messages.push_back(std::move(message));
                 } else {
                     counters.dropped_notifications.fetch_add(1, std::memory_order_relaxed);

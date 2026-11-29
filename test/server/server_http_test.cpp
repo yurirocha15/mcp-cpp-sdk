@@ -171,6 +171,43 @@ unsigned status_with_origin(uint16_t port, const std::string& origin) {
     return resp.result_int();
 }
 
+/// Opens the GET stream of @p session_id and reads it until @p until arrives, calling @p once_open
+/// when the stream has opened. The stream is still open when the call returns; the guard ends a read
+/// whose text never comes.
+std::string read_get_stream(uint16_t port, const std::string& session_id,
+                            const std::function<void()>& once_open, const std::string& until) {
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    http::request<http::empty_body> get{http::verb::get, "/mcp", 11};
+    get.set(http::field::host, "127.0.0.1");
+    get.set(http::field::accept, "text/event-stream");
+    get.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+    get.set("MCP-Session-Id", session_id);
+    http::write(stream, get);
+    std::string received;
+    std::array<char, 4096> chunk{};
+    bool opened = false;
+    stream.expires_after(g_hang_guard);
+    std::function<void()> read_more = [&] {
+        stream.async_read_some(asio::buffer(chunk), [&](beast::error_code error, std::size_t count) {
+            received.append(chunk.data(), count);
+            if (!opened && received.find("\r\n\r\n") != std::string::npos) {
+                opened = true;
+                once_open();
+            }
+            if (!error && received.find(until) == std::string::npos) {
+                read_more();
+            }
+        });
+    };
+    read_more();
+    client_ctx.run();
+    beast::error_code ignored;
+    stream.socket().close(ignored);
+    return received;
+}
+
 // Stops the server with stop() and joins its thread when a test ends before its own join. stop()
 // does nothing until the run has started, so it is repeated until the thread has finished.
 class StopGuard {
@@ -941,6 +978,98 @@ TEST_F(ServerHttpTest, ElicitationCompleteWaitsForTheGetStreamOfASessionWithoutO
     stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
     server_->stop();
     server_thread.join();
+}
+
+// Messages held for a session's first GET stream are limited by max_queued_bytes, as the other
+// queued notifications are: what does not fit is dropped.
+TEST_F(ServerHttpTest, MessagesHeldForTheFirstGetStreamAreLimitedInBytes) {
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0, [](mcp::StreamableHttpSessionManager& http) {
+            mcp::StreamOptions options;
+            options.max_queued_bytes = 4096;
+            http.set_stream_options(options);
+        });
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+
+    const std::string payload(1000, 'x');
+    for (int i = 0; i < 8; ++i) {
+        server_->sync().notify("custom/blob", nlohmann::json{{"i", i}, {"blob", payload}});
+    }
+    // The stream carries what was held first, then the marker sent once it is open.
+    const auto received = read_get_stream(
+        port, session_id, [&] { server_->sync().notify("custom/done"); }, "custom/done");
+    std::size_t held = 0;
+    for (auto at = received.find("custom/blob"); at != std::string::npos;
+         at = received.find("custom/blob", at + 1)) {
+        ++held;
+    }
+    EXPECT_NE(received.find("custom/done"), std::string::npos) << received;
+    EXPECT_GE(held, 1U);
+    EXPECT_LE(held * payload.size(), 4096U);
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    server_->stop();
+    server_thread.join();
+}
+
+// A message related to a request that does not stream is not the GET stream's to carry: the
+// specification asks the GET stream for messages unrelated to a running request.
+TEST_F(ServerHttpTest, RelatedMessageOfARequestThatDoesNotStreamIsNotHeldForTheGetStream) {
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "report", "Reports progress", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& ctx, nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            co_await ctx.report_progress(1, 2);
+            co_return nlohmann::json{{"done", true}};
+        });
+    asio::io_context io;
+    auto work = asio::make_work_guard(io);
+    auto transport = std::make_shared<mcp::HttpServerTransport>(io.get_executor(), "127.0.0.1", 0);
+    mcp_test::spawn_detached(io, transport->listen());
+    mcp_test::spawn_detached(
+        io, [&]() -> mcp::Task<void> { co_await server_->run(transport, io.get_executor()); });
+    std::thread loop([&] { io.run(); });
+    ASSERT_TRUE(eventually([&] { return transport->port() != 0; }));
+    const auto port = transport->port();
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+    // The request names a progress token and does not accept an event stream, so its answer is plain
+    // JSON and its progress has no stream of its own.
+    auto call = make_tool_call_request("2", "report", nlohmann::json::object());
+    call["params"]["_meta"] = {{"progressToken", "p1"}};
+    const auto answered = send_json_rpc(stream, call, session_id);
+    EXPECT_NE(answered.body().find("\"done\""), std::string::npos) << answered.body();
+
+    const auto received = read_get_stream(
+        port, session_id,
+        [&] { asio::post(io, [&] { mcp_test::spawn_detached(io, server_->notify("custom/done")); }); },
+        "custom/done");
+    EXPECT_NE(received.find("custom/done"), std::string::npos) << received;
+    EXPECT_EQ(received.find("notifications/progress"), std::string::npos) << received;
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    asio::post(io, [&] { transport->close(); });
+    work.reset();
+    loop.join();
 }
 
 // A UrlElicitationRequired that names an id another session has in progress fails the request and

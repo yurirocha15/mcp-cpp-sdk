@@ -500,8 +500,8 @@ struct HttpServerTransport::Impl {
 
     /// Sends a message other than a response: on the stream of the request it relates to while
     /// that request waits on one, else on the GET stream, else on the stream of the only request
-    /// waiting on one. With none of these it waits for the next GET stream, and is dropped when
-    /// nothing streams.
+    /// waiting on one. With none of these, a message that relates to no request waits for
+    /// the session's first GET stream, and one that relates to a request is dropped.
     void route_event(std::string message, const std::string* related_request) {
         if (json_only_.load(std::memory_order_acquire) || !session_active ||
             session_ended_awaiting_next) {
@@ -540,7 +540,8 @@ struct HttpServerTransport::Impl {
                 get_events.emplace_back(std::move(event_id), std::move(message));
                 get_timer->cancel();
             }
-        } else if (streaming == 0 && held_get_messages.size() < g_max_queued_events) {
+        } else if (related_request == nullptr && streaming == 0 &&
+                   held_get_messages.size() < g_max_queued_events) {
             held_get_messages.push_back(std::move(message));
         }
     }
