@@ -1024,6 +1024,181 @@ TEST_F(ServerHttpTest, MessagesHeldForTheFirstGetStreamAreLimitedInBytes) {
     server_thread.join();
 }
 
+namespace {
+
+/// The count of @p needle in @p text.
+std::size_t count_of(const std::string& text, const std::string& needle) {
+    std::size_t count = 0;
+    for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
+        ++count;
+    }
+    return count;
+}
+
+/// The GET stream of a session, kept open for the test to read from.
+class OpenGetStream {
+   public:
+    OpenGetStream(uint16_t port, const std::string& session_id) : stream_(ctx_) {
+        connect_when_listening(stream_, port);
+        http::request<http::empty_body> get{http::verb::get, "/mcp", 11};
+        get.set(http::field::host, "127.0.0.1");
+        get.set(http::field::accept, "text/event-stream");
+        get.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+        get.set("MCP-Session-Id", session_id);
+        http::write(stream_, get);
+    }
+
+    /// Reads until @p until has arrived, or the guard ends the read; returns all that arrived.
+    std::string read_until(const std::string& until) {
+        std::array<char, 65536> chunk{};
+        stream_.expires_after(g_hang_guard);
+        std::function<void()> read_more = [&] {
+            stream_.async_read_some(asio::buffer(chunk),
+                                    [&](beast::error_code error, std::size_t count) {
+                                        received_.append(chunk.data(), count);
+                                        if (!error && received_.find(until) == std::string::npos) {
+                                            read_more();
+                                        }
+                                    });
+        };
+        ctx_.restart();
+        read_more();
+        ctx_.run();
+        return received_;
+    }
+
+   private:
+    asio::io_context ctx_;
+    beast::tcp_stream stream_;
+    std::string received_;
+};
+
+}  // namespace
+
+// Messages held for a session's first GET stream count against the connection budget, which the
+// GET then takes over: the GET opens whenever what was held fits.
+TEST_F(ServerHttpTest, TheFirstGetStreamOpensWithMessagesHeldWithinTheBudget) {
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0, [](mcp::StreamableHttpSessionManager& http) {
+            mcp::HttpConnectionLimits limits;
+            limits.max_request_bytes = std::size_t{1024} * 1024;
+            http.set_connection_limits(limits);
+        });
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+
+    const std::string payload(100 * 1000, 'x');
+    for (int i = 0; i < 6; ++i) {
+        server_->sync().notify("custom/blob", nlohmann::json{{"i", i}, {"blob", payload}});
+    }
+    const auto received = read_get_stream(
+        port, session_id, [&] { server_->sync().notify("custom/done"); }, "custom/done");
+    EXPECT_EQ(received.rfind("HTTP/1.1 200", 0), 0U) << received.substr(0, 200);
+    EXPECT_EQ(count_of(received, "custom/blob"), 6U);
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    server_->stop();
+    server_thread.join();
+}
+
+// The bytes of messages held for the first GET stream are given back once the stream has written
+// them, so an open GET stream does not keep a request from fitting the budget.
+TEST_F(ServerHttpTest, AnOpenGetStreamDoesNotKeepTheBytesItReplayedCharged) {
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0, [](mcp::StreamableHttpSessionManager& http) {
+            mcp::HttpConnectionLimits limits;
+            limits.max_request_bytes = std::size_t{3} * 1024 * 1024;
+            http.set_connection_limits(limits);
+        });
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+    const nlohmann::json big_ping = {{"jsonrpc", "2.0"},
+                                     {"id", "p"},
+                                     {"method", "ping"},
+                                     {"params", {{"pad", std::string(1100 * 1000, 'y')}}}};
+    ASSERT_EQ(send_json_rpc(stream, big_ping, session_id).result_int(), 200U);
+
+    const std::string payload(100 * 1000, 'x');
+    for (int i = 0; i < 10; ++i) {
+        server_->sync().notify("custom/blob", nlohmann::json{{"i", i}, {"blob", payload}});
+    }
+    OpenGetStream get_stream(port, session_id);
+    server_->sync().notify("custom/done");
+    const auto received = get_stream.read_until("custom/done");
+    EXPECT_EQ(received.rfind("HTTP/1.1 200", 0), 0U) << received.substr(0, 200);
+    EXPECT_EQ(count_of(received, "custom/blob"), 10U);
+    // The stream is still open.
+    EXPECT_EQ(send_json_rpc(stream, big_ping, session_id).result_int(), 200U);
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    server_->stop();
+    server_thread.join();
+}
+
+// A message the connection budget cannot hold is dropped as it is sent, not held, so the first GET
+// stream still opens with what was held.
+TEST_F(ServerHttpTest, MessagesHeldForTheFirstGetStreamAreDroppedWhenTheBudgetCannotHoldThem) {
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0, [](mcp::StreamableHttpSessionManager& http) {
+            mcp::HttpConnectionLimits limits;
+            limits.max_request_bytes = std::size_t{300} * 1024;
+            http.set_connection_limits(limits);
+        });
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+
+    const std::string payload(100 * 1000, 'x');
+    for (int i = 0; i < 6; ++i) {
+        server_->sync().notify("custom/blob", nlohmann::json{{"i", i}, {"blob", payload}});
+    }
+    const auto received = read_get_stream(
+        port, session_id, [&] { server_->sync().notify("custom/done"); }, "custom/done");
+    EXPECT_EQ(received.rfind("HTTP/1.1 200", 0), 0U) << received.substr(0, 200);
+    const auto held = count_of(received, "custom/blob");
+    EXPECT_GE(held, 1U);
+    EXPECT_LE(held * payload.size(), std::size_t{300} * 1024);
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    server_->stop();
+    server_thread.join();
+}
+
 // A message related to a request that does not stream is not the GET stream's to carry: the
 // specification asks the GET stream for messages unrelated to a running request.
 TEST_F(ServerHttpTest, RelatedMessageOfARequestThatDoesNotStreamIsNotHeldForTheGetStream) {

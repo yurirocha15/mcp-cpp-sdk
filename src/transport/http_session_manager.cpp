@@ -116,6 +116,8 @@ struct LegacyStream {
     std::optional<std::chrono::milliseconds> retry;
     /// Opens the stream at once rather than at its first event, as a GET does.
     bool open_at_once{false};
+    /// The bytes of `replay` that the request's budget lease holds, given back once written.
+    std::size_t replay_charge{0};
 };
 
 struct SessionRuntime {
@@ -150,9 +152,10 @@ struct SessionRuntime {
     SseEventList get_events;
     std::uint64_t get_generation{0};
     /// Messages sent while no GET stream was open and no request waited, for the stream the first
-    /// GET opens, and the bytes they hold.
+    /// GET opens, and the bytes they hold, which are counted in `budget`.
     std::vector<std::string> held_get_messages;
     std::size_t held_get_bytes{0};
+    std::shared_ptr<detail::HttpListenerBudget> budget;
     /// The session is over, and so are its streams.
     bool ended{false};
 
@@ -179,6 +182,14 @@ struct SessionRuntime {
     explicit SessionRuntime(std::string id, std::size_t event_store_capacity =
                                                 mcp::constants::event_store::g_DEFAULT_CAPACITY)
         : session_id(std::move(id)), event_store(event_store_capacity) {}
+
+    SessionRuntime(const SessionRuntime&) = delete;
+    SessionRuntime& operator=(const SessionRuntime&) = delete;
+    ~SessionRuntime() {
+        if (budget && held_get_bytes != 0) {
+            budget->bytes.fetch_sub(held_get_bytes, std::memory_order_relaxed);
+        }
+    }
 
     [[nodiscard]] std::string protocol_version() const {
         std::scoped_lock lock(protocol_mutex);
@@ -394,7 +405,8 @@ struct StreamableHttpSessionManager::Impl {
     SessionLimits session_limits;
     /// Guarded by configuration_mutex_.
     HttpConnectionLimits connection_limits_;
-    detail::HttpListenerBudget budget_;
+    std::shared_ptr<detail::HttpListenerBudget> budget_ =
+        std::make_shared<detail::HttpListenerBudget>();
     // Answers every 2026-07-28 request, which belongs to no session. Built from the factory on the
     // first one unless set_modern_server() supplied it, so a peer that needs no session cannot make
     // the factory run per request.
@@ -429,6 +441,7 @@ struct StreamableHttpSessionManager::Impl {
           acceptor(listener_strand),
           factory(std::move(factory_arg)),
           event_store_capacity(capacity) {
+        budget_->bytes_limit.store(connection_limits_.max_request_bytes, std::memory_order_relaxed);
         detail::open_http_acceptor(acceptor, host, port);
 
         boost::system::error_code ec;
@@ -687,6 +700,7 @@ struct StreamableHttpSessionManager::Impl {
         auto runtime =
             std::make_shared<detail_session_mgr::SessionRuntime>(session_id, event_store_capacity);
         runtime->principal = std::move(principal);
+        runtime->budget = budget_;
         // What the server writes is routed as it is written; the pipe holds the session weakly,
         // so a session the client ended routes nothing more.
         const std::weak_ptr<detail_session_mgr::SessionRuntime> weak_runtime = runtime;
@@ -897,7 +911,7 @@ struct StreamableHttpSessionManager::Impl {
             token_scopes.reset();
             auto parser = detail::make_request_parser(header_arena);
             parser.body_limit(max_request_body_bytes_);
-            detail::BudgetLease bytes(budget_.bytes, limits.max_request_bytes);
+            detail::BudgetLease bytes(budget_->bytes, limits.max_request_bytes);
             if (client_finished_sending) {
                 if (!co_await detail::read_buffered_request(stream, request_buffer, parser, bytes,
                                                             refuse)) {
@@ -922,7 +936,7 @@ struct StreamableHttpSessionManager::Impl {
                 break;
             }
 
-            detail::BudgetLease slot(budget_.requests, limits.max_requests);
+            detail::BudgetLease slot(budget_->requests, limits.max_requests);
             if (!slot.grow_to(1)) {
                 auto busy = detail_session_mgr::make_error_response(
                     request, http::status::service_unavailable, "Too many requests");
@@ -965,7 +979,7 @@ struct StreamableHttpSessionManager::Impl {
                 if ((*legacy)->request_key.empty()) {
                     begin_stream(connection);
                 }
-                if (!co_await serve_legacy_stream(stream, request, *legacy)) {
+                if (!co_await serve_legacy_stream(stream, request, *legacy, bytes)) {
                     break;
                 }
                 continue;
@@ -1359,7 +1373,8 @@ struct StreamableHttpSessionManager::Impl {
     ///
     /// @return Whether the connection may carry another request.
     Task<bool> serve_legacy_stream(Connection& stream, const detail::IncomingRequest& request,
-                                   std::shared_ptr<detail_session_mgr::LegacyStream> legacy) const {
+                                   std::shared_ptr<detail_session_mgr::LegacyStream> legacy,
+                                   detail::BudgetLease& bytes) const {
         auto& session = *legacy->session;
         const bool get_stream = legacy->request_key.empty();
         SseEventList events = std::move(legacy->replay);
@@ -1469,7 +1484,9 @@ struct StreamableHttpSessionManager::Impl {
                                              std::exchange(legacy->retry, std::nullopt));
                 }
                 events.clear();
-                if (!co_await write_chunk(stream, text)) {
+                const bool written = co_await write_chunk(stream, text);
+                bytes.give_back(std::exchange(legacy->replay_charge, 0));
+                if (!written) {
                     detach_stream(*legacy);
                     co_return false;
                 }
@@ -1929,12 +1946,6 @@ struct StreamableHttpSessionManager::Impl {
                 co_return detail_session_mgr::make_error_response(
                     request, http::status::conflict, "This session already has a GET stream");
             }
-            // The stream holds its own copy of what was kept for it until the client has read it,
-            // so the copy counts against what requests may hold.
-            if (!bytes.grow_to(2 * session->held_get_bytes)) {
-                co_return detail_session_mgr::make_error_response(
-                    request, http::status::service_unavailable, "Server busy");
-            }
             if (session->get_stream.empty()) {
                 session->get_stream = std::to_string(++session->streams);
             }
@@ -1953,10 +1964,30 @@ struct StreamableHttpSessionManager::Impl {
                 legacy->replay.emplace_back(std::move(id), std::move(held));
             }
             session->held_get_messages.clear();
-            session->held_get_bytes = 0;
+            // The held messages' charge moves to this request until they are written.
+            bytes.adopt(session->held_get_bytes);
+            legacy->replay_charge = std::exchange(session->held_get_bytes, 0);
         }
         legacy->session = std::move(session);
         co_return legacy;
+    }
+
+    /// Whether @p message may be held for the session's first GET stream, charging it to the
+    /// connection budget when it may. The caller holds the session's response_mutex.
+    static bool hold_for_first_get(detail_session_mgr::SessionRuntime& session,
+                                   const std::string& message, std::size_t max_queued,
+                                   std::size_t max_queued_bytes) {
+        if (session.held_get_messages.size() >= max_queued || message.size() > max_queued_bytes ||
+            session.held_get_bytes > max_queued_bytes - message.size()) {
+            return false;
+        }
+        detail::BudgetLease charge(session.budget->bytes,
+                                   session.budget->bytes_limit.load(std::memory_order_relaxed));
+        if (!charge.grow_to(message.size())) {
+            return false;
+        }
+        session.held_get_bytes += charge.keep();
+        return true;
     }
 
     static void signal_timer(const std::shared_ptr<boost::asio::steady_timer>& timer) {
@@ -2055,10 +2086,7 @@ struct StreamableHttpSessionManager::Impl {
                     send_on(session->pending_responses.begin()->second, std::move(message));
                 } else if (!session->pending_responses.empty()) {
                     session->unassigned_stream_events.push_back(std::move(message));
-                } else if (session->held_get_messages.size() < max_queued &&
-                           message.size() <= max_queued_bytes &&
-                           session->held_get_bytes <= max_queued_bytes - message.size()) {
-                    session->held_get_bytes += message.size();
+                } else if (hold_for_first_get(*session, message, max_queued, max_queued_bytes)) {
                     session->held_get_messages.push_back(std::move(message));
                 } else {
                     counters.dropped_notifications.fetch_add(1, std::memory_order_relaxed);
@@ -2209,6 +2237,7 @@ void StreamableHttpSessionManager::set_connection_limits(const HttpConnectionLim
     }
     std::scoped_lock lock(impl_->configuration_mutex_);
     impl_->connection_limits_ = limits;
+    impl_->budget_->bytes_limit.store(limits.max_request_bytes, std::memory_order_relaxed);
 }
 
 void StreamableHttpSessionManager::set_bearer_token_validator(BearerTokenValidator validator) {
@@ -2524,9 +2553,9 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
 
         const auto max_connections =
             detail::resolved_max_connections(impl->current_connection_limits().max_connections);
-        if (impl->budget_.connections.fetch_add(1, std::memory_order_relaxed) >= max_connections) {
+        if (impl->budget_->connections.fetch_add(1, std::memory_order_relaxed) >= max_connections) {
             // Closed at once, so the descriptor is free again for a connection that can be served.
-            impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+            impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
             boost::system::error_code ignored;
             (void)socket.close(ignored);
             continue;
@@ -2534,7 +2563,7 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
         boost::system::error_code endpoint_error;
         const auto protocol = socket.local_endpoint(endpoint_error).protocol();
         if (endpoint_error) {
-            impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+            impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
             boost::system::error_code ignored;
             (void)socket.close(ignored);
             continue;
@@ -2545,7 +2574,7 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
             if (!detail::take_handshake_slot(impl->pending_handshakes_, limit)) {
                 // As past the connection limit: a client that never finishes its handshake must
                 // not keep others from being accepted.
-                impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+                impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
                 boost::system::error_code ignored;
                 (void)socket.close(ignored);
                 continue;
@@ -2559,7 +2588,7 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
                              std::move(conn_socket), detail::TlsContextAccess::native(*impl->tls_))
                        : std::make_shared<Impl::Connection>(std::move(conn_socket));
         if (!impl->register_connection(connection)) {
-            impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+            impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
             Impl::request_connection_close(connection);
             co_return;
         }
@@ -2570,11 +2599,11 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
                     co_await impl->handle_connection(connection, conn_strand);
                 } catch (...) {
                     impl->unregister_connection(connection);
-                    impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+                    impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
                     throw;
                 }
                 impl->unregister_connection(connection);
-                impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+                impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
             },
             [](const std::exception_ptr&) {
                 // Connection errors (EOF, client disconnect) are normal;

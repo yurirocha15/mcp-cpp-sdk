@@ -249,7 +249,8 @@ client whose ``Accept`` lists ``text/event-stream`` (any other GET is answered
 406); the transport sends a request's messages on its own stream, and anything else on
 the GET stream, or on the stream of the only POST waiting when no GET is open. With
 no GET open and no POST waiting, a message that belongs to no request waits for
-the session's first GET stream, up to the queue limits. Once a GET stream has
+the session's first GET stream, up to the queue limits and the
+``max_request_bytes`` budget; what does not fit is dropped. Once a GET stream has
 existed, its messages wait in the event store, where a GET with ``Last-Event-ID``
 resumes them; a GET without it starts with what is sent from then on.
 Every event is kept in a bounded store, and a GET with ``Last-Event-ID``
