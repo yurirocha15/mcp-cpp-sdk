@@ -14,6 +14,7 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -337,6 +338,21 @@ TEST_P(HttpClientLimits, ALimitOfZeroAcceptsNoMessage) {
     expect_too_large(
         run_case(request_for(initialize),
                  sized_response("application/json", response_of_size(id_for(initialize), 100)), 0));
+}
+
+// A limit near the largest size_t accepts every message, in an SSE event as in a JSON body.
+TEST(HttpClientSseLimits, ALimitNearTheLargestSizeAcceptsEveryMessage) {
+    const auto message = response_of_size(id_for(false), 100);
+    for (const std::size_t limit :
+         {std::numeric_limits<std::size_t>::max(), std::numeric_limits<std::size_t>::max() - 3,
+          std::numeric_limits<std::size_t>::max() - 6}) {
+        SCOPED_TRACE(limit);
+        expect_accepted(
+            run_case(request_for(false), sized_response("application/json", message), limit), message);
+        expect_accepted(
+            run_case(request_for(false), sized_response("text/event-stream", event_of(message)), limit),
+            message);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(Paths, HttpClientLimits, ::testing::Values(false, true),

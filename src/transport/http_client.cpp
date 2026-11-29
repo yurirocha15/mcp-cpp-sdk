@@ -92,8 +92,10 @@ class SseDecoder {
                 line_.push_back(symbol);
                 // A data line may hold the field name besides data of the largest size; consume_line()
                 // holds every other line to the limit.
-                if (line_.size() >
-                    max_bytes_ + mcp::detail::constants::http_client::g_SSE_FIELD_NAME_SLACK_BYTES) {
+                const auto slack = mcp::detail::constants::http_client::g_SSE_FIELD_NAME_SLACK_BYTES;
+                if (line_.size() > (max_bytes_ > std::numeric_limits<std::size_t>::max() - slack
+                                        ? std::numeric_limits<std::size_t>::max()
+                                        : max_bytes_ + slack)) {
                     throw TransportError(TransportError::Kind::eProtocol,
                                          "An SSE line from the server is too long");
                 }
