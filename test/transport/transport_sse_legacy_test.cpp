@@ -1178,6 +1178,18 @@ std::unique_ptr<mcp::Server> make_flood_server(const std::shared_ptr<FloodState>
     return server;
 }
 
+/// Polls with pings until the session answers one 503, as it does while its Server's writes wait.
+/// The pings taken before then are answered on the stream.
+bool wait_until_behind(ManagerHarness& harness, const std::string& endpoint) {
+    int id = 1000;
+    return eventually(
+        [&] {
+            const json ping = {{"jsonrpc", "2.0"}, {"id", ++id}, {"method", "ping"}};
+            return raw_request(harness.port(), http::verb::post, endpoint, ping.dump()).status == 503U;
+        },
+        g_hang_guard, std::chrono::milliseconds(10));
+}
+
 std::string open_session(ManagerHarness& harness, SseStream& stream) {
     const auto endpoint = stream.endpoint();
     EXPECT_EQ(
@@ -1308,16 +1320,7 @@ TEST_F(LegacySseTransportTest, AStreamThatIsNotReadStallsTheWritesOfItsSession) 
                           tool_call(10, "flood", size, g_count).dump())
                   .status,
               202U);
-    // The tool writes until the write waits; the count stops short of what the tool has to write.
-    int before = -1;
-    EXPECT_TRUE(eventually(
-        [&] {
-            const int now = state->sent.load();
-            const bool settled = now > 0 && now == before;
-            before = now;
-            return settled;
-        },
-        g_hang_guard, std::chrono::milliseconds(50)));
+    ASSERT_TRUE(wait_until_behind(harness, endpoint));
     EXPECT_LT(state->sent.load(), g_count);
     EXPECT_FALSE(state->finished.load());
     EXPECT_EQ(harness.manager().session_count(), 1U);
@@ -1333,7 +1336,7 @@ TEST_F(LegacySseTransportTest, AStreamThatIsNotReadStallsTheWritesOfItsSession) 
             ASSERT_EQ(message.at("params").at("index").get<int>(), next_index);
             ++next_index;
         } else {
-            answered = true;
+            answered = message.value("id", json()) == 10;
         }
     }
     EXPECT_EQ(next_index, g_count);
@@ -1357,15 +1360,7 @@ TEST_F(LegacySseTransportTest, ARequestToASessionWhoseStreamIsBehindIsRefused) {
                           tool_call(10, "flood", std::size_t{256} * 1024, 200).dump())
                   .status,
               202U);
-    int before = -1;
-    EXPECT_TRUE(eventually(
-        [&] {
-            const int now = state->sent.load();
-            const bool settled = now > 0 && now == before;
-            before = now;
-            return settled;
-        },
-        g_hang_guard, std::chrono::milliseconds(50)));
+    ASSERT_TRUE(wait_until_behind(harness, endpoint));
     ASSERT_FALSE(state->finished.load());
 
     const json ping = {{"jsonrpc", "2.0"}, {"id", 11}, {"method", "ping"}};
@@ -1409,15 +1404,7 @@ TEST_F(LegacySseTransportTest, ClosingTheManagerEndsAWriteThatWaits) {
                           tool_call(10, "flood", std::size_t{256} * 1024, 200).dump())
                   .status,
               202U);
-    int before = -1;
-    EXPECT_TRUE(eventually(
-        [&] {
-            const int now = state->sent.load();
-            const bool settled = now > 0 && now == before;
-            before = now;
-            return settled;
-        },
-        g_hang_guard, std::chrono::milliseconds(50)));
+    ASSERT_TRUE(wait_until_behind(harness, endpoint));
     ASSERT_FALSE(state->finished.load());
     harness.manager().close();
     EXPECT_TRUE(eventually([&] { return state->finished.load(); }));

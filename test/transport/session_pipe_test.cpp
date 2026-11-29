@@ -141,13 +141,20 @@ class GatedSessionPipeTest : public ::testing::Test {
     boost::asio::io_context io_;
     boost::asio::any_io_executor strand_{mcp::detail::make_strand_executor(io_.get_executor())};
     boost::asio::steady_timer gate_signal_{strand_, std::chrono::steady_clock::time_point::max()};
+    boost::asio::steady_timer arrival_signal_{strand_, std::chrono::steady_clock::time_point::max()};
     bool gate_open_{false};
+    int gate_entries_{0};
     std::vector<std::string> routed_;
     std::shared_ptr<mcp::detail::SessionPipe> pipe_{std::make_shared<mcp::detail::SessionPipe>(
         strand_,
-        [this](std::string message, const std::string*) { routed_.push_back(std::move(message)); },
+        [this](std::string message, const std::string*) {
+            routed_.push_back(std::move(message));
+            arrival_signal_.cancel();
+        },
         [this] { open_gate(); },
         [this]() -> mcp::Task<void> {
+            ++gate_entries_;
+            arrival_signal_.cancel();
             while (!gate_open_) {
                 boost::system::error_code ignored;
                 co_await gate_signal_.async_wait(
@@ -159,6 +166,15 @@ class GatedSessionPipeTest : public ::testing::Test {
         gate_open_ = true;
         boost::asio::post(strand_, [this] { gate_signal_.cancel(); });
     }
+
+    /// Returns once a write has reached the gate, or has been routed past it.
+    mcp::Task<void> wait_for_a_write() {
+        while (gate_entries_ == 0 && routed_.empty()) {
+            boost::system::error_code ignored;
+            co_await arrival_signal_.async_wait(
+                boost::asio::redirect_error(boost::asio::use_awaitable, ignored));
+        }
+    }
 };
 
 TEST_F(GatedSessionPipeTest, AWriteWaitsForTheGateAndKeepsItsPlace) {
@@ -167,9 +183,8 @@ TEST_F(GatedSessionPipeTest, AWriteWaitsForTheGateAndKeepsItsPlace) {
         co_await pipe_->write_related_message("second", "7");
         co_await pipe_->write_message("third");
     });
-    mcp_test::spawn_detached(io_.get_executor(), [this]() -> mcp::Task<void> {
-        boost::asio::steady_timer pause(io_.get_executor(), std::chrono::milliseconds(20));
-        co_await pause.async_wait(boost::asio::use_awaitable);
+    mcp_test::spawn_detached(strand_, [this]() -> mcp::Task<void> {
+        co_await wait_for_a_write();
         EXPECT_TRUE(routed_.empty());
         open_gate();
     });
@@ -186,9 +201,8 @@ TEST_F(GatedSessionPipeTest, ClosingThePipeEndsAWriteThatWaits) {
             refused = error.kind() == mcp::TransportError::Kind::eClosed;
         }
     });
-    mcp_test::spawn_detached(io_.get_executor(), [this]() -> mcp::Task<void> {
-        boost::asio::steady_timer pause(io_.get_executor(), std::chrono::milliseconds(20));
-        co_await pause.async_wait(boost::asio::use_awaitable);
+    mcp_test::spawn_detached(strand_, [this]() -> mcp::Task<void> {
+        co_await wait_for_a_write();
         pipe_->close();
     });
     io_.run();
