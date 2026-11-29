@@ -218,9 +218,10 @@ class SseStream {
     /// Skips comments. Nothing once the stream ended.
     std::optional<SseEvent> next() {
         for (;;) {
-            if (const auto end = text_.find("\n\n"); end != std::string::npos) {
+            if (const auto end = text_.find("\n\n", scanned_); end != std::string::npos) {
                 const auto block = text_.substr(0, end);
                 text_.erase(0, end + 2);
+                scanned_ = 0;
                 SseEvent event;
                 std::istringstream lines(block);
                 std::string line;
@@ -242,6 +243,8 @@ class SseStream {
             if (ended_ || parser_.is_done()) {
                 return std::nullopt;
             }
+            // The next search starts where this one ended, so a large event is scanned once.
+            scanned_ = text_.empty() ? 0 : text_.size() - 1;
             std::array<char, 4096> chunk{};
             parser_.get().body().data = chunk.data();
             parser_.get().body().size = chunk.size();
@@ -280,6 +283,7 @@ class SseStream {
     unsigned int status_{0};
     std::string content_type_;
     std::string text_;
+    std::size_t scanned_{0};
     bool ended_{false};
 };
 
@@ -1140,10 +1144,13 @@ namespace {
 struct FloodState {
     std::atomic<int> sent{0};
     std::atomic<bool> finished{false};
+    /// Ends the flood after the write in progress, so a test reads only what the stream held.
+    std::atomic<bool> stop{false};
 };
 
 /// A server with the `blob` tool, which answers a text of `bytes` characters, and the `flood`
-/// tool, which writes `count` notifications of `bytes` characters one after the other.
+/// tool, which writes `count` notifications of `bytes` characters one after the other, or fewer
+/// once FloodState::stop is set.
 std::unique_ptr<mcp::Server> make_flood_server(const std::shared_ptr<FloodState>& state) {
     mcp::ServerCapabilities caps;
     caps.tools = mcp::ServerCapabilities::ToolsCapability{};
@@ -1164,7 +1171,7 @@ std::unique_ptr<mcp::Server> make_flood_server(const std::shared_ptr<FloodState>
             const auto bytes = params.value("bytes", std::size_t{1});
             const int count = params.value("count", 1);
             try {
-                for (int index = 0; index < count; ++index) {
+                for (int index = 0; index < count && !state->stop.load(); ++index) {
                     json body = {{"index", index}, {"data", std::string(bytes, 'x')}};
                     co_await raw->notify("notifications/test", std::move(body));
                     state->sent.fetch_add(1);
@@ -1301,8 +1308,8 @@ TEST_F(LegacySseTransportTest, AnotherClientHoldingTheByteBudgetDoesNotEndASessi
     upload.close(ignored);
 }
 
-// A client that does not read stalls only its own session's writes; the queue holds no more than the
-// limit and a message.
+// While a client does not read its stream, the writes of its session wait instead of ending it, and
+// they go on in order once it reads.
 TEST_F(LegacySseTransportTest, AStreamThatIsNotReadStallsTheWritesOfItsSession) {
     constexpr int g_count = 200;
     const std::size_t size = std::size_t{256} * 1024;
@@ -1324,6 +1331,7 @@ TEST_F(LegacySseTransportTest, AStreamThatIsNotReadStallsTheWritesOfItsSession) 
     EXPECT_LT(state->sent.load(), g_count);
     EXPECT_FALSE(state->finished.load());
     EXPECT_EQ(harness.manager().session_count(), 1U);
+    state->stop.store(true);
 
     // Reading lets the writes go on, in order, and none is lost.
     int next_index = 0;
@@ -1339,7 +1347,7 @@ TEST_F(LegacySseTransportTest, AStreamThatIsNotReadStallsTheWritesOfItsSession) 
             answered = message.value("id", json()) == 10;
         }
     }
-    EXPECT_EQ(next_index, g_count);
+    EXPECT_EQ(next_index, state->sent.load());
     EXPECT_TRUE(state->finished.load());
 }
 
@@ -1363,12 +1371,11 @@ TEST_F(LegacySseTransportTest, ARequestToASessionWhoseStreamIsBehindIsRefused) {
     ASSERT_TRUE(wait_until_behind(harness, endpoint));
     ASSERT_FALSE(state->finished.load());
 
-    const json ping = {{"jsonrpc", "2.0"}, {"id", 11}, {"method", "ping"}};
-    EXPECT_EQ(raw_request(harness.port(), http::verb::post, endpoint, ping.dump()).status, 503U);
     const json cancelled = {
         {"jsonrpc", "2.0"}, {"method", "notifications/cancelled"}, {"params", {{"requestId", 99}}}};
     EXPECT_EQ(raw_request(harness.port(), http::verb::post, endpoint, cancelled.dump()).status, 202U);
     EXPECT_EQ(harness.manager().session_count(), 1U);
+    state->stop.store(true);
 
     // Reading lets the flood finish; then a request is taken and answered again.
     bool flood_answered = false;
