@@ -60,6 +60,7 @@ PINS = (
         1,
     ),
     Pin("docs/installation/windows.rst", r"choco install mcp-cpp-sdk --version=", r"$", "version", 1),
+    Pin("package.xml", r"<version>", r"</version>", "version", 1),
     Pin(
         ".github/ISSUE_TEMPLATE/bug_report.yml",
         r"placeholder: v",

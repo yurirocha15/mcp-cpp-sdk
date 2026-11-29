@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>mcp_cpp_sdk</name>
+  <version>0.4.0</version>
+  <description>A C++20 SDK for the Model Context Protocol (MCP): servers that give LLM applications tools, resources and prompts, and clients that use them.</description>
+  <maintainer email="yuri@yurirocha.com">Yuri Rocha</maintainer>
+  <license>Apache-2.0</license>
+  <url type="website">https://mcp-cpp-sdk.yurirocha.com/</url>
+  <url type="repository">https://github.com/yurirocha15/mcp-cpp-sdk</url>
+  <url type="bugtracker">https://github.com/yurirocha15/mcp-cpp-sdk/issues</url>
+  <author email="yuri@yurirocha.com">Yuri Rocha</author>
+
+  <buildtool_depend>cmake</buildtool_depend>
+
+  <depend>boost</depend>
+  <depend>libssl-dev</depend>
+  <depend>nlohmann-json-dev</depend>
+
+  <test_depend>gtest</test_depend>
+
+  <export>
+    <build_type>cmake</build_type>
+  </export>
+</package>

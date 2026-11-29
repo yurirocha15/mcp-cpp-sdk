@@ -54,6 +54,7 @@ NO_JOB_PATTERNS = (
     "Makefile",
     "conformance/*",
     "docs/*",
+    "package.xml",
 )
 LIBRARY = (
     "CMakeLists.txt",

@@ -9,6 +9,7 @@ Versioning; a `0.x` version is a stable release unless its version has an
 ### Added
 
 - The Chocolatey package has an icon.
+- The repository is a ROS 2 package, `mcp_cpp_sdk`, which colcon builds in a ROS 2 workspace.
 - `HttpClientTransport::set_max_message_bytes()` sets the largest response body,
   SSE line or SSE event the client accepts, 16 MiB by default.
 - `Server::run_http()` takes `HttpRunOptions` (loop threads, `on_start`,
