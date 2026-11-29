@@ -113,7 +113,9 @@ revision does:
   ``404`` or ``410`` there is enough, whatever
   ``/.well-known/openid-configuration`` answers, as long as that location gives
   no document. The authorization request carries an S256 PKCE challenge,
-  although no metadata says the server supports it.
+  although no metadata says the server supports it. No document names an issuer
+  for these endpoints, so injected credentials bind to the origin however their
+  ``client_issuer`` is spelled, and the issuer in the request is that spelling.
 
 Every path on the origin then shares one authorization server:
 ``https://host.example.com/tenant-a/mcp`` and

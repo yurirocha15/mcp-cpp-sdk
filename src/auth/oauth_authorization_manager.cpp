@@ -593,10 +593,14 @@ struct OAuthAuthorizationManager::Impl {
         {
             const auto& origin = operation->legacy_origin;
             AuthServerMetadata defaults;
-            defaults.issuer = origin;
+            // No document names an issuer, so credentials bound to this origin match however
+            // the application spells it.
+            const auto& injected = owner.config.client_identity.pre_registered;
+            defaults.issuer = injected && !injected->issuer.empty() ? injected->issuer : origin;
             defaults.authorization_endpoint = origin + "/authorize";
             defaults.token_endpoint = origin + "/token";
             defaults.registration_endpoint = origin + "/register";
+            operation->resource_metadata->authorization_servers.front() = defaults.issuer;
             operation->auth_metadata = std::move(defaults);
         }
     }

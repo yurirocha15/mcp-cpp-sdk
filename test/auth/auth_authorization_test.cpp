@@ -678,6 +678,48 @@ TEST(AuthAuthorizationManagerTest, UsesTheDefaultEndpointsWhateverTheOpenIdLocat
     }
 }
 
+// With the default endpoints no document names an issuer, so injected credentials bind to the
+// origin however the application spells it.
+TEST(AuthAuthorizationManagerTest, BindsInjectedCredentialsToTheOriginOfTheDefaultEndpoints) {
+    for (const std::string spelling : {"canonical", "slash", "upper"}) {
+        SCOPED_TRACE(spelling);
+        asio::io_context io_ctx;
+        LoopbackServer server(io_ctx);
+        const auto base = server.base_url();
+        server.set_handler([](const http::request<http::string_body>& request) {
+            if (std::string(request.target()) == "/token") {
+                return json_response(token_document());
+            }
+            return status_response(http::status::not_found);
+        });
+        mcp_test::spawn_detached(io_ctx, server.serve(6));
+
+        auto config = legacy_config(base);
+        config.client_secret = "injected-secret";
+        if (spelling == "canonical") {
+            config.client_issuer = base;
+        } else if (spelling == "slash") {
+            config.client_issuer = base + "/";
+        } else {
+            config.client_issuer = "HTTP" + base.substr(4);
+        }
+        ChallengeOutcome outcome;
+        mcp_test::spawn_detached(io_ctx, [&]() -> mcp::Task<void> {
+            mcp::auth::OAuthAuthorizationManager manager(
+                io_ctx.get_executor(), std::make_shared<mcp::auth::InMemoryTokenStore>(), config,
+                echoing_callback(nullptr));
+            outcome = co_await handle(manager, R"(Bearer realm="mcp")");
+            server.close();
+        });
+        io_ctx.run();
+
+        ASSERT_EQ(outcome.error, "");
+        EXPECT_TRUE(outcome.authorized);
+        ASSERT_TRUE(outcome.record.has_value());
+        EXPECT_EQ(outcome.record->client_id, config.client_id);
+    }
+}
+
 TEST(AuthAuthorizationManagerTest, DoesNotFallBackWhenTheFallbackIsOffOrTheMissIsNotAnAbsence) {
     struct Case {
         const char* name;

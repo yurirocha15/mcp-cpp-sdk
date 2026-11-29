@@ -73,7 +73,9 @@ struct OAuthAuthorizationConfig {
     /// default to `/authorize`, `/token` and `/register` there. Every path on the origin then
     /// shares that authorization server, and AuthorizationRequest::legacy_discovery is set. The
     /// origin publishes no metadata when `/.well-known/oauth-authorization-server` answers 404 or
-    /// 410 and `/.well-known/openid-configuration` gives no document, whatever its status. Not
+    /// 410 and `/.well-known/openid-configuration` gives no document, whatever its status. The
+    /// default endpoints name no issuer, so injected credentials bind to the origin however their
+    /// issuer is spelled, and the issuer reported is the spelling of the credentials. Not
     /// used once this manager has accepted a protected resource metadata document, when the
     /// challenge named a `resource_metadata` URL, or when the injected credentials name an issuer
     /// on another origin. False refuses such servers.
