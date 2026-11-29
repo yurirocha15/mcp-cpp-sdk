@@ -399,12 +399,11 @@ class MCP_API Client {
      *
      * @details Sends resources/subscribe to a server that declares `resources.subscribe`; the
      * notifications reach the callback that on_notification() registers for
-     * `notifications/resources/updated` until unsubscribe_resource(). Fails with McpError
-     * (mcp::constants::jsonrpc::g_METHOD_NOT_FOUND) without sending anything in a modern session:
-     * protocol revision 2026-07-28 has no resources/subscribe, and listen() asks for the
-     * notifications there.
+     * `notifications/resources/updated` until unsubscribe_resource(). In a modern session it
+     * sends nothing and fails with McpError (mcp::constants::jsonrpc::g_METHOD_NOT_FOUND), because
+     * 2026-07-28 has no resources/subscribe; listen() asks for the notifications there.
      *
-     * @param uri The URI of the resource.
+     * @param uri The resource's URI.
      * @param request_options Per-request options, such as a deadline or a CancellationToken.
      * @return A task that completes once the server has accepted the subscription.
      */
@@ -415,7 +414,7 @@ class MCP_API Client {
      *
      * @details Sends resources/unsubscribe; fails in a modern session as subscribe_resource() does.
      *
-     * @param uri The URI of the resource.
+     * @param uri The resource's URI.
      * @param request_options Per-request options, such as a deadline or a CancellationToken.
      * @return A task that completes once the server has answered.
      */
@@ -424,8 +423,8 @@ class MCP_API Client {
     /**
      * @brief Ask the server to send the log messages of @p level and more severe ones.
      *
-     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577); the specification may
-     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577). See the Deprecations
+     * guide.
      *
      * @details Sends logging/setLevel; the server's `notifications/message` notifications reach the
      * callback that on_notification() registers for them. Fails with McpError
@@ -529,9 +528,9 @@ class MCP_API Client {
      * @details The callback runs once for each URL-mode elicitation the server sent, to the handler
      * of on_elicitation() or in a mcp::constants::jsonrpc::g_URL_ELICITATION_REQUIRED error (see
      * url_elicitations_required()), when the server says it has completed. A notification naming an
-     * id the client did not receive, or one it was already told of, is ignored, as the specification
-     * asks. The client remembers the ids of the last 1024 URL-mode elicitations. Registering replaces
-     * a callback that on_notification() set for this method.
+     * id the client did not receive, or one it was already told of, is ignored. The client
+     * remembers the ids of the last 1024 URL-mode elicitations. Registering replaces a callback
+     * that on_notification() set for this method.
      *
      * @param callback Receives the notification's parameters.
      */
@@ -540,8 +539,8 @@ class MCP_API Client {
     /**
      * @brief Register a handler for sampling requests from the server.
      *
-     * @deprecated Protocol revision 2026-07-28 deprecates sampling (SEP-2577); the specification may
-     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     * @deprecated Protocol revision 2026-07-28 deprecates sampling (SEP-2577). See the Deprecations
+     * guide.
      *
      * @details Registers a request handler for "sampling/createMessage": the handler receives the
      * request's CreateMessageRequestParams and returns the CreateMessageResult sent back. A
@@ -561,8 +560,7 @@ class MCP_API Client {
     /**
      * @brief Set static roots and auto-register the roots/list handler.
      *
-     * @deprecated Protocol revision 2026-07-28 deprecates roots (SEP-2577); the specification may
-     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     * @deprecated Protocol revision 2026-07-28 deprecates roots (SEP-2577). See the Deprecations guide.
      *
      * @details Stores the given roots and registers a request handler for
      * "roots/list" that returns them. If notify is true, sends a
@@ -581,8 +579,7 @@ class MCP_API Client {
     /**
      * @brief Register a dynamic handler for roots/list requests.
      *
-     * @deprecated Protocol revision 2026-07-28 deprecates roots (SEP-2577); the specification may
-     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     * @deprecated Protocol revision 2026-07-28 deprecates roots (SEP-2577). See the Deprecations guide.
      *
      * @param handler Async handler that returns a ListRootsResult.
      */

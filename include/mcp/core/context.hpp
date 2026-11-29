@@ -169,8 +169,8 @@ class Context {
     /**
      * @brief Sends an informational log message to the client.
      *
-     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577); the specification may
-     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577). See the Deprecations
+     * guide.
      *
      * @param msg The log message to send.
      * @return A task that completes when the message is sent.
@@ -184,8 +184,8 @@ class Context {
     /**
      * @brief Send a log message at a specific level.
      *
-     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577); the specification may
-     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577). See the Deprecations
+     * guide.
      *
      * @details Respects the server's current log level. Messages with a level
      * higher (less severe) than the current threshold are silently dropped.
@@ -274,8 +274,8 @@ class Context {
     /**
      * @brief Request the client to sample an LLM (reverse RPC).
      *
-     * @deprecated Protocol revision 2026-07-28 deprecates sampling (SEP-2577); the specification may
-     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     * @deprecated Protocol revision 2026-07-28 deprecates sampling (SEP-2577). See the Deprecations
+     * guide.
      *
      * @details Sends a "sampling/createMessage" request to the client
      * and awaits the response. Requires the Context to be constructed
@@ -362,8 +362,7 @@ class Context {
     /**
      * @brief Request the list of roots from the client (reverse RPC).
      *
-     * @deprecated Protocol revision 2026-07-28 deprecates roots (SEP-2577); the specification may
-     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     * @deprecated Protocol revision 2026-07-28 deprecates roots (SEP-2577). See the Deprecations guide.
      *
      * @details Sends a "roots/list" request to the client and awaits
      * the response. The client provides its configured root URIs.

@@ -265,9 +265,8 @@ select_client_identity(const ClientIdentityConfig& config, const ClientIdentityS
  * @details Carries `application_type` (SEP-837) unconditionally. `offline_access` is appended to the
  * requested scope only when the server advertises it in `scopes_supported`.
  *
- * @deprecated Protocol revision 2026-07-28 deprecates dynamic client registration (PR #2858); the
- * specification may remove it in the first revision released on or after 2027-07-28. See the
- * Deprecations guide.
+ * @deprecated Protocol revision 2026-07-28 deprecates dynamic client registration (PR #2858). See
+ * the Deprecations guide.
  */
 MCP_DEPRECATED(
     "PR #2858: Dynamic client registration is deprecated since protocol revision "

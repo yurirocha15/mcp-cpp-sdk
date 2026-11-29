@@ -1121,12 +1121,10 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
         std::scoped_lock lock(client_capabilities_mutex);
         return !negotiated_version.empty() && std::string_view{negotiated_version} >= version;
     }
-    /// Whether the session began with initialize, as a session of 2025-11-25 or earlier does.
     [[nodiscard]] bool began_with_initialize() const {
         std::scoped_lock lock(client_capabilities_mutex);
         return !negotiated_version.empty();
     }
-    /// Whether the client's initialize request declared URL-mode elicitation.
     [[nodiscard]] bool client_declares_url_elicitation() const {
         std::scoped_lock lock(client_capabilities_mutex);
         const auto elicitation = client_capabilities.find("elicitation");
@@ -1159,7 +1157,7 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
         return !modern_request &&
                negotiated_at_least(mcp::constants::protocol::g_PROTOCOL_VERSION_2025_11_25);
     }
-    /// The `data` of the g_URL_ELICITATION_REQUIRED error for @p required, after recording its
+    /// The `data` of the g_URL_ELICITATION_REQUIRED error for @p required; records its
     /// elicitations for the current session.
     /// @throws std::invalid_argument If another session has an elicitation with one of the ids.
     nlohmann::json url_elicitation_error_data(const UrlElicitationRequired& required);
@@ -1510,7 +1508,6 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
                                                std::shared_ptr<const std::string> id);
     static Task<bool> send_elicitation_complete(ElicitationTarget target,
                                                 std::shared_ptr<const std::string> id);
-    /// Throws std::invalid_argument for what Server::notify() refuses.
     static void check_notification(std::string_view method,
                                    const std::optional<nlohmann::json>& params);
     /// Server::notify() after check_notification(): sends the notification to each session of the

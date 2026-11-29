@@ -412,7 +412,6 @@ struct ContextRouting {
         context.elicitation_completer_ = std::move(completer);
     }
 
-    /// Reports @p context's use of a deprecated feature to @p reporter.
     static void set_deprecation_reporter(Context& context,
                                          std::shared_ptr<DeprecationReporter> reporter) {
         context.deprecations_ = std::move(reporter);

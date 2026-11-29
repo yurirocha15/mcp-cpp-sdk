@@ -449,14 +449,11 @@ class MCP_API Server {
     [[nodiscard]] std::uint64_t dropped_notifications() const;
 
     /**
-     * @brief Receive the notice of each deprecated feature this server's handlers use, instead of
-     *        standard error.
+     * @brief Receive the notice of each deprecated feature this server's handlers use.
      *
      * @details The first call to Context::log(), Context::log_info(), Context::sample_llm(),
      * Context::request_roots() or get_log_level() reports its feature once, for this server and
-     * the servers built for its other sessions; see DeprecationNotice. Without a handler the
-     * notice goes to standard error, unless the environment variable
-     * MCP_SILENCE_DEPRECATION_NOTICES is set to a non-empty value. Must be called before run().
+     * the servers built for its other sessions. Must be called before run().
      *
      * @param handler Receives each notice; an empty handler restores standard error.
      */
@@ -1055,8 +1052,8 @@ class MCP_API Server {
      *        sent it has returned.
      *
      * @details Sends `notifications/elicitation/complete` naming @p elicitation_id to the session
-     * that sent the elicitation through Context::elicit(), whichever session of this server, or
-     * of run_http(), that is, and to no other. It is sent when that session still runs,
+     * that sent the elicitation through Context::elicit() or UrlElicitationRequired, and to no
+     * other session of this server or of run_http(). It is sent when that session still runs,
      * negotiated 2025-11-25 and its client declared URL-mode elicitation. The notification goes
      * once: the record of the id ends whether or not it is sent. Over HTTP, a client with no GET
      * stream open gets it on its first one, and a client that had one reads it from the event store
@@ -1123,8 +1120,8 @@ class MCP_API Server {
     /**
      * @brief Get the currently active server log level.
      *
-     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577); the specification may
-     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577). See the Deprecations
+     * guide.
      *
      * @return The log level used when filtering context log messages of requests of 2025-11-25
      * and earlier. A 2026-07-28 request is filtered by its own io.modelcontextprotocol/logLevel.

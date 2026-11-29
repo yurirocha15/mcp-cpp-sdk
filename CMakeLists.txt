@@ -615,10 +615,9 @@ if(BUILD_TESTING)
   target_link_libraries(mcp-deprecation-headers PRIVATE mcp-cpp-sdk)
   mcp_cpp_sdk_deprecations_as_errors(mcp-deprecation-headers)
   add_dependencies(mcp-sdk-tests mcp-deprecation-headers)
-  # A call to a deprecated function fails to compile with the message the
-  # attribute carries, and compiles with MCP_DISABLE_DEPRECATION_ATTRIBUTES. The
-  # tests build these targets; RESOURCE_LOCK keeps the two builds of the tree
-  # apart.
+  # A call to a deprecated function fails to compile with the attribute's
+  # message, and compiles with MCP_DISABLE_DEPRECATION_ATTRIBUTES. The tests
+  # build these targets; RESOURCE_LOCK serializes the builds of the tree.
   add_library(mcp-deprecated-call OBJECT EXCLUDE_FROM_ALL
                                          test/headers/deprecated_call.cpp)
   target_link_libraries(mcp-deprecated-call PRIVATE mcp-cpp-sdk)

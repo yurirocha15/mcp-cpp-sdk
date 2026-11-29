@@ -391,8 +391,8 @@ Task<std::string> Server::Impl::dispatch_request_wire(
                     error_data = url_elicitation_error_data(required);
                     error_code = mcp::constants::jsonrpc::g_URL_ELICITATION_REQUIRED;
                 } catch (const std::invalid_argument&) {
-                    // An id that another session uses is the handler's mistake: the request fails
-                    // as for any other exception, and this client learns nothing of that session.
+                    // An id another session uses fails the request as any other exception does,
+                    // without telling this client about that session.
                 }
             }
         }

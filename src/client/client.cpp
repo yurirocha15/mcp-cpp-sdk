@@ -422,8 +422,7 @@ void Client::on_elicitation_complete(ElicitationCompleteCallback callback) {
                         try {
                             params.get_to(completed);
                         } catch (const std::exception& error) {
-                            // Reported through ClientOptions::on_protocol_error by the read loop, as
-                            // for on_progress().
+                            // The read loop reports it through ClientOptions::on_protocol_error.
                             throw McpError(mcp::constants::jsonrpc::g_INVALID_PARAMS,
                                            "Malformed elicitation completion params: " +
                                                detail::sanitize_for_diagnostics(error.what()));

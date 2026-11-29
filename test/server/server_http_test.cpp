@@ -687,7 +687,6 @@ TEST_F(ServerHttpTest, NotifyReachesEachLegacySession) {
                            [&](const nlohmann::json& params) { second_seen += params.value("n", 0); });
     first.sync().connect("first", "1.0");
     second.sync().connect("second", "1.0");
-    // Each client opens the stream that carries such notifications after connecting.
     EXPECT_TRUE(eventually(
         [&] {
             if (first_seen.load() != 0 && second_seen.load() != 0) {

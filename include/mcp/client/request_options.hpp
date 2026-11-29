@@ -24,8 +24,8 @@ struct RequestOptions {
     /**
      * @brief Minimum log level the server should emit for this request.
      *
-     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577); the specification may
-     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577). See the Deprecations
+     * guide.
      *
      * @details Sent as `io.modelcontextprotocol/logLevel` in the request's `_meta` when the
      * session is modern. A legacy session sets its level with logging/setLevel instead, and this

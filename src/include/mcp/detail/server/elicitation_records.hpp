@@ -87,7 +87,6 @@ class ElicitationRecords {
         return true;
     }
 
-    /// Ends every record of @p target's session.
     void forget(const Target& target) {
         std::scoped_lock lock(mutex_);
         std::erase_if(entries_,
@@ -130,7 +129,6 @@ class ElicitationRecords {
         std::uint64_t order{0};
     };
 
-    /// Ends the records that expired or whose session ended.
     void purge(Clock::time_point now) {
         std::erase_if(entries_, [now](const auto& item) {
             return item.second.expiry <= now || !item.second.target.alive();

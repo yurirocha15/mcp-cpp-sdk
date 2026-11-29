@@ -8,7 +8,6 @@
 namespace mcp {
 namespace {
 
-/// Awaits Server::notify_elicitation_complete() and stores what it returns in @p sent.
 Task<void> store_completion(Server& server, std::shared_ptr<const std::string> elicitation_id,
                             std::shared_ptr<bool> sent) {
     *sent = co_await server.notify_elicitation_complete(*elicitation_id);

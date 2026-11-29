@@ -10,10 +10,7 @@
 namespace mcp::detail {
 
 /**
- * @brief Reports each deprecated feature once for the object that owns it.
- *
- * @details Without a handler the notice goes to standard error, unless the environment variable
- * MCP_SILENCE_DEPRECATION_NOTICES is set to a non-empty value.
+ * @brief Reports each deprecated feature once for the object that owns it; see DeprecationHandler.
  */
 class DeprecationReporter {
    public:

@@ -39,13 +39,15 @@ struct DeprecationNotice {
  *
  * @details It is called at most once per feature for each `Server`, `Client` or
  * `OAuthAuthorizationManager`, on the thread that used the feature, so it should return quickly.
+ * Without a handler the notice goes to standard error, unless the environment variable
+ * MCP_SILENCE_DEPRECATION_NOTICES is set to a non-empty value.
  */
 using DeprecationHandler = std::function<void(const DeprecationNotice&)>;
 
 /**
  * @brief The notice the SDK reports for @p feature.
  *
- * @param feature A deprecated feature.
+ * @param feature The feature to look up.
  * @return The notice; its strings are static.
  */
 [[nodiscard]] MCP_API const DeprecationNotice& deprecation_notice(DeprecatedFeature feature);

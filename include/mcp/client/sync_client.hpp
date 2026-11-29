@@ -127,8 +127,8 @@ class MCP_API SyncClient {
     /**
      * @brief As Client::set_log_level().
      *
-     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577); the specification may
-     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577). See the Deprecations
+     * guide.
      */
     MCP_DEPRECATED(
         "SEP-2577: Logging is deprecated since protocol revision 2026-07-28; earliest "

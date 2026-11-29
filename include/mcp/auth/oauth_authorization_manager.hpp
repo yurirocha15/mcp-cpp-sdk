@@ -67,9 +67,7 @@ struct OAuthAuthorizationConfig {
     /// TLS settings for authorization servers; null uses the system's certificate authorities.
     std::shared_ptr<const TlsClientContext> tls;
     ProxyOptions proxy;  ///< Proxy for discovery and token requests; none by default.
-    /// Receives the notice the first time this manager registers a client dynamically, instead of
-    /// standard error; see DeprecationNotice. Without a handler the notice goes to standard error,
-    /// unless the environment variable MCP_SILENCE_DEPRECATION_NOTICES is set to a non-empty value.
+    /// Receives the notice when this manager first registers a client dynamically.
     DeprecationHandler deprecation_handler;
 };
 

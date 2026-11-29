@@ -1018,7 +1018,6 @@ struct Client::Impl {
     /// guarded by handlers_mutex.
     std::deque<std::string> url_elicitations;
 
-    /// Remembers the id of a URL-mode elicitation/create request.
     void remember_url_elicitation(const nlohmann::json& params) {
         if (!params.is_object() || params.value("mode", "") != "url") {
             return;
@@ -1037,7 +1036,6 @@ struct Client::Impl {
         }
         url_elicitations.push_back(id->get<std::string>());
     }
-    /// Remembers the elicitations that a g_URL_ELICITATION_REQUIRED @p error lists.
     void remember_required_url_elicitations(const Error& error) {
         if (error.code != mcp::constants::jsonrpc::g_URL_ELICITATION_REQUIRED || !error.data ||
             !error.data->is_object()) {
@@ -1051,7 +1049,7 @@ struct Client::Impl {
             remember_url_elicitation(elicitation);
         }
     }
-    /// Forgets @p id; returns whether the client was waiting for its completion.
+    /// Returns whether the client was waiting for the completion of @p id.
     bool take_url_elicitation(const std::string& id) {
         std::scoped_lock lock(handlers_mutex);
         const auto found = std::ranges::find(url_elicitations, id);
