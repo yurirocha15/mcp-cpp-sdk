@@ -1246,6 +1246,86 @@ TEST_F(ServerHttpTest, RelatedMessageOfARequestThatDoesNotStreamIsNotHeldForTheG
     loop.join();
 }
 
+// A message that relates to no request waits for the session's first GET stream while several POSTs
+// stream, as it does with none: the call that sent it reports it sent.
+TEST_F(ServerHttpTest, UnrelatedMessageSentWhileSeveralPostsStreamWaitsForTheGetStream) {
+    const auto running = std::make_shared<std::atomic<int>>(0);
+    const auto release = std::make_shared<std::atomic<bool>>(false);
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "wait", "Runs until released", nlohmann::json{{"type", "object"}},
+        [running, release](mcp::Context& /*ctx*/,
+                           nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            ++*running;
+            const auto executor = co_await asio::this_coro::executor;
+            while (!release->load()) {
+                asio::steady_timer timer(executor, std::chrono::milliseconds(5));
+                boost::system::error_code ignored;
+                co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+            }
+            co_return nlohmann::json{{"done", true}};
+        });
+    asio::io_context io;
+    auto work = asio::make_work_guard(io);
+    auto transport = std::make_shared<mcp::HttpServerTransport>(io.get_executor(), "127.0.0.1", 0);
+    mcp_test::spawn_detached(io, transport->listen());
+    mcp_test::spawn_detached(
+        io, [&]() -> mcp::Task<void> { co_await server_->run(transport, io.get_executor()); });
+    std::thread loop([&] { io.run(); });
+    ASSERT_TRUE(eventually([&] { return transport->port() != 0; }));
+    const auto port = transport->port();
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+
+    // Two calls that stream their answers and keep running.
+    std::array<beast::tcp_stream, 2> calls{beast::tcp_stream(client_ctx),
+                                           beast::tcp_stream(client_ctx)};
+    int next_id = 2;
+    for (auto& call_stream : calls) {
+        connect_when_listening(call_stream, port);
+        http::request<http::string_body> request{http::verb::post, "/mcp", 11};
+        request.set(http::field::host, "127.0.0.1");
+        request.set(http::field::content_type, "application/json");
+        request.set(http::field::accept, "application/json, text/event-stream");
+        request.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+        request.set("MCP-Session-Id", session_id);
+        request.body() =
+            make_tool_call_request(std::to_string(next_id++), "wait", nlohmann::json::object()).dump();
+        request.prepare_payload();
+        http::write(call_stream, request);
+    }
+    ASSERT_TRUE(eventually([&] { return running->load() == 2; }));
+    asio::co_spawn(io, server_->notify("custom/marker"), asio::use_future).get();
+    release->store(true);
+    std::string seen;
+    for (auto& call_stream : calls) {
+        beast::flat_buffer buffer;
+        http::response<http::string_body> response;
+        http::read(call_stream, buffer, response);
+        seen += response.body();
+    }
+    // The marker is on a stream of the calls, or waits for the GET stream; the second message ends
+    // the read of the GET stream whether or not the marker came first.
+    if (seen.find("custom/marker") == std::string::npos) {
+        seen = read_get_stream(
+            port, session_id,
+            [&] { asio::co_spawn(io, server_->notify("custom/done"), asio::use_future).get(); },
+            "custom/done");
+    }
+    EXPECT_NE(seen.find("custom/marker"), std::string::npos) << seen;
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    asio::post(io, [&] { transport->close(); });
+    work.reset();
+    loop.join();
+}
+
 // A UrlElicitationRequired that names an id another session has in progress fails the request and
 // records none of its ids: a completion for another of them reaches nobody.
 TEST_F(ServerHttpTest, UrlElicitationRequiredRecordsNoIdWhenOneIsInUse) {

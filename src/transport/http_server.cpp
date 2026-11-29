@@ -540,8 +540,7 @@ struct HttpServerTransport::Impl {
                 get_events.emplace_back(std::move(event_id), std::move(message));
                 get_timer->cancel();
             }
-        } else if (related_request == nullptr && streaming == 0 &&
-                   held_get_messages.size() < g_max_queued_events) {
+        } else if (related_request == nullptr && held_get_messages.size() < g_max_queued_events) {
             held_get_messages.push_back(std::move(message));
         }
     }
