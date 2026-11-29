@@ -1058,10 +1058,12 @@ class MCP_API Server {
      * that sent the elicitation through Context::elicit(), whichever session of this server, or
      * of run_http(), that is, and to no other. It is sent when that session still runs,
      * negotiated 2025-11-25 and its client declared URL-mode elicitation. The notification goes
-     * once: the record of the id ends whether or not it is sent. A record also ends when its
-     * session ends, after 24 hours, and when the sessions hold too many: 256 for one session, whose
-     * oldest goes first, and 4096 for the server. An id no record holds, as for a session of an
-     * earlier revision or a 2026-07-28 request, sends nothing.
+     * once: the record of the id ends whether or not it is sent. Over HTTP, a client with no GET
+     * stream open gets it on its first one, and a client that had one reads it from the event store
+     * with a GET that names `Last-Event-ID`. A record also ends when its session ends, after 24 hours,
+     * and when the sessions hold too many: 256 for one session, whose oldest goes first, and 4096 for
+     * the server. An id no record holds, as for a session of an earlier revision or a 2026-07-28
+     * request, sends nothing.
      *
      * The Server object must outlive the returned task.
      *

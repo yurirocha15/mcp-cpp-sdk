@@ -202,7 +202,9 @@ notification, and a 2026-07-28 question has no id to complete.
   application, completes it after the handler has returned, for instance from
   the code that receives the other site's callback.
 
-Both return whether the notification was sent, and an id completes once. The
+Both return whether the notification was sent, and an id completes once. Over
+HTTP, a client with no GET stream open receives it on its first one, and a
+client that had one reads it with a GET that names ``Last-Event-ID``. The
 notification goes only to the session that sent the elicitation. The server
 remembers the ids its sessions sent for 24 hours, at most 4096 of them and 256
 per session, the oldest going first, and forgets those of a session that ends.
