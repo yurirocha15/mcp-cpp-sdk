@@ -1272,7 +1272,6 @@ struct StreamableHttpSessionManager::Impl {
             return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
                                                            "Server unavailable");
         }
-        server->report_deprecated(DeprecatedFeature::eHttpSse);
         std::size_t max_sessions = 0;
         detail::LegacySseSessions::Limits limits;
         {
@@ -1296,6 +1295,7 @@ struct StreamableHttpSessionManager::Impl {
                 request, http::status::service_unavailable,
                 closed.load(std::memory_order_acquire) ? "Transport closed" : "Too many sessions");
         }
+        server->report_deprecated(DeprecatedFeature::eHttpSse);
         detail::LegacySseSessions::start(session, std::move(server));
         return session;
     }

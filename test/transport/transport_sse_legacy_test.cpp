@@ -1425,6 +1425,27 @@ TEST_F(LegacySseTransportTest, ReportsTheDeprecationOnceOnEachSide) {
     EXPECT_EQ(notice.migration, "Use Streamable HTTP.");
 }
 
+// A GET refused at the session limit serves no session, so it reports nothing.
+TEST_F(LegacySseTransportTest, ARefusedSessionDoesNotReportTheDeprecation) {
+    Recorded server_side;
+    ManagerHarness harness(
+        [](mcp::StreamableHttpSessionManager& manager) {
+            mcp::SessionLimits limits;
+            limits.max_sessions = 1;
+            manager.set_session_limits(limits);
+        },
+        [&server_side](const mcp::Executor&) -> std::unique_ptr<mcp::Server> {
+            auto server = make_echo_server({});
+            server->set_deprecation_handler(server_side.handler());
+            return server;
+        });
+    SseStream first(harness.port());
+    ASSERT_EQ(first.status(), 200U);
+    EXPECT_EQ(raw_request(harness.port(), http::verb::get, "/sse").status, 503U);
+    const std::vector<mcp::DeprecatedFeature> expected{mcp::DeprecatedFeature::eHttpSse};
+    EXPECT_EQ(server_side.snapshot(), expected);
+}
+
 TEST_F(LegacySseTransportTest, ServersOfRunHttpShareOneReport) {
     Recorded server_side;
     ServedHarness harness(
