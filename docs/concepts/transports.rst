@@ -389,7 +389,8 @@ Streamable HTTP, before ``listen()``. A GET on ``LegacySseOptions::sse_path``
 allowlists, the bearer token validator and the connection limits of the HTTP
 endpoint above apply, and a session serves only the principal that opened it.
 ``SessionLimits::max_sessions`` also bounds these sessions, which last as long
-as their streams. Every answer goes through the one stream. A session whose stream is behind by
+as their streams, and a client that closes its stream ends its session. Every
+answer goes through the one stream. A session whose stream is behind by
 ``StreamOptions::max_queued_notifications`` messages or
 ``StreamOptions::max_queued_bytes`` bytes holds back its server's next answer,
 and the messages related to a request, until the stream catches up, and answers
@@ -397,7 +398,9 @@ a POST of a request with ``503`` meanwhile. A message that belongs to no
 request, such as ``Server::notify()``, does not wait: the stream queues it
 within the same limits and drops it past them, counted in
 ``StreamStats::dropped_notifications``, so a client that does not read holds
-back no other session. The server side in sync and async mode:
+back no other session. A drain waits for the requests of these sessions that
+are not answered yet, and ends their streams. The server side in sync and
+async mode:
 
 .. code-block:: cpp
    :caption: Sync mode

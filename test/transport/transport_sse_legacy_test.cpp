@@ -20,6 +20,10 @@
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/redirect_error.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/this_coro.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
@@ -1224,7 +1228,8 @@ json tool_call(int id, const std::string& tool, std::size_t bytes, int count = 1
 }
 
 /// Posts one `blob` call of each size of @p sizes at once and returns the length of the text each
-/// answer carried, by call, or 0 for one the stream did not carry.
+/// answer carried, by call, or 0 for one the stream did not carry. The session must still be open
+/// once the answers arrive.
 std::vector<std::size_t> concurrent_blob_answers(ManagerHarness& harness,
                                                  const std::vector<std::size_t>& sizes) {
     SseStream stream(harness.port());
@@ -1247,6 +1252,8 @@ std::vector<std::size_t> concurrent_blob_answers(ManagerHarness& harness,
             message.at("result").at("content").at(0).at("text").get<std::string>().size();
         ++received;
     }
+    // Checked while the stream is open, since closing it ends the session.
+    EXPECT_EQ(harness.manager().session_count(), 1U);
     return answered;
 }
 
@@ -1258,7 +1265,6 @@ TEST_F(LegacySseTransportTest, TwoConcurrentLargeAnswersBothArrive) {
         {}, [](const mcp::Executor&) { return make_flood_server(std::make_shared<FloodState>()); });
     const std::size_t size = std::size_t{600} * 1024;
     EXPECT_EQ(concurrent_blob_answers(harness, {size, size}), (std::vector<std::size_t>{size, size}));
-    EXPECT_EQ(harness.manager().session_count(), 1U);
 }
 
 TEST_F(LegacySseTransportTest, ALargeAnswerAndASmallOneAtOnceBothArrive) {
@@ -1266,7 +1272,6 @@ TEST_F(LegacySseTransportTest, ALargeAnswerAndASmallOneAtOnceBothArrive) {
         {}, [](const mcp::Executor&) { return make_flood_server(std::make_shared<FloodState>()); });
     const std::size_t large = std::size_t{4} * 1024 * 1024;
     EXPECT_EQ(concurrent_blob_answers(harness, {large, 16}), (std::vector<std::size_t>{large, 16}));
-    EXPECT_EQ(harness.manager().session_count(), 1U);
 }
 
 // Another client's upload that holds the listener's byte budget does not end a session.
@@ -1769,6 +1774,101 @@ TEST_F(LegacySseTransportTest, AStreamThatIsBehindDropsUnrelatedMessagesAndKeeps
         }
     }
     EXPECT_LE(notifications, static_cast<int>(g_queued));
+}
+
+namespace {
+
+/// What the `hold` tool of make_gated_server() did, shared with the test.
+struct GateState {
+    std::atomic<bool> started{false};
+    std::atomic<bool> release{false};
+};
+
+/// A server whose `hold` tool answers once GateState::release is set.
+std::unique_ptr<mcp::Server> make_gated_server(const std::shared_ptr<GateState>& state) {
+    mcp::ServerCapabilities caps;
+    caps.tools = mcp::ServerCapabilities::ToolsCapability{};
+    auto server = std::make_unique<mcp::Server>(mcp::Implementation{"legacy-sse-gated", "1.0.0"},
+                                                std::move(caps));
+    server->add_tool<json, mcp::CallToolResult>(
+        "hold", "Answers when released", json{{"type", "object"}},
+        [state](json /*params*/) -> mcp::Task<mcp::CallToolResult> {
+            state->started.store(true);
+            boost::asio::steady_timer timer(co_await boost::asio::this_coro::executor);
+            const auto deadline = std::chrono::steady_clock::now() + g_release_guard;
+            while (!state->release.load() && std::chrono::steady_clock::now() < deadline) {
+                timer.expires_after(std::chrono::milliseconds(5));
+                boost::system::error_code ignored;
+                co_await timer.async_wait(
+                    boost::asio::redirect_error(boost::asio::use_awaitable, ignored));
+            }
+            co_return mcp::make_tool_text_result("released");
+        });
+    return server;
+}
+
+}  // namespace
+
+// An open stream is not a request in flight: a drain ends the stream of an idle session at once.
+TEST_F(LegacySseTransportTest, DrainEndsTheStreamOfAnIdleSession) {
+    ManagerHarness harness;
+    SseStream stream(harness.port());
+    open_session(harness, stream);
+    // The timeout is far past the guard, so only the end of the streams can finish the drain.
+    auto drained = mcp_test::spawn_future(harness.manager().get_executor().get(),
+                                          harness.manager().drain(std::chrono::minutes(10)));
+    ASSERT_EQ(drained.wait_for(g_hang_guard), std::future_status::ready);
+    drained.get();
+    EXPECT_FALSE(stream.next().has_value());
+    EXPECT_TRUE(eventually([&] { return harness.manager().session_count() == 0; }));
+}
+
+// A drain waits for the request an HTTP+SSE session has not answered, and the client gets the
+// answer before the stream ends.
+TEST_F(LegacySseTransportTest, DrainWaitsForTheAnswerOfARequestInFlight) {
+    const auto state = std::make_shared<GateState>();
+    ManagerHarness harness({}, [state](const mcp::Executor&) { return make_gated_server(state); });
+    SseStream stream(harness.port());
+    const auto endpoint = open_session(harness, stream);
+    ASSERT_EQ(raw_request(harness.port(), http::verb::post, endpoint,
+                          json{{"jsonrpc", "2.0"},
+                               {"id", 10},
+                               {"method", "tools/call"},
+                               {"params", {{"name", "hold"}, {"arguments", json::object()}}}}
+                              .dump())
+                  .status,
+              202U);
+    ASSERT_TRUE(eventually([&] { return state->started.load(); }));
+
+    auto drained = mcp_test::spawn_future(harness.manager().get_executor().get(),
+                                          harness.manager().drain(std::chrono::minutes(10)));
+    EXPECT_EQ(drained.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+    EXPECT_EQ(harness.manager().session_count(), 1U);
+
+    state->release.store(true);
+    const auto answer = stream.next();
+    ASSERT_TRUE(answer.has_value());
+    EXPECT_EQ(json::parse(answer->data).at("id").get<int>(), 10);
+    EXPECT_EQ(drained.wait_for(g_hang_guard), std::future_status::ready);
+    drained.get();
+    EXPECT_FALSE(stream.next().has_value());
+    EXPECT_TRUE(eventually([&] { return harness.manager().session_count() == 0; }));
+}
+
+// A client that closes its stream ends its session, without waiting for a keepalive to fail.
+TEST_F(LegacySseTransportTest, ASessionEndsWhenItsClientClosesTheStream) {
+    ManagerHarness harness([](mcp::StreamableHttpSessionManager& manager) {
+        mcp::StreamOptions options;
+        options.keepalive_interval = std::chrono::hours(1);
+        manager.set_stream_options(options);
+    });
+    {
+        SseStream stream(harness.port());
+        static_cast<void>(stream.endpoint());
+        EXPECT_EQ(harness.manager().session_count(), 1U);
+        stream.close();
+    }
+    EXPECT_TRUE(eventually([&] { return harness.manager().session_count() == 0; }));
 }
 
 }  // namespace transport_sse_legacy_test

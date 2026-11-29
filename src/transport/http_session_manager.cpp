@@ -211,6 +211,20 @@ inline bool is_reply_or_notification(const nlohmann::json& message) {
     return message.is_object() && (!message.contains("method") || !message.contains("id"));
 }
 
+/// Whether @p message is a notifications/cancelled that names a request.
+inline bool is_cancellation(const nlohmann::json& message) {
+    if (!message.is_object() || message.contains("id") || !message.contains("params")) {
+        return false;
+    }
+    const auto method = message.find("method");
+    if (method == message.end() || !method->is_string() ||
+        method->get_ref<const std::string&>() != methods::g_NOTIFICATIONS_CANCELLED) {
+        return false;
+    }
+    const auto& params = message.at("params");
+    return params.is_object() && params.contains("requestId");
+}
+
 /// Whether @p message is a 2026-07-28 request that resumes an earlier round: its params carry the
 /// requestState the server returned with a question.
 inline bool resumes_earlier_round(const nlohmann::json& message) {
@@ -637,10 +651,15 @@ struct StreamableHttpSessionManager::Impl {
         for (const auto& timer : timers) {
             signal_timer(timer);
         }
+        // An HTTP+SSE stream ends once its session has no request left to answer.
+        if (legacy_sse_) {
+            legacy_sse_->end_idle();
+        }
     }
 
     /// The requests whose answer is not completely written, except the streams of begin_stream(),
-    /// and the 2026-07-28 handlers parked while their client answers a question.
+    /// the 2026-07-28 handlers parked while their client answers a question, and the HTTP+SSE
+    /// sessions that owe their client an answer or a write.
     std::size_t requests_in_flight() const {
         std::size_t parked = 0;
         {
@@ -649,8 +668,9 @@ struct StreamableHttpSessionManager::Impl {
                 parked = modern_server_->mrtr_stats().parked;
             }
         }
+        const std::size_t legacy_working = legacy_sse_ ? legacy_sse_->working() : 0;
         std::scoped_lock lock(connections_mutex_);
-        return busy_connections_ + parked;
+        return busy_connections_ + parked + legacy_working;
     }
 
     /// Whether a connection holds a stream that begin_drain() ends.
@@ -995,6 +1015,8 @@ struct StreamableHttpSessionManager::Impl {
                 continue;
             }
             if (auto* sse_session = std::get_if<3>(&reply)) {
+                // The stream is not a request in flight; the session's own requests are.
+                begin_stream(connection);
                 co_await legacy_sse_->serve(stream, request, *sse_session,
                                             stream_options_.keepalive_interval, closed, slot);
                 break;
@@ -1355,9 +1377,20 @@ struct StreamableHttpSessionManager::Impl {
             return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
                                                            "Server busy");
         }
+        std::optional<std::string> request_key;
+        if (request_json.contains("method") && request_json.contains("id")) {
+            request_key = mcp::detail::dump_json(request_json.at("id"));
+            session->request_started(*request_key);
+        } else if (detail_session_mgr::is_cancellation(request_json)) {
+            session->request_cancelled(
+                mcp::detail::dump_json(request_json.at("params").at("requestId")));
+        }
         try {
             session->pipe->deliver(std::move(request_json));
         } catch (const TransportError&) {
+            if (request_key) {
+                session->request_cancelled(*request_key);
+            }
             return detail_session_mgr::make_error_response(request, http::status::not_found,
                                                            "Session not found");
         }

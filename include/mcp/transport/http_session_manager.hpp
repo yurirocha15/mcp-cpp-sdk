@@ -474,8 +474,9 @@ class MCP_API StreamableHttpSessionManager {
      * Server::notify(), does not wait: the stream queues it within the same limits and drops it,
      * counted in StreamStats::dropped_notifications, past them, as a Streamable HTTP session does
      * with the messages of its GET stream. A client that does not read its stream stalls only the
-     * answers of its own session, until it disconnects or the manager is closed. The first session
-     * a Server serves reports DeprecatedFeature::eHttpSse to that Server's deprecation handler.
+     * answers of its own session, until it disconnects or the manager is closed. A client that
+     * closes its stream ends its session. The first session a Server serves reports
+     * DeprecatedFeature::eHttpSse to that Server's deprecation handler.
      *
      * @throws std::invalid_argument If a path does not start with `/`, holds `?`, `#` or a space,
      *         or both paths are the same.
@@ -505,7 +506,8 @@ class MCP_API StreamableHttpSessionManager {
      *
      * @details The first call starts the drain, which every call then waits for. A request that
      * begins afterwards is answered `503` with `Connection: close`, and the `subscriptions/listen`
-     * streams of 2026-07-28 and the standalone GET streams of legacy sessions end. The manager
+     * streams of 2026-07-28 and the standalone GET streams of legacy sessions end, as does the
+     * stream of an HTTP+SSE session once its requests are answered. The manager
      * still serves what finishes a request in flight: a legacy client's answers to the server's
      * questions, its notifications such as `notifications/cancelled`, a DELETE that ends its
      * session, and the next round of a 2026-07-28 request, which carries its `requestState`.
@@ -513,7 +515,8 @@ class MCP_API StreamableHttpSessionManager {
      * began carries `Connection: close`.
      *
      * The task completes when no request remains, or after @p timeout. A request counts until its
-     * answer is completely written; the streams the drain ends do not count. A 2026-07-28 handler
+     * answer is completely written, which for an HTTP+SSE session means written to its stream; the
+     * streams the drain ends do not count. A 2026-07-28 handler
      * the server parks while its client answers a question counts, but state the server seals into
      * the `requestState` does not, so the wait can end before the client's next round arrives.
      *

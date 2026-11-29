@@ -20,7 +20,8 @@ class StreamableHttpSessionManager;
  *
  * 1. @ref on_drain_start is called.
  * 2. The session manager drains, as StreamableHttpSessionManager::drain() describes, and the run
- *    waits until no request is being served, for @ref drain_timeout at most.
+ *    waits until no request is being served, for @ref drain_timeout at most. An HTTP+SSE session
+ *    counts until its requests are answered, and its stream ends then.
  * 3. @ref on_shutdown is awaited. The connections stay open meanwhile, so an answer a handler
  *    produces while it runs is delivered.
  * 4. The run waits again until no request is being served.

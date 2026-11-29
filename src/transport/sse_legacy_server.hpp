@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace mcp {
@@ -64,6 +65,16 @@ class LegacySseSession {
     /// gate held its write back until there was room. Any other message is queued while the queue
     /// is under its limits and dropped, and counted, otherwise.
     void route(std::string message, bool related);
+
+    /// Notes a request of the client that the Server has not answered, by the raw text of its id.
+    void request_started(std::string key);
+
+    /// Forgets a request the client cancelled.
+    void request_cancelled(const std::string& key);
+
+    /// Whether the session still owes its client anything: a request without an answer, or
+    /// messages that no write of the stream has finished, or an end that is still being written.
+    [[nodiscard]] bool working() const;
 
     /// Returns once the queue and the write in progress are under the limits, or the session
     /// ended.
@@ -117,6 +128,7 @@ class LegacySseSession {
     /// The bytes of the batches taken and not yet written.
     std::size_t in_flight_bytes_{0};
     std::vector<std::shared_ptr<Waiter>> waiters_;  // guarded by mutex_
+    std::unordered_set<std::string> unanswered_;    // guarded by mutex_
     const std::shared_ptr<StreamCounters> counters_;
     bool ended_{false};
     const std::shared_ptr<boost::asio::steady_timer> signal_;
@@ -153,11 +165,18 @@ class LegacySseSessions {
 
     [[nodiscard]] std::size_t size() const;
 
+    /// The sessions that still owe their client an answer or a write.
+    [[nodiscard]] std::size_t working() const;
+
+    /// Ends the sessions that owe nothing, so their streams finish.
+    void end_idle();
+
     [[nodiscard]] static std::optional<std::string> session_id_of(std::string_view target);
 
     /// Writes the event stream of @p session to @p stream, with a comment every @p keepalive.
-    /// Returns when the session ends or a write fails, and forgets the session. The connection
-    /// does not carry another request afterwards.
+    /// Returns when the session ends or a write fails, and forgets the session. A client that
+    /// closes its end of the connection ends the session. The connection does not carry another
+    /// request afterwards.
     Task<void> serve(Connection& stream, const IncomingRequest& request,
                      std::shared_ptr<LegacySseSession> session, std::chrono::milliseconds keepalive,
                      const std::atomic<bool>& closed, BudgetLease& slot);
