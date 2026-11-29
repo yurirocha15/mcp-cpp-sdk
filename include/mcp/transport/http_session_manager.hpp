@@ -26,6 +26,8 @@ namespace detail {
 /// Gives set_custom_request_handler(), declared with the Beast types in
 /// <mcp/transport/http_beast.hpp>, its way into the manager.
 struct CustomRouteAccess;
+/// Gives Server::run_http() its way into the manager.
+struct RunAccess;
 }  // namespace detail
 
 /** @brief What a StreamableHttpSessionManager holds for clients it has not heard from. */
@@ -441,6 +443,38 @@ class MCP_API StreamableHttpSessionManager {
     [[nodiscard]] StreamStats stream_stats() const;
 
     /**
+     * @brief The executor the manager runs on, for objects that belong on the same event loop.
+     *
+     * @return The executor that serves the manager's connections.
+     */
+    [[nodiscard]] Executor get_executor() const;
+
+    /**
+     * @brief Starts a graceful shutdown and waits for the requests being served.
+     *
+     * @details The first call starts the drain, which every call then waits for. A request that
+     * begins afterwards is answered `503` with `Connection: close`, and the `subscriptions/listen`
+     * streams of 2026-07-28 and the standalone GET streams of legacy sessions end. The manager
+     * still serves what finishes a request in flight: a legacy client's answers to the server's
+     * questions, its notifications such as `notifications/cancelled`, a DELETE that ends its
+     * session, and the next round of a 2026-07-28 request, which carries its `requestState`.
+     * It keeps accepting connections and keeps the open ones. An answer written after the drain
+     * began carries `Connection: close`.
+     *
+     * The task completes when no request remains, or after @p timeout. A request counts until its
+     * answer is completely written; the streams the drain ends do not count. A 2026-07-28 handler
+     * the server parks while its client answers a question counts, but state the server seals into
+     * the `requestState` does not, so the wait can end before the client's next round arrives.
+     *
+     * Safe to call more than once and from any thread. Await the task on the manager's executor.
+     * The drain does not close the manager; call close() afterwards.
+     *
+     * @param timeout At most how long to wait; anything beyond ten years waits ten years.
+     * @throws std::invalid_argument If @p timeout is negative.
+     */
+    Task<void> drain(std::chrono::milliseconds timeout);
+
+    /**
      * @brief Close the manager and all sessions.
      *
      * @details The handlers of 2026-07-28 requests that wait for a retry on the modern server are
@@ -457,11 +491,13 @@ class MCP_API StreamableHttpSessionManager {
 
    private:
     friend struct detail::CustomRouteAccess;
+    friend struct detail::RunAccess;
 
     struct Impl;
     static Task<void> listen_impl(std::shared_ptr<Impl> impl);
     static Task<void> listen_as_run(std::shared_ptr<Impl> impl, Task<void> listening);
     static void close_impl(const std::shared_ptr<Impl>& impl);
+    static Task<void> wait_until_drained(std::shared_ptr<Impl> impl, std::chrono::milliseconds timeout);
     std::shared_ptr<Impl> impl_;
 };
 
