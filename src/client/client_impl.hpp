@@ -1019,7 +1019,11 @@ struct Client::Impl {
     std::deque<std::string> url_elicitations;
 
     void remember_url_elicitation(const nlohmann::json& params) {
-        if (!params.is_object() || params.value("mode", "") != "url") {
+        if (!params.is_object()) {
+            return;
+        }
+        const auto mode = params.find("mode");
+        if (mode == params.end() || !mode->is_string() || *mode != "url") {
             return;
         }
         const auto id = params.find("elicitationId");

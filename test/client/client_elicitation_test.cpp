@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
@@ -614,6 +615,139 @@ TEST(UrlElicitationsRequired, ReadsOnlyAUrlElicitationErrorThatListsUrlElicitati
                          .has_value())
             << listed;
     }
+}
+
+namespace {
+
+/// A server that answers the handshake, replies to tools/call with @p call_reply and, once the
+/// client is initialized, sends @p request (when not null). It records what the client writes.
+mcp::Task<void> scripted_server(std::shared_ptr<mcp::ITransport> end, json call_reply, json request,
+                                std::vector<json>* from_client) {
+    for (;;) {
+        std::string raw;
+        try {
+            raw = co_await end->read_message();
+        } catch (...) {
+            co_return;
+        }
+        const auto message = json::parse(raw);
+        from_client->push_back(message);
+        const std::string method = message.value("method", "");
+        std::vector<std::string> replies;
+        if (method == "initialize") {
+            const json result = {{"protocolVersion", "2025-11-25"},
+                                 {"capabilities", {{"tools", json::object()}}},
+                                 {"serverInfo", {{"name", "scripted"}, {"version", "1"}}}};
+            replies.push_back(
+                json{{"jsonrpc", "2.0"}, {"id", message.at("id")}, {"result", result}}.dump());
+        } else if (method == "notifications/initialized" && !request.is_null()) {
+            replies.push_back(request.dump());
+        } else if (method == "tools/call") {
+            replies.push_back(
+                json{{"jsonrpc", "2.0"}, {"id", message.at("id")}, {"error", call_reply}}.dump());
+        }
+        for (const auto& reply : replies) {
+            const auto wire = std::make_shared<const std::string>(reply);
+            co_await end->write_message(*wire);
+        }
+    }
+}
+
+struct ScriptedOutcome {
+    std::vector<json> from_client;
+    bool call_failed_with_mcp_error = false;
+    std::string call_failure;
+};
+
+/// Connects a client to scripted_server, calls a tool, and waits for the client's answer to
+/// @p request when there is one.
+ScriptedOutcome run_scripted(json call_reply, json request) {
+    boost::asio::io_context io;
+    boost::asio::steady_timer guard(io);
+    guard.expires_after(g_hang_guard);
+    bool fired = false;
+    guard.async_wait([&](const boost::system::error_code& error) {
+        if (!error) {
+            fired = true;
+            io.stop();
+        }
+    });
+    auto [client_end, server_end] = mcp::make_memory_transport_pair(io.get_executor());
+    mcp::ClientOptions options;
+    options.protocol = mcp::ClientProtocol::legacy();
+    mcp::Client client(client_end, io.get_executor(), options);
+    client.on_elicitation([](const mcp::ElicitRequestParams&) -> mcp::Task<mcp::ElicitResult> {
+        mcp::ElicitResult answer;
+        answer.action = mcp::ElicitAction::eDecline;
+        co_return answer;
+    });
+    ScriptedOutcome outcome;
+    const bool expects_answer = !request.is_null();
+    const auto request_id = expects_answer ? request.at("id") : json(nullptr);
+    mcp_test::spawn_detached(io, [&]() -> mcp::Task<void> {
+        co_await scripted_server(server_end, std::move(call_reply), std::move(request),
+                                 &outcome.from_client);
+    });
+    // Outside the coroutine: GCC 11 mishandles a temporary with strings in a co_await.
+    const mcp::Implementation client_info{"c", "1"};
+    mcp_test::spawn_detached(io, [&]() -> mcp::Task<void> {
+        try {
+            mcp::ClientCapabilities capabilities;
+            capabilities.elicitation = mcp::ClientCapabilities::ElicitationCapability{
+                nlohmann::json::object(), nlohmann::json::object()};
+            co_await client.connect(client_info, capabilities);
+            try {
+                static_cast<void>(co_await client.call_tool("t", json::object()));
+            } catch (const mcp::McpError& error) {
+                outcome.call_failed_with_mcp_error = true;
+                outcome.call_failure = error.what();
+            } catch (const std::exception& error) {
+                outcome.call_failure = error.what();
+            }
+            std::function<bool()> answered = [&] {
+                return !expects_answer ||
+                       std::ranges::any_of(outcome.from_client, [&](const json& message) {
+                           return !message.contains("method") &&
+                                  message.value("id", json()) == request_id;
+                       });
+            };
+            co_await wait_until(std::move(answered));
+        } catch (const std::exception& error) {
+            ADD_FAILURE() << "unexpected exception: " << error.what();
+        }
+        client.close();
+        server_end->close();
+        guard.cancel();
+    });
+    io.run();
+    EXPECT_FALSE(fired) << "the test did not finish";
+    return outcome;
+}
+
+}  // namespace
+
+TEST(MalformedElicitationMode, ARequestWithANonStringModeIsAnswered) {
+    const auto outcome = run_scripted(json{{"code", -32603}, {"message", "unused"}},
+                                      json{{"jsonrpc", "2.0"},
+                                           {"id", 7},
+                                           {"method", "elicitation/create"},
+                                           {"params", {{"mode", 1}, {"message", "x"}}}});
+    bool answered_with_error = false;
+    for (const auto& message : outcome.from_client) {
+        if (!message.contains("method") && message.value("id", json()) == 7) {
+            answered_with_error = message.contains("error");
+        }
+    }
+    EXPECT_TRUE(answered_with_error);
+}
+
+TEST(MalformedElicitationMode, AnErrorListingANonStringModeFailsTheCallWithMcpError) {
+    const auto outcome =
+        run_scripted(json{{"code", jsonrpc::g_URL_ELICITATION_REQUIRED},
+                          {"message", "Sign in first"},
+                          {"data", {{"elicitations", json::array({json{{"mode", 1}}})}}}},
+                     json());
+    EXPECT_TRUE(outcome.call_failed_with_mcp_error) << outcome.call_failure;
 }
 
 }  // namespace client_elicitation_test
