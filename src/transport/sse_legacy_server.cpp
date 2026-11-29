@@ -9,7 +9,9 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/dispatch.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/redirect_error.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core.hpp>
@@ -67,13 +69,11 @@ struct StreamState {
 
 LegacySseSession::LegacySseSession(std::string session_id, std::string session_principal,
                                    const boost::asio::any_io_executor& stream_executor,
-                                   std::size_t max_messages, std::size_t max_bytes,
-                                   std::atomic<std::size_t>& budget, std::size_t budget_limit)
+                                   std::size_t max_messages, std::size_t max_bytes)
     : id(std::move(session_id)),
       principal(std::move(session_principal)),
       max_messages_(max_messages),
       max_bytes_(max_bytes),
-      budget_lease_(budget, budget_limit),
       signal_(std::make_shared<boost::asio::steady_timer>(stream_executor)) {
     signal_->expires_at(std::chrono::steady_clock::time_point::max());
 }
@@ -82,24 +82,59 @@ void LegacySseSession::wake() const {
     boost::asio::dispatch(signal_->get_executor(), [signal = signal_] { (void)signal->cancel(); });
 }
 
+bool LegacySseSession::full() const noexcept {
+    const auto held = queued_bytes_ + in_flight_bytes_;
+    return queue_.size() >= max_messages_ || (held != 0 && held >= max_bytes_);
+}
+
+bool LegacySseSession::behind() const {
+    std::scoped_lock lock(mutex_);
+    return !ended_ && !waiters_.empty();
+}
+
+void LegacySseSession::wake_waiters() {
+    std::vector<std::shared_ptr<Waiter>> waiters;
+    {
+        std::scoped_lock lock(mutex_);
+        waiters.swap(waiters_);
+    }
+    for (auto& waiter : waiters) {
+        // The timer belongs to the executor of the waiting call, which a post reaches once that
+        // call's wait has started.
+        boost::asio::post(waiter->timer.get_executor(), [waiter] { (void)waiter->timer.cancel(); });
+    }
+}
+
+Task<void> LegacySseSession::wait_for_room(std::weak_ptr<LegacySseSession> weak_session) {
+    const auto executor = co_await boost::asio::this_coro::executor;
+    for (;;) {
+        const auto session = weak_session.lock();
+        if (!session) {
+            co_return;
+        }
+        std::shared_ptr<Waiter> waiter;
+        {
+            std::scoped_lock lock(session->mutex_);
+            if (session->ended_ || !session->full()) {
+                co_return;
+            }
+            waiter = std::make_shared<Waiter>(executor);
+            session->waiters_.push_back(waiter);
+        }
+        boost::system::error_code ignored;
+        co_await waiter->timer.async_wait(
+            boost::asio::redirect_error(boost::asio::use_awaitable, ignored));
+    }
+}
+
 void LegacySseSession::push(std::string message) {
     {
         std::scoped_lock lock(mutex_);
         if (ended_) {
             return;
         }
-        const auto size = message.size();
-        const auto held = queued_bytes_ + in_flight_bytes_;
-        if (queue_.size() >= max_messages_ ||
-            (held != 0 && (held > max_bytes_ || size > max_bytes_ - held)) ||
-            !budget_lease_.grow_to(held + size)) {
-            // A client that does not read its stream cannot be left to make the server hold what
-            // it sends; the stream ends and the client opens another.
-            ended_ = true;
-        } else {
-            queued_bytes_ += size;
-            queue_.push_back(std::move(message));
-        }
+        queued_bytes_ += message.size();
+        queue_.push_back(std::move(message));
     }
     wake();
 }
@@ -110,6 +145,7 @@ void LegacySseSession::end() {
         ended_ = true;
     }
     wake();
+    wake_waiters();
 }
 
 LegacySseSession::Batch LegacySseSession::take() {
@@ -127,21 +163,22 @@ LegacySseSession::Batch LegacySseSession::take() {
 }
 
 void LegacySseSession::written(std::size_t bytes) {
-    std::scoped_lock lock(mutex_);
+    std::unique_lock lock(mutex_);
     in_flight_bytes_ -= std::min(bytes, in_flight_bytes_);
-    budget_lease_.shrink_to(queued_bytes_ + in_flight_bytes_);
+    lock.unlock();
+    wake_waiters();
 }
 
-void LegacySseSession::release_budget() {
+void LegacySseSession::discard() {
     {
         std::scoped_lock lock(mutex_);
         ended_ = true;
         queue_.clear();
         queued_bytes_ = 0;
         in_flight_bytes_ = 0;
-        budget_lease_.release();
     }
     wake();
+    wake_waiters();
 }
 
 LegacySseSessions::LegacySseSessions(LegacySseOptions options) : options_(std::move(options)) {}
@@ -149,9 +186,9 @@ LegacySseSessions::LegacySseSessions(LegacySseOptions options) : options_(std::m
 std::shared_ptr<LegacySseSession> LegacySseSessions::open(
     const boost::asio::any_io_executor& executor, const boost::asio::any_io_executor& stream_executor,
     std::string principal, const Limits& limits) {
-    auto session = std::make_shared<LegacySseSession>(
-        generate_secure_session_id(), std::move(principal), stream_executor, limits.max_messages,
-        limits.max_bytes, *limits.budget, limits.budget_limit);
+    auto session =
+        std::make_shared<LegacySseSession>(generate_secure_session_id(), std::move(principal),
+                                           stream_executor, limits.max_messages, limits.max_bytes);
     // The server and its endpoint share a strand of the session's own, as a session of the
     // Streamable HTTP transport has.
     session->server_strand = make_strand_executor(executor);
@@ -168,7 +205,8 @@ std::shared_ptr<LegacySseSession> LegacySseSessions::open(
             if (auto alive = weak.lock()) {
                 alive->end();
             }
-        });
+        },
+        [weak] { return LegacySseSession::wait_for_room(weak); });
     {
         std::unique_lock lock(mutex_);
         if (closed_ || sessions_.size() >= limits.max_sessions) {
@@ -210,7 +248,7 @@ void LegacySseSessions::remove(const std::string& id) {
         sessions_.erase(found);
     }
     session->end();
-    session->release_budget();
+    session->discard();
     session->pipe->close();
 }
 
@@ -223,7 +261,7 @@ void LegacySseSessions::close() {
     }
     for (const auto& entry : sessions) {
         entry.second->end();
-        entry.second->release_budget();
+        entry.second->discard();
         entry.second->pipe->close();
     }
 }

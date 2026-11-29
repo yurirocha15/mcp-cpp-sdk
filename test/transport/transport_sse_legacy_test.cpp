@@ -1171,75 +1171,296 @@ TEST_F(LegacySseTransportTest, SessionLimitsCountTheSessionsOfBothTransports) {
 
 namespace {
 
-struct UnreadStreamOutcome {
-    /// The POSTs the server answered 202.
-    int accepted{0};
-    /// The `message` events the stream carried when it was read afterwards, up to the number of
-    /// answers that were expected.
-    int carried{0};
+/// What the flood tool of make_flood_server() did, shared with the test.
+struct FloodState {
+    /// The notifications whose write returned.
+    std::atomic<int> sent{0};
+    /// Set once the tool stopped, however it ended.
+    std::atomic<bool> finished{false};
 };
 
-/// Posts @p posts echo calls of @p payload_bytes each to a session whose stream is not read, then
-/// reads the stream.
-UnreadStreamOutcome post_to_an_unread_stream(ManagerHarness& harness, int posts,
-                                             std::size_t payload_bytes) {
-    UnreadStreamOutcome outcome;
-    SseStream stream(harness.port());
+/// A server with the `blob` tool, which answers a text of `bytes` characters, and the `flood`
+/// tool, which writes `count` notifications of `bytes` characters one after the other.
+std::unique_ptr<mcp::Server> make_flood_server(const std::shared_ptr<FloodState>& state) {
+    mcp::ServerCapabilities caps;
+    caps.tools = mcp::ServerCapabilities::ToolsCapability{};
+    auto server = std::make_unique<mcp::Server>(mcp::Implementation{"legacy-sse-flood", "1.0.0"},
+                                                std::move(caps));
+    const json schema = {
+        {"type", "object"},
+        {"properties", {{"bytes", {{"type", "integer"}}}, {"count", {{"type", "integer"}}}}}};
+    server->add_tool<json, mcp::CallToolResult>(
+        "blob", "Answers a long text", schema, [](json params) -> mcp::Task<mcp::CallToolResult> {
+            co_return mcp::make_tool_text_result(
+                std::string(params.value("bytes", std::size_t{1}), 'x'));
+        });
+    mcp::Server* const raw = server.get();
+    server->add_tool<json, mcp::CallToolResult>(
+        "flood", "Writes notifications", schema,
+        [raw, state](json params) -> mcp::Task<mcp::CallToolResult> {
+            const auto bytes = params.value("bytes", std::size_t{1});
+            const int count = params.value("count", 1);
+            try {
+                for (int index = 0; index < count; ++index) {
+                    json body = {{"index", index}, {"data", std::string(bytes, 'x')}};
+                    co_await raw->notify("notifications/test", std::move(body));
+                    state->sent.fetch_add(1);
+                }
+            } catch (const std::exception&) {
+                // The session ended while the notification waited.
+            }
+            state->finished.store(true);
+            co_return mcp::make_tool_text_result("flooded");
+        });
+    return server;
+}
+
+/// Opens a session on @p stream and returns the endpoint of its POSTs.
+std::string open_session(ManagerHarness& harness, SseStream& stream) {
     const auto endpoint = stream.endpoint();
     EXPECT_EQ(
         raw_request(harness.port(), http::verb::post, endpoint, initialize_request(1).dump()).status,
         202U);
+    EXPECT_TRUE(stream.next().has_value());
     EXPECT_EQ(raw_request(harness.port(), http::verb::post, endpoint,
                           json{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}.dump())
                   .status,
               202U);
-    const std::string payload(payload_bytes, 'x');
-    for (int post = 0; post < posts; ++post) {
-        const json call = {{"jsonrpc", "2.0"},
-                           {"id", 10 + post},
-                           {"method", "tools/call"},
-                           {"params", {{"name", "echo"}, {"arguments", {{"message", payload}}}}}};
-        outcome.accepted +=
-            raw_request(harness.port(), http::verb::post, endpoint, call.dump()).status == 202U ? 1 : 0;
+    return endpoint;
+}
+
+json tool_call(int id, const std::string& tool, std::size_t bytes, int count = 1) {
+    return {{"jsonrpc", "2.0"},
+            {"id", id},
+            {"method", "tools/call"},
+            {"params", {{"name", tool}, {"arguments", {{"bytes", bytes}, {"count", count}}}}}};
+}
+
+/// Posts one `blob` call of each size of @p sizes at once and returns the length of the text each
+/// answer carried, by call, or 0 for one the stream did not carry.
+std::vector<std::size_t> concurrent_blob_answers(ManagerHarness& harness,
+                                                 const std::vector<std::size_t>& sizes) {
+    SseStream stream(harness.port());
+    const auto endpoint = open_session(harness, stream);
+    for (std::size_t index = 0; index < sizes.size(); ++index) {
+        EXPECT_EQ(raw_request(harness.port(), http::verb::post, endpoint,
+                              tool_call(10 + static_cast<int>(index), "blob", sizes[index]).dump())
+                      .status,
+                  202U);
     }
-    // The initialize answer and one answer per accepted call, were none left out.
-    while (outcome.carried < outcome.accepted + 1) {
+    std::vector<std::size_t> answered(sizes.size(), 0);
+    for (std::size_t received = 0; received < sizes.size();) {
         const auto event = stream.next();
         if (!event) {
             break;
         }
-        outcome.carried += event->name == "message" ? 1 : 0;
+        const auto message = json::parse(event->data);
+        const auto position = message.at("id").get<int>() - 10;
+        answered.at(static_cast<std::size_t>(position)) =
+            message.at("result").at("content").at(0).at("text").get<std::string>().size();
+        ++received;
     }
-    return outcome;
+    return answered;
 }
 
 }  // namespace
 
-// What a stream has queued counts against the listener's budget, so POSTs whose answers the
-// stream cannot take are refused once the budget is full.
-TEST_F(LegacySseTransportTest, AnUnreadStreamQueueIsChargedToTheListenersByteBudget) {
-    constexpr int g_posts = 200;
-    ManagerHarness harness([](mcp::StreamableHttpSessionManager& manager) {
-        mcp::HttpConnectionLimits limits;
-        limits.max_request_bytes = std::size_t{4} * 1024 * 1024;
-        manager.set_connection_limits(limits);
-        mcp::StreamOptions options;
-        options.max_queued_bytes = std::size_t{64} * 1024 * 1024;
-        manager.set_stream_options(options);
-    });
-    const auto outcome = post_to_an_unread_stream(harness, g_posts, std::size_t{256} * 1024);
-    EXPECT_LT(outcome.accepted, g_posts);
+// Answers that together pass StreamOptions::max_queued_bytes are not lost: the Server's writes wait
+// for the stream, and the session goes on.
+TEST_F(LegacySseTransportTest, TwoConcurrentLargeAnswersBothArrive) {
+    ManagerHarness harness(
+        {}, [](const mcp::Executor&) { return make_flood_server(std::make_shared<FloodState>()); });
+    const std::size_t size = std::size_t{600} * 1024;
+    EXPECT_EQ(concurrent_blob_answers(harness, {size, size}), (std::vector<std::size_t>{size, size}));
+    EXPECT_EQ(harness.manager().session_count(), 1U);
 }
 
-TEST_F(LegacySseTransportTest, AnUnreadStreamEndsWhenItsQueueOutgrowsMaxQueuedBytes) {
-    constexpr int g_posts = 200;
-    ManagerHarness harness([](mcp::StreamableHttpSessionManager& manager) {
-        mcp::StreamOptions options;
-        options.max_queued_bytes = std::size_t{512} * 1024;
-        manager.set_stream_options(options);
-    });
-    const auto outcome = post_to_an_unread_stream(harness, g_posts, std::size_t{256} * 1024);
-    EXPECT_LT(outcome.carried, outcome.accepted + 1);
+TEST_F(LegacySseTransportTest, ALargeAnswerAndASmallOneAtOnceBothArrive) {
+    ManagerHarness harness(
+        {}, [](const mcp::Executor&) { return make_flood_server(std::make_shared<FloodState>()); });
+    const std::size_t large = std::size_t{4} * 1024 * 1024;
+    EXPECT_EQ(concurrent_blob_answers(harness, {large, 16}), (std::vector<std::size_t>{large, 16}));
+    EXPECT_EQ(harness.manager().session_count(), 1U);
+}
+
+// Another client's upload that holds the listener's byte budget does not end a session.
+TEST_F(LegacySseTransportTest, AnotherClientHoldingTheByteBudgetDoesNotEndASession) {
+    ManagerHarness harness(
+        [](mcp::StreamableHttpSessionManager& manager) {
+            mcp::HttpConnectionLimits limits;
+            limits.max_request_bytes = std::size_t{4} * 1024 * 1024;
+            manager.set_connection_limits(limits);
+        },
+        [](const mcp::Executor&) { return make_flood_server(std::make_shared<FloodState>()); });
+    SseStream stream(harness.port());
+    const auto endpoint = open_session(harness, stream);
+    // The upload holds all of the budget but 300 KiB, less than the answer.
+    const std::size_t content_length = std::size_t{4} * 1024 * 1024;
+    asio::io_context upload_io;
+    auto upload = connect_to(upload_io, harness.port());
+    const std::string head =
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: "
+        "application/json\r\nAccept: application/json, text/event-stream\r\n"
+        "Content-Length: " +
+        std::to_string(content_length) + "\r\n\r\n";
+    asio::write(upload, asio::buffer(head));
+    asio::write(upload, asio::buffer(std::string(content_length - std::size_t{300} * 1024, ' ')));
+    // The budget is held once a request that does not fit is refused.
+    const std::string probe = json{{"jsonrpc", "2.0"},
+                                   {"method", "notifications/probe"},
+                                   {"params", {{"padding", std::string(std::size_t{400} * 1024, 'x')}}}}
+                                  .dump();
+    EXPECT_TRUE(eventually(
+        [&] { return raw_request(harness.port(), http::verb::post, endpoint, probe).status != 202U; }));
+
+    const std::size_t size = std::size_t{512} * 1024;
+    EXPECT_EQ(
+        raw_request(harness.port(), http::verb::post, endpoint, tool_call(10, "blob", size).dump())
+            .status,
+        202U);
+    const auto event = stream.next();
+    ASSERT_TRUE(event.has_value());
+    EXPECT_EQ(
+        json::parse(event->data).at("result").at("content").at(0).at("text").get<std::string>().size(),
+        size);
+    EXPECT_EQ(harness.manager().session_count(), 1U);
+    boost::system::error_code ignored;
+    upload.close(ignored);
+}
+
+// A client that does not read its stream stalls the writes of its own session, whose queue then
+// holds no more than the limit and a message; the notifications come in order once it reads.
+TEST_F(LegacySseTransportTest, AStreamThatIsNotReadStallsTheWritesOfItsSession) {
+    constexpr int g_count = 200;
+    const std::size_t size = std::size_t{256} * 1024;
+    const auto state = std::make_shared<FloodState>();
+    ManagerHarness harness(
+        [](mcp::StreamableHttpSessionManager& manager) {
+            mcp::StreamOptions options;
+            options.max_queued_bytes = std::size_t{512} * 1024;
+            manager.set_stream_options(options);
+        },
+        [state](const mcp::Executor&) { return make_flood_server(state); });
+    SseStream stream(harness.port());
+    const auto endpoint = open_session(harness, stream);
+    ASSERT_EQ(raw_request(harness.port(), http::verb::post, endpoint,
+                          tool_call(10, "flood", size, g_count).dump())
+                  .status,
+              202U);
+    // The tool writes until the write waits; the count stops short of what the tool has to write.
+    int before = -1;
+    EXPECT_TRUE(eventually(
+        [&] {
+            const int now = state->sent.load();
+            const bool settled = now > 0 && now == before;
+            before = now;
+            return settled;
+        },
+        g_hang_guard, std::chrono::milliseconds(50)));
+    EXPECT_LT(state->sent.load(), g_count);
+    EXPECT_FALSE(state->finished.load());
+    EXPECT_EQ(harness.manager().session_count(), 1U);
+
+    // Reading lets the writes go on, in order, and none is lost.
+    int next_index = 0;
+    bool answered = false;
+    while (!answered) {
+        const auto event = stream.next();
+        ASSERT_TRUE(event.has_value());
+        const auto message = json::parse(event->data);
+        if (message.contains("method")) {
+            ASSERT_EQ(message.at("params").at("index").get<int>(), next_index);
+            ++next_index;
+        } else {
+            answered = true;
+        }
+    }
+    EXPECT_EQ(next_index, g_count);
+    EXPECT_TRUE(state->finished.load());
+}
+
+// While a session's writes wait for a stream its client does not read, a POST of a request is
+// answered 503 and the session stays; a notification still goes through, and once the client
+// reads, every request it sent before is answered and new ones are taken again.
+TEST_F(LegacySseTransportTest, ARequestToASessionWhoseStreamIsBehindIsRefused) {
+    const auto state = std::make_shared<FloodState>();
+    ManagerHarness harness(
+        [](mcp::StreamableHttpSessionManager& manager) {
+            mcp::StreamOptions options;
+            options.max_queued_bytes = std::size_t{512} * 1024;
+            manager.set_stream_options(options);
+        },
+        [state](const mcp::Executor&) { return make_flood_server(state); });
+    SseStream stream(harness.port());
+    const auto endpoint = open_session(harness, stream);
+    ASSERT_EQ(raw_request(harness.port(), http::verb::post, endpoint,
+                          tool_call(10, "flood", std::size_t{256} * 1024, 200).dump())
+                  .status,
+              202U);
+    int before = -1;
+    EXPECT_TRUE(eventually(
+        [&] {
+            const int now = state->sent.load();
+            const bool settled = now > 0 && now == before;
+            before = now;
+            return settled;
+        },
+        g_hang_guard, std::chrono::milliseconds(50)));
+    ASSERT_FALSE(state->finished.load());
+
+    const json ping = {{"jsonrpc", "2.0"}, {"id", 11}, {"method", "ping"}};
+    EXPECT_EQ(raw_request(harness.port(), http::verb::post, endpoint, ping.dump()).status, 503U);
+    const json cancelled = {
+        {"jsonrpc", "2.0"}, {"method", "notifications/cancelled"}, {"params", {{"requestId", 99}}}};
+    EXPECT_EQ(raw_request(harness.port(), http::verb::post, endpoint, cancelled.dump()).status, 202U);
+    EXPECT_EQ(harness.manager().session_count(), 1U);
+
+    // Reading lets the flood finish; then a request is taken and answered again.
+    bool flood_answered = false;
+    while (!flood_answered) {
+        const auto event = stream.next();
+        ASSERT_TRUE(event.has_value());
+        const auto message = json::parse(event->data);
+        flood_answered = !message.contains("method") && message.value("id", json()) == 10;
+    }
+    const json second_ping = {{"jsonrpc", "2.0"}, {"id", 12}, {"method", "ping"}};
+    EXPECT_EQ(raw_request(harness.port(), http::verb::post, endpoint, second_ping.dump()).status, 202U);
+    bool pinged = false;
+    while (!pinged) {
+        const auto event = stream.next();
+        ASSERT_TRUE(event.has_value());
+        pinged = json::parse(event->data).value("id", json()) == 12;
+    }
+}
+
+// Closing the manager ends the wait of a write that the stream holds back.
+TEST_F(LegacySseTransportTest, ClosingTheManagerEndsAWriteThatWaits) {
+    const auto state = std::make_shared<FloodState>();
+    ManagerHarness harness(
+        [](mcp::StreamableHttpSessionManager& manager) {
+            mcp::StreamOptions options;
+            options.max_queued_bytes = std::size_t{512} * 1024;
+            manager.set_stream_options(options);
+        },
+        [state](const mcp::Executor&) { return make_flood_server(state); });
+    SseStream stream(harness.port());
+    const auto endpoint = open_session(harness, stream);
+    ASSERT_EQ(raw_request(harness.port(), http::verb::post, endpoint,
+                          tool_call(10, "flood", std::size_t{256} * 1024, 200).dump())
+                  .status,
+              202U);
+    int before = -1;
+    EXPECT_TRUE(eventually(
+        [&] {
+            const int now = state->sent.load();
+            const bool settled = now > 0 && now == before;
+            before = now;
+            return settled;
+        },
+        g_hang_guard, std::chrono::milliseconds(50)));
+    ASSERT_FALSE(state->finished.load());
+    harness.manager().close();
+    EXPECT_TRUE(eventually([&] { return state->finished.load(); }));
 }
 
 TEST_F(LegacySseTransportTest, AReadStreamKeepsEveryAnswerWithinTheSameLimits) {

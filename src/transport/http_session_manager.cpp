@@ -1277,9 +1277,7 @@ struct StreamableHttpSessionManager::Impl {
         {
             std::scoped_lock lock(configuration_mutex_);
             max_sessions = session_limits.max_sessions;
-            limits.budget_limit = connection_limits_.max_request_bytes;
         }
-        limits.budget = &budget_.bytes;
         limits.max_bytes = stream_options_.max_queued_bytes;
         limits.max_messages = stream_options_.max_queued_notifications;
         std::shared_ptr<detail::LegacySseSession> session;
@@ -1355,6 +1353,13 @@ struct StreamableHttpSessionManager::Impl {
             return detail_session_mgr::make_jsonrpc_error_response(
                 request, http::status::bad_request, mcp::constants::jsonrpc::g_INVALID_REQUEST,
                 "JSON-RPC request id must be a string or an integer within int64_t");
+        }
+        // While the session's writes wait for its stream, the answers to further requests would
+        // wait in memory too, so a request waits for the client to read. Its answers and
+        // notifications still go through: they make the server write nothing.
+        if (request_json.contains("method") && request_json.contains("id") && session->behind()) {
+            return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
+                                                           "Server busy");
         }
         try {
             session->pipe->deliver(std::move(request_json));

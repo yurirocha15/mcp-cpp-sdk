@@ -464,13 +464,15 @@ class MCP_API StreamableHttpSessionManager {
      * set_connection_limits(), and SessionLimits::max_sessions, which also counts these sessions.
      * A session serves only the principal that opened it, and a POST naming another session, or
      * none, is answered 404 without saying which. Only the revisions before 2026-07-28 are served:
-     * initialize negotiates at most 2025-11-25, and a request of 2026-07-28 is answered 400. A
-     * session whose stream falls more than StreamOptions::max_queued_notifications messages, or
-     * StreamOptions::max_queued_bytes bytes, behind ends, and so does one whose queued bytes the
-     * listener-wide HttpConnectionLimits::max_request_bytes budget cannot hold. The bytes of the
-     * batch being written count until the write ends, and a message is always queued while none
-     * is held, as far as the budget allows. The first session a Server serves reports
-     * DeprecatedFeature::eHttpSse to that Server's deprecation handler.
+     * initialize negotiates at most 2025-11-25, and a request of 2026-07-28 is answered 400.
+     * Every answer goes through the one stream. A session whose stream is behind by
+     * StreamOptions::max_queued_notifications messages, or StreamOptions::max_queued_bytes bytes
+     * (counting the write in progress), holds back its Server's next write until the stream
+     * catches up; a message is always taken while none is held, however large. Meanwhile a POST of
+     * a request to that session is answered 503, while its answers and notifications are taken. A
+     * client that does not read its stream stalls only its own session, until it disconnects or
+     * the manager is closed. The first session a Server serves reports DeprecatedFeature::eHttpSse to
+     * that Server's deprecation handler.
      *
      * @throws std::invalid_argument If a path does not start with `/`, holds `?`, `#` or a space,
      *         or both paths are the same.

@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/post.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <nlohmann/json.hpp>
@@ -131,6 +133,68 @@ TEST_F(SessionPipeTest, EitherSideClosingCallsTheHandlerOnce) {
     pipe_->close();
     pipe_->close();
     EXPECT_EQ(closes_, 1);
+}
+
+// A pipe whose gate holds the writes back until the test opens it.
+class GatedSessionPipeTest : public ::testing::Test {
+   protected:
+    boost::asio::io_context io_;
+    boost::asio::any_io_executor strand_{mcp::detail::make_strand_executor(io_.get_executor())};
+    boost::asio::steady_timer gate_signal_{strand_, std::chrono::steady_clock::time_point::max()};
+    bool gate_open_{false};
+    std::vector<std::string> routed_;
+    std::shared_ptr<mcp::detail::SessionPipe> pipe_{std::make_shared<mcp::detail::SessionPipe>(
+        strand_,
+        [this](std::string message, const std::string*) { routed_.push_back(std::move(message)); },
+        [this] { open_gate(); },
+        [this]() -> mcp::Task<void> {
+            while (!gate_open_) {
+                boost::system::error_code ignored;
+                co_await gate_signal_.async_wait(
+                    boost::asio::redirect_error(boost::asio::use_awaitable, ignored));
+            }
+        })};
+
+    void open_gate() {
+        gate_open_ = true;
+        boost::asio::post(strand_, [this] { gate_signal_.cancel(); });
+    }
+};
+
+TEST_F(GatedSessionPipeTest, AWriteWaitsForTheGateAndKeepsItsPlace) {
+    mcp_test::spawn_detached(strand_, [this]() -> mcp::Task<void> {
+        co_await pipe_->write_message("first");
+        co_await pipe_->write_related_message("second", "7");
+        co_await pipe_->write_message("third");
+    });
+    mcp_test::spawn_detached(io_.get_executor(), [this]() -> mcp::Task<void> {
+        boost::asio::steady_timer pause(io_.get_executor(), std::chrono::milliseconds(20));
+        co_await pause.async_wait(boost::asio::use_awaitable);
+        // The writer is held back, with nothing routed.
+        EXPECT_TRUE(routed_.empty());
+        open_gate();
+    });
+    io_.run();
+    EXPECT_EQ(routed_, (std::vector<std::string>{"first", "second", "third"}));
+}
+
+TEST_F(GatedSessionPipeTest, ClosingThePipeEndsAWriteThatWaits) {
+    bool refused = false;
+    mcp_test::spawn_detached(strand_, [this, &refused]() -> mcp::Task<void> {
+        try {
+            co_await pipe_->write_message("held");
+        } catch (const mcp::TransportError& error) {
+            refused = error.kind() == mcp::TransportError::Kind::eClosed;
+        }
+    });
+    mcp_test::spawn_detached(io_.get_executor(), [this]() -> mcp::Task<void> {
+        boost::asio::steady_timer pause(io_.get_executor(), std::chrono::milliseconds(20));
+        co_await pause.async_wait(boost::asio::use_awaitable);
+        pipe_->close();
+    });
+    io_.run();
+    EXPECT_TRUE(refused);
+    EXPECT_TRUE(routed_.empty());
 }
 
 }  // namespace session_pipe_test

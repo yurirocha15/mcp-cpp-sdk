@@ -389,7 +389,11 @@ Streamable HTTP, before ``listen()``. A GET on ``LegacySseOptions::sse_path``
 allowlists, the bearer token validator and the connection limits of the HTTP
 endpoint above apply, and a session serves only the principal that opened it.
 ``SessionLimits::max_sessions`` also bounds these sessions, which last as long
-as their streams. The server side in sync and async mode:
+as their streams. Every answer goes through the one stream, and a session whose
+stream is behind by ``StreamOptions::max_queued_notifications`` messages or
+``StreamOptions::max_queued_bytes`` bytes holds back its server's next write
+until the stream catches up, and answers a POST of a request with ``503``
+meanwhile. The server side in sync and async mode:
 
 .. code-block:: cpp
    :caption: Sync mode

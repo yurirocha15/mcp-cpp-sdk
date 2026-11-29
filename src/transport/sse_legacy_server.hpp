@@ -32,18 +32,19 @@ namespace mcp::detail {
 
 /// One session of the HTTP+SSE transport: the Server that serves it, the messages it wrote that no
 /// event stream has carried yet, and the principal that opened it.
+///
+/// The session's Server writes wait while the stream is behind, so a client that does not read its
+/// stream stalls its own session and holds about max_bytes plus one message.
 class LegacySseSession {
    public:
-    /// @param max_messages How many messages may wait for the stream; a session past it ends.
-    /// @param max_bytes How many bytes of messages may wait for the stream or be in a write to it;
-    ///        a message is always accepted while none is held, however large.
-    /// @param budget The listener-wide byte budget those bytes are also charged to, with its limit;
-    ///        a message it cannot hold ends the session. It must outlive release_budget().
+    /// @param max_messages How many messages may wait for the stream before writes wait.
+    /// @param max_bytes How many bytes of messages may wait for the stream or be in a write to it
+    ///        before writes wait; a message is always taken while none is held, however large.
     /// @param stream_executor The strand of the connection that writes the stream, which the
     ///        session wakes through signal().
     LegacySseSession(std::string session_id, std::string session_principal,
                      const boost::asio::any_io_executor& stream_executor, std::size_t max_messages,
-                     std::size_t max_bytes, std::atomic<std::size_t>& budget, std::size_t budget_limit);
+                     std::size_t max_bytes);
 
     /// The opaque id the client names in the query of its POSTs.
     const std::string id;
@@ -55,9 +56,17 @@ class LegacySseSession {
     /// The strand of its own the session's Server runs on.
     boost::asio::any_io_executor server_strand;
 
-    /// Queues a message the server wrote for the stream, which it wakes. The session ends when the
-    /// queue is past its limits.
+    /// Queues a message the server wrote for the stream, which it wakes. A message of a session
+    /// that ended is dropped.
     void push(std::string message);
+
+    /// Returns once the queue and the write in progress hold less than the limits, or the session
+    /// ended. Called by the Server's write before it queues a message, on the executor it runs on;
+    /// @p weak_session is the session, kept alive while the call waits.
+    static Task<void> wait_for_room(std::weak_ptr<LegacySseSession> weak_session);
+
+    /// Whether a write of the session's Server waits for the stream to catch up.
+    [[nodiscard]] bool behind() const;
 
     /// Ends the session: the stream writes what is queued, then finishes.
     void end();
@@ -80,21 +89,32 @@ class LegacySseSession {
     /// Gives back the @p bytes of a batch whose write finished, or failed.
     void written(std::size_t bytes);
 
-    /// Gives back what the session holds of the byte budget and refuses further messages. Called
-    /// before the budget goes away.
-    void release_budget();
+    /// Drops what is queued and refuses further messages.
+    void discard();
 
    private:
+    /// A call of wait_for_room() that is waiting.
+    struct Waiter {
+        explicit Waiter(const boost::asio::any_io_executor& executor) : timer(executor) {
+            timer.expires_at(std::chrono::steady_clock::time_point::max());
+        }
+        boost::asio::steady_timer timer;
+    };
+
     void wake() const;
+    /// Wakes the waiters of wait_for_room().
+    void wake_waiters();
+    /// Whether a write has to wait. Called with mutex_ held.
+    [[nodiscard]] bool full() const noexcept;
 
     const std::size_t max_messages_;
     const std::size_t max_bytes_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::deque<std::string> queue_;
     std::size_t queued_bytes_{0};
     /// The bytes of the batches taken and not yet written.
     std::size_t in_flight_bytes_{0};
-    BudgetLease budget_lease_;  // guarded by mutex_
+    std::vector<std::shared_ptr<Waiter>> waiters_;  // guarded by mutex_
     bool ended_{false};
     const std::shared_ptr<boost::asio::steady_timer> signal_;
 };
@@ -111,9 +131,6 @@ class LegacySseSessions {
         std::size_t max_sessions{0};
         std::size_t max_messages{0};
         std::size_t max_bytes{0};
-        /// The listener-wide byte budget and its limit.
-        std::atomic<std::size_t>* budget{nullptr};
-        std::size_t budget_limit{0};
     };
 
     /// Opens a session whose Server will run on a strand of @p executor of its own; start() runs

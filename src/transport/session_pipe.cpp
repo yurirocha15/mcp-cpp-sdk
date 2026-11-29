@@ -12,8 +12,12 @@
 namespace mcp::detail {
 
 SessionPipe::SessionPipe(const boost::asio::any_io_executor& strand, Router router,
-                         CloseHandler on_close)
-    : strand_(strand), signal_(strand), router_(std::move(router)), on_close_(std::move(on_close)) {}
+                         CloseHandler on_close, WriteGate gate)
+    : strand_(strand),
+      signal_(strand),
+      router_(std::move(router)),
+      on_close_(std::move(on_close)),
+      gate_(std::move(gate)) {}
 
 void SessionPipe::deliver(nlohmann::json message) {
     std::scoped_lock lock(mutex_);
@@ -66,6 +70,12 @@ Task<void> SessionPipe::write_message(std::string_view message) {
     if (closed_.load(std::memory_order_acquire)) {
         throw TransportError(TransportError::Kind::eClosed, "transport closed");
     }
+    if (gate_) {
+        co_await gate_();
+        if (closed_.load(std::memory_order_acquire)) {
+            throw TransportError(TransportError::Kind::eClosed, "transport closed");
+        }
+    }
     router_(std::string(message), nullptr);
     co_return;
 }
@@ -74,6 +84,12 @@ Task<void> SessionPipe::write_related_message(std::string_view message,
                                               std::string_view related_request) {
     if (closed_.load(std::memory_order_acquire)) {
         throw TransportError(TransportError::Kind::eClosed, "transport closed");
+    }
+    if (gate_) {
+        co_await gate_();
+        if (closed_.load(std::memory_order_acquire)) {
+            throw TransportError(TransportError::Kind::eClosed, "transport closed");
+        }
     }
     const std::string related(related_request);
     router_(std::string(message), &related);
