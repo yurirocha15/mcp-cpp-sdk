@@ -9,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace mcp::detail {
 
@@ -40,25 +41,25 @@ class ElicitationRecords {
     void record(const std::string& id, const Target& target, Clock::time_point now) {
         std::scoped_lock lock(mutex_);
         purge(now);
-        if (const auto found = entries_.find(id); found != entries_.end()) {
-            if (!found->second.target.same_session(target)) {
-                throw std::invalid_argument(
-                    "another session has an elicitation in progress with this elicitationId");
-            }
-            entries_.erase(found);
+        check_free(id, target);
+        insert(id, target, now);
+    }
+
+    /**
+     * @brief Records that @p target sent every elicitation of @p ids, or none of them.
+     *
+     * @throws std::invalid_argument If another session's record holds one of @p ids; nothing is
+     * recorded then.
+     */
+    void record_all(const std::vector<std::string>& ids, const Target& target, Clock::time_point now) {
+        std::scoped_lock lock(mutex_);
+        purge(now);
+        for (const auto& id : ids) {
+            check_free(id, target);
         }
-        std::size_t of_session = 0;
-        for (const auto& [key, entry] : entries_) {
-            static_cast<void>(key);
-            of_session += entry.target.same_session(target) ? 1 : 0;
+        for (const auto& id : ids) {
+            insert(id, target, now);
         }
-        if (of_session >= max_per_session_) {
-            erase_oldest([&target](const Entry& entry) { return entry.target.same_session(target); });
-        }
-        if (entries_.size() >= max_records_) {
-            erase_oldest([](const Entry&) { return true; });
-        }
-        entries_.emplace(id, Entry{.target = target, .expiry = now + ttl_, .order = next_order_++});
     }
 
     /// Takes the record of @p id: the session that sent it, or none when no live record holds it.
@@ -99,6 +100,30 @@ class ElicitationRecords {
     }
 
    private:
+    void check_free(const std::string& id, const Target& target) const {
+        if (const auto found = entries_.find(id);
+            found != entries_.end() && !found->second.target.same_session(target)) {
+            throw std::invalid_argument(
+                "another session has an elicitation in progress with this elicitationId");
+        }
+    }
+
+    void insert(const std::string& id, const Target& target, Clock::time_point now) {
+        entries_.erase(id);
+        std::size_t of_session = 0;
+        for (const auto& [key, entry] : entries_) {
+            static_cast<void>(key);
+            of_session += entry.target.same_session(target) ? 1 : 0;
+        }
+        if (of_session >= max_per_session_) {
+            erase_oldest([&target](const Entry& entry) { return entry.target.same_session(target); });
+        }
+        if (entries_.size() >= max_records_) {
+            erase_oldest([](const Entry&) { return true; });
+        }
+        entries_.emplace(id, Entry{.target = target, .expiry = now + ttl_, .order = next_order_++});
+    }
+
     struct Entry {
         Target target;
         Clock::time_point expiry;

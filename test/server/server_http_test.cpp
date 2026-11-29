@@ -943,6 +943,66 @@ TEST_F(ServerHttpTest, ElicitationCompleteWaitsForTheGetStreamOfASessionWithoutO
     server_thread.join();
 }
 
+// A UrlElicitationRequired that names an id another session has in progress fails the request and
+// records none of its ids: a completion for another of them reaches nobody.
+TEST_F(ServerHttpTest, UrlElicitationRequiredRecordsNoIdWhenOneIsInUse) {
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "require_ids", "Needs URL elicitations with given ids", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& /*ctx*/, nlohmann::json args) -> mcp::Task<nlohmann::json> {
+            std::vector<mcp::ElicitRequestURLParams> list;
+            for (const auto& id : args.at("ids")) {
+                mcp::ElicitRequestURLParams params;
+                params.message = "Please sign in";
+                params.url = "https://example.com/sign-in";
+                params.elicitationId = id.get<std::string>();
+                list.push_back(params);
+            }
+            throw mcp::UrlElicitationRequired(list);
+        });
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0);
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    asio::io_context client_ctx;
+    const auto open_session = [&](beast::tcp_stream& stream) {
+        connect_when_listening(stream, port);
+        auto initialize = make_initialize_request("1");
+        initialize["params"]["capabilities"] = {{"elicitation", {{"url", nlohmann::json::object()}}}};
+        const auto initialized = send_json_rpc(stream, initialize);
+        std::string id(initialized["Mcp-Session-Id"]);
+        send_json_rpc(stream, make_initialized_notification(), id);
+        return id;
+    };
+    const auto require = [&](beast::tcp_stream& stream, const std::string& session_id,
+                             nlohmann::json ids) {
+        return nlohmann::json::parse(
+            send_json_rpc(stream, make_tool_call_request("2", "require_ids", {{"ids", std::move(ids)}}),
+                          session_id)
+                .body());
+    };
+    beast::tcp_stream first(client_ctx);
+    beast::tcp_stream second(client_ctx);
+    const auto first_session = open_session(first);
+    const auto second_session = open_session(second);
+    EXPECT_EQ(require(first, first_session, {"taken"})["error"]["code"],
+              mcp::constants::jsonrpc::g_URL_ELICITATION_REQUIRED);
+    EXPECT_EQ(require(second, second_session, {"fresh", "taken"})["error"]["code"],
+              mcp::constants::jsonrpc::g_INTERNAL_ERROR);
+
+    EXPECT_FALSE(server_->sync().notify_elicitation_complete("fresh"));
+    EXPECT_TRUE(server_->sync().notify_elicitation_complete("taken"));
+
+    beast::error_code ignored;
+    first.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    second.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    server_->stop();
+    server_thread.join();
+}
+
 // A manager constructed with a server serves it on the application's loop as run_http() does: the
 // server answers 2026-07-28 requests, and each legacy session gets a server with its registrations.
 TEST_F(ServerHttpTest, ManagerServesTheServerItIsGiven) {

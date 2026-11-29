@@ -685,19 +685,19 @@ Task<void> Server::Impl::send_notification(const std::string& method,
 
 nlohmann::json Server::Impl::url_elicitation_error_data(const UrlElicitationRequired& required) {
     nlohmann::json elicitations = nlohmann::json::array();
-    const auto session = session_snapshot();
-    const auto now = ElicitationRecords::Clock::now();
+    std::vector<std::string> ids;
     for (const auto& elicitation : required.elicitations()) {
-        if (session) {
-            registry->elicitations.record(*elicitation.elicitationId,
+        ids.push_back(*elicitation.elicitationId);
+        elicitations.push_back(elicitation);
+    }
+    if (const auto session = session_snapshot()) {
+        registry->elicitations.record_all(ids,
                                           ElicitationTarget{
                                               .server = weak_from_this(),
                                               .session = session,
                                               .epoch = session_epoch(*session),
                                           },
-                                          now);
-        }
-        elicitations.push_back(elicitation);
+                                          ElicitationRecords::Clock::now());
     }
     return nlohmann::json{{"elicitations", std::move(elicitations)}};
 }
