@@ -1753,11 +1753,20 @@ TEST_F(ServerHttpDrainTest, TheManagersDrainEndsAtItsTimeout) {
 // Server::sync() are refused on both.
 TEST_F(ServerHttpDrainTest, TwoLoopThreadsServeModernAndLegacySessionsAndRefuseSync) {
     std::mutex probe_mutex;
+    std::condition_variable probe_entered;
+    std::set<std::thread::id> entered_on;
     std::set<std::thread::id> refused_on;
     std::atomic<int> sent{0};
     server_->add_tool("probe", "Tries a blocking call on the loop", nlohmann::json{{"type", "object"}},
                       [&](const nlohmann::json&) -> nlohmann::json {
-                          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                          {
+                              // Holds the first probe until the other loop thread serves one.
+                              std::unique_lock lock(probe_mutex);
+                              entered_on.insert(std::this_thread::get_id());
+                              probe_entered.notify_all();
+                              probe_entered.wait_for(lock, g_hang_guard,
+                                                     [&] { return entered_on.size() >= 2; });
+                          }
                           try {
                               server_->sync().notify_tools_list_changed();
                           } catch (const std::logic_error&) {
