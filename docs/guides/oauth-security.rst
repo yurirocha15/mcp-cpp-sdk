@@ -95,7 +95,9 @@ ID metadata document.
 The Class That Applies These Controls
 --------------------------------------
 
-Everything above describes controls rather than the code that enforces them. :cpp:class:`mcp::auth::OAuthAuthorizationManager` is that code, and the only supported way to act on a ``WWW-Authenticate`` challenge. It applies the fetch policy to every request it makes, binds the issuer byte-for-byte to the metadata document it was read from, generates and checks a cryptographic ``state``, applies RFC 9207 ``iss`` validation before any ``error`` field in the response is read, carries S256 PKCE, and sends the RFC 8707 ``resource`` indicator into the code exchange.
+Everything above describes controls rather than the code that enforces them. :cpp:class:`mcp::auth::OAuthAuthorizationManager` is that code, and the only supported way to act on a ``WWW-Authenticate`` challenge. It applies the fetch policy to every request it makes, binds the issuer byte-for-byte to the metadata document it was read from (except for a server that publishes no protected resource metadata, see below), generates and checks a cryptographic ``state``, applies RFC 9207 ``iss`` validation before any ``error`` field in the response is read, carries S256 PKCE, and sends the RFC 8707 ``resource`` indicator into the code exchange.
+
+The exception is the fallback for servers of revision 2025-03-26 that publish no protected resource metadata, which is on by default. For such a server the manager takes the origin of ``server_url`` for the authorization server, and accepts a metadata document read from that origin that names an issuer under a path of the same origin. An issuer on another origin is refused. Set ``OAuthAuthorizationConfig::legacy_discovery_fallback`` to ``false`` to refuse such servers; :ref:`oauth-legacy-discovery` describes the fallback.
 
 Composing :cpp:class:`mcp::auth::OAuthDiscoveryClient` and :cpp:func:`mcp::auth::OAuthHttpClient::exchange_code` into your own flow compiles and appears to work while applying none of them.
 
