@@ -93,12 +93,6 @@ declared the ``roots.listChanged`` capability in the capabilities it passed to
 
 .. literalinclude:: ../../examples/features/roots.cpp
    :language: cpp
-   :start-after: The listChanged flag lets set_roots(roots, true) notify the server.
-   :end-before: auto init_result
-   :dedent: 24
-
-.. literalinclude:: ../../examples/features/roots.cpp
-   :language: cpp
    :start-after: docs-begin: roots-changed
    :end-before: docs-end: roots-changed
    :dedent: 20

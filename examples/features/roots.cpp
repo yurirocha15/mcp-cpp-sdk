@@ -4,9 +4,10 @@
 /// This example shows:
 /// - A client declaring root URIs via client.set_roots()
 /// - A client registering a handler for roots/list requests via on_roots_list()
-/// - A client changing its roots with set_roots(roots, true), which sends
-///   notifications/roots/list_changed in a session of 2025-11-25 or earlier when the client
-///   declared the listChanged capability
+/// - A client changing its roots with set_roots(roots), which a 2026-07-28 server learns from the
+///   next request it makes
+/// - A client in a session of 2025-11-25 sending notifications/roots/list_changed with
+///   set_roots(roots, true), and a server hearing it through on_roots_list_changed()
 /// - A server tool that calls ctx.request_roots() to discover client roots
 /// - The server displaying discovered roots
 /// - Loopback communication via MemoryTransport
@@ -22,11 +23,13 @@
 #include <mcp/server/server.hpp>
 #include <mcp/transport/memory.hpp>
 
+#include <atomic>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <chrono>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
@@ -153,10 +156,7 @@ int main() {
 
                     std::cout << "Client: Connecting to server\n";
                     {
-                        // The listChanged flag lets set_roots(roots, true) notify the server.
-                        ClientCapabilities client_caps;
-                        client_caps.roots = ClientCapabilities::RootsCapability{.listChanged = true};
-                        auto init_result = co_await client.connect(client_info, client_caps);
+                        auto init_result = co_await client.connect(client_info, ClientCapabilities{});
                         // serverInfo is optional: a server may leave it out.
                         if (init_result.serverInfo) {
                             std::cout << "Client: Connected to " << init_result.serverInfo->name
@@ -179,12 +179,9 @@ int main() {
                         }
                     }
 
-                    // docs-begin: roots-changed
-                    // Changing the roots after connect(). A session of 2025-11-25 or earlier tells
-                    // the server with notifications/roots/list_changed; a 2026-07-28 session has
-                    // no such notification, and the server learns the roots from each request.
-                    client.set_roots({Root{.uri = "file:///workspace/", .name = "Workspace"}}, true);
-                    // docs-end: roots-changed
+                    // A 2026-07-28 session has no roots change notification: the server learns
+                    // the roots from each request.
+                    client.set_roots({Root{.uri = "file:///workspace/", .name = "Workspace"}});
                     std::cout << "Client: Changed the roots\n";
                     auto changed =
                         co_await client.call_tool("discover_roots", nlohmann::json::object());
@@ -201,6 +198,47 @@ int main() {
 
                     std::cout << "Client: Closing connection\n";
                     client.close();
+
+                    // A second server and client, in a session of 2025-11-25, which has the
+                    // notification.
+                    // docs-begin: roots-changed
+                    std::atomic<int> changes{0};
+                    Server notified_server("notified-server", "1.0.0");
+                    notified_server.on_roots_list_changed(
+                        [&changes](std::string_view /*principal*/) { ++changes; });
+                    auto [notified_client_transport, notified_server_transport] =
+                        mcp::make_memory_transport_pair(io_ctx.get_executor());
+                    asio::co_spawn(
+                        io_ctx,
+                        [&]() -> Task<void> {
+                            try {
+                                co_await notified_server.run(notified_server_transport,
+                                                             io_ctx.get_executor());
+                            } catch (const std::exception& e) {
+                                std::cerr << "Server error: " << e.what() << "\n";
+                            }
+                        },
+                        asio::detached);
+
+                    ClientOptions legacy_options;
+                    legacy_options.protocol = ClientProtocol::legacy();
+                    mcp::Client legacy_client(notified_client_transport, io_ctx.get_executor(),
+                                              legacy_options);
+                    // The listChanged flag lets set_roots(roots, true) notify the server.
+                    ClientCapabilities legacy_caps;
+                    legacy_caps.roots = ClientCapabilities::RootsCapability{.listChanged = true};
+                    co_await legacy_client.connect(client_info, legacy_caps);
+
+                    legacy_client.set_roots({Root{.uri = "file:///other/", .name = "Other"}}, true);
+                    // docs-end: roots-changed
+                    // The server handles messages in the order they arrive, so the answer to a
+                    // ping shows that it has handled the notification.
+                    co_await legacy_client.ping();
+                    std::cout << "Server: Heard " << changes.load() << " roots change\n";
+                    if (changes.load() != 1) {
+                        throw std::runtime_error("the server did not hear exactly one roots change");
+                    }
+                    legacy_client.close();
 
                     asio::steady_timer shutdown_timer(io_ctx.get_executor());
                     shutdown_timer.expires_after(std::chrono::milliseconds(100));
