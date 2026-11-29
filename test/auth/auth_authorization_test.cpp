@@ -740,6 +740,70 @@ TEST(AuthAuthorizationManagerTest, RefusesAnOriginsMetadataWhoseIssuerIsOnAnothe
     }
 }
 
+// The spelling of the scheme and host in server_url does not decide whether the origin's metadata
+// names it: the same server answers whichever way the application wrote its URL.
+TEST(AuthAuthorizationManagerTest, TakesAnOriginSpelledInUpperCaseForItself) {
+    struct Case {
+        const char* name;
+        std::string issuer_host;
+        std::string prefix;
+        bool accepted;
+    };
+    const std::vector<Case> cases{
+        {"lower-case issuer", "localhost", "", true},
+        {"lower-case issuer under a path", "localhost", "/oauth", true},
+        {"upper-case issuer", "LocalHost", "", true},
+        {"another host with the origin as its prefix", "localhost.attacker.test", "", false},
+        {"another host with the origin as its prefix, under a path", "localhost.attacker.test",
+         "/oauth", false},
+    };
+    for (const auto& entry : cases) {
+        SCOPED_TRACE(entry.name);
+        asio::io_context io_ctx;
+        LoopbackServer server(io_ctx);
+        const auto port = std::to_string(server.port());
+        const auto canonical = "http://localhost:" + port;
+        const auto issuer = "http://" + entry.issuer_host + ":" + port + entry.prefix;
+        server.set_handler([&](const http::request<http::string_body>& request) {
+            const std::string target(request.target());
+            if (target == "/.well-known/oauth-authorization-server") {
+                auto metadata = auth_server_metadata(issuer, false);
+                return json_response(metadata);
+            }
+            if (target == entry.prefix + "/token") {
+                return json_response(token_document());
+            }
+            return status_response(http::status::not_found);
+        });
+        mcp_test::spawn_detached(io_ctx, server.serve(4));
+
+        auto config = legacy_config(canonical);
+        config.server_url = "http://LOCALHOST:" + port + "/mcp";
+        config.host_resolver = [](const std::string&, const std::string&) {
+            return std::vector<std::string>{"127.0.0.1"};
+        };
+        ChallengeOutcome outcome;
+        mcp_test::spawn_detached(io_ctx, [&]() -> mcp::Task<void> {
+            mcp::auth::OAuthAuthorizationManager manager(
+                io_ctx.get_executor(), std::make_shared<mcp::auth::InMemoryTokenStore>(), config,
+                echoing_callback(nullptr));
+            outcome = co_await handle(manager, R"(Bearer realm="mcp")");
+            server.close();
+        });
+        io_ctx.run();
+
+        if (entry.accepted) {
+            ASSERT_EQ(outcome.error, "");
+            EXPECT_TRUE(outcome.authorized);
+            ASSERT_TRUE(outcome.record.has_value());
+            EXPECT_EQ(outcome.record->issuer, issuer);
+        } else {
+            EXPECT_NE(outcome.error.find("issuer does not identify the server"), std::string::npos)
+                << outcome.error;
+        }
+    }
+}
+
 // Once this manager has accepted a protected resource metadata document, a later 404 for it is a
 // server fault, not a sign of a 2025-03-26 server. A new manager has no such record.
 TEST(AuthAuthorizationManagerTest, StopsFallingBackOnceItAcceptedResourceMetadata) {

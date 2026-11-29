@@ -104,7 +104,8 @@ revision does:
 * It reads the authorization-server metadata from the origin's well-known
   locations. The issuer that metadata names may sit under a path of the origin,
   such as ``https://mcp.example.com/oauth``. An issuer on another origin is
-  refused.
+  refused. Origins compare equal when only the case of the scheme or host, or an
+  explicit default port, differs.
 * When the origin publishes no metadata either, the endpoints are
   ``/authorize``, ``/token`` and ``/register`` at the origin. The authorization
   request carries an S256 PKCE challenge, although no metadata says the server

@@ -385,6 +385,11 @@ std::string metadata_url_origin(const std::string& url) {
     return scheme + "://" + authority;
 }
 
+std::string canonical_metadata_url_origin(const std::string& url) {
+    const auto canonical = canonicalize_origin(metadata_url_origin(url));
+    return canonical ? *canonical : std::string{};
+}
+
 MetadataUrlDecision validate_metadata_url(const MetadataFetchPolicy& policy, const std::string& url) {
     std::string scheme;
     std::string authority;

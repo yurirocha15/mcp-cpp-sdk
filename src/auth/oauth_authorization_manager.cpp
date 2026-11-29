@@ -512,7 +512,20 @@ struct OAuthAuthorizationManager::Impl {
             }
         }
         const auto& injected = owner.config.client_identity.pre_registered;
-        return !injected || injected->issuer.empty() || metadata_url_origin(injected->issuer) == origin;
+        return !injected || injected->issuer.empty() ||
+               canonical_metadata_url_origin(injected->issuer) == origin;
+    }
+
+    /// Whether @p url is the canonical @p origin itself or a location under it. The origins are
+    /// compared in canonical form, so the spelling of the scheme, host and default port does not
+    /// matter; the next character after the origin must end the URL or start a path, so a longer
+    /// host name that begins with the origin is not taken for it.
+    static bool names_location_at_origin(const std::string& url, const std::string& origin) {
+        const auto written = metadata_url_origin(url);
+        if (written.empty() || canonical_metadata_url_origin(url) != origin) {
+            return false;
+        }
+        return url.size() == written.size() || url[written.size()] == '/';
     }
 
     /// Discovers the protected resource and its authorization server into @p operation, passing
@@ -531,7 +544,7 @@ struct OAuthAuthorizationManager::Impl {
             operation->resource_metadata = co_await operation->discovery->discover_protected_resource(
                 owner.config.server_url, operation->challenge.resource_metadata, accept);
         } catch (const MetadataNotFoundError&) {
-            operation->legacy_origin = metadata_url_origin(owner.config.server_url);
+            operation->legacy_origin = canonical_metadata_url_origin(owner.config.server_url);
             if (!may_use_legacy_discovery(owner, operation->challenge, operation->legacy_origin)) {
                 throw;
             }
@@ -562,7 +575,7 @@ struct OAuthAuthorizationManager::Impl {
         }
         if (!operation->default_endpoints) {
             const auto& issuer = operation->auth_metadata->issuer;
-            if (issuer.starts_with(operation->legacy_origin + "/")) {
+            if (names_location_at_origin(issuer, operation->legacy_origin)) {
                 operation->resource_metadata->authorization_servers.front() = issuer;
             }
             co_return;
