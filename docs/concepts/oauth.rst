@@ -839,8 +839,8 @@ is not copied into MCP request metadata. A 401 on a POST renews the token and
 retries as above. A refusal of the event stream's GET ends a
 ``LegacySseClientTransport`` for good, so the request fails with the
 ``HttpStatusError`` that carries the challenge, without a renewal; renew the
-token and make a new transport. Configure the matching server-side validator before starting the
-listener:
+token and make a new transport. Configure the matching server-side validator before starting
+the listener:
 
 .. code-block:: cpp
 

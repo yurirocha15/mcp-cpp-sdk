@@ -49,13 +49,14 @@ struct OAuthClientTransportOptions {
  * HttpClientTransport. A refusal of the event stream's GET ends that transport for good, so it is
  * thrown as the HttpStatusError that carries the challenge, without a renewal or a retry; the
  * application renews the token and makes a new transport.
- * The wrapper also handles token
- * refresh on legacy JSON-RPC authorization failures. When the server returns -32000, the
- * transport calls `Authenticator::try_refresh_token()` and, if successful, re-sends the request whose
- * ID matches the error response and reads the new response. Only one retry attempt is
- * made per `read_message()` call. Callers should ensure messages are idempotent since they may be
- * re-sent after a token refresh. Outstanding request wires are tracked by JSON-RPC request ID in a
- * bounded, expiring cache so an authentication error cannot replay a different concurrent request.
+ *
+ * The wrapper also handles token refresh on legacy JSON-RPC authorization failures. When the
+ * server returns -32000, the transport calls `Authenticator::try_refresh_token()` and, if
+ * successful, re-sends the request whose ID matches the error response and reads the new response.
+ * Only one retry attempt is made per `read_message()` call. Callers should ensure messages are
+ * idempotent since they may be re-sent after a token refresh. Outstanding request wires are tracked
+ * by JSON-RPC request ID in a bounded, expiring cache so an authentication error cannot replay a
+ * different concurrent request.
  */
 class MCP_API OAuthClientTransport final : public ITransport {
    public:
