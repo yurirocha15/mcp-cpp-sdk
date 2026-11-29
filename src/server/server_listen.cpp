@@ -234,12 +234,11 @@ Task<void> Server::Impl::wait_for_listener_end(std::shared_ptr<Listener> listene
     // the state first, so a wake is either seen here or cancels the wait that starts below.
     while (listener->open()) {
         listener->timer.expires_at(std::chrono::steady_clock::time_point::max());
-        try {
-            co_await listener->timer.async_wait(boost::asio::use_awaitable);
-        } catch (const boost::system::system_error& error) {
-            if (error.code() != boost::asio::error::operation_aborted) {
-                throw;
-            }
+        boost::system::error_code wait_error;
+        co_await listener->timer.async_wait(
+            boost::asio::redirect_error(boost::asio::use_awaitable, wait_error));
+        if (wait_error && wait_error != boost::asio::error::operation_aborted) {
+            throw boost::system::system_error(wait_error);
         }
     }
 }

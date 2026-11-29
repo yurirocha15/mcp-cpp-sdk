@@ -819,13 +819,13 @@ struct HttpServerTransport::Impl {
                 timer_signal->expires_after(g_disconnect_probe_interval);
             }
             bool probe_due = watched != nullptr;
-            try {
-                co_await timer_signal->async_wait(boost::asio::use_awaitable);
-            } catch (const boost::system::system_error& err) {
-                if (err.code() != boost::asio::error::operation_aborted) {
-                    throw;
-                }
+            boost::system::error_code wait_error;
+            co_await timer_signal->async_wait(
+                boost::asio::redirect_error(boost::asio::use_awaitable, wait_error));
+            if (wait_error == boost::asio::error::operation_aborted) {
                 probe_due = false;
+            } else if (wait_error) {
+                throw boost::system::system_error(wait_error);
             }
             if (probe_due && detail::probe_peer(watched->socket()) != detail::PeerState::eConnected) {
                 co_await consume_pending_response(request_id_key);
@@ -1603,13 +1603,12 @@ struct HttpServerTransport::Impl {
                 }
 
                 state.timer.expires_at(std::chrono::steady_clock::time_point::max());
-                try {
-                    co_await state.timer.async_wait(boost::asio::use_awaitable);
-                } catch (const boost::system::system_error& error) {
-                    if (error.code() != boost::asio::error::operation_aborted) {
-                        throw detail::network_failure(error.code(), TransportError::Kind::eIo,
-                                                      "HttpServerTransport");
-                    }
+                boost::system::error_code wait_error;
+                co_await state.timer.async_wait(
+                    boost::asio::redirect_error(boost::asio::use_awaitable, wait_error));
+                if (wait_error && wait_error != boost::asio::error::operation_aborted) {
+                    throw detail::network_failure(wait_error, TransportError::Kind::eIo,
+                                                  "HttpServerTransport");
                 }
             }
         } catch (...) {

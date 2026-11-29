@@ -102,13 +102,12 @@ Task<Subscription> Client::Impl::listen_on_strand(std::shared_ptr<Impl> state,
             break;
         }
         stream->wake.expires_at(deadline);
-        try {
-            co_await stream->wake.async_wait(boost::asio::use_awaitable);
-        } catch (const boost::system::system_error& error) {
-            if (error.code() != boost::asio::error::operation_aborted) {
-                stream->forget();
-                throw;
-            }
+        boost::system::error_code wait_error;
+        co_await stream->wake.async_wait(
+            boost::asio::redirect_error(boost::asio::use_awaitable, wait_error));
+        if (wait_error && wait_error != boost::asio::error::operation_aborted) {
+            stream->forget();
+            throw boost::system::system_error(wait_error);
         }
     }
 

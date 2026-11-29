@@ -363,13 +363,12 @@ Task<nlohmann::json> Client::Impl::send_request_wire(std::shared_ptr<Impl> state
     // The wait ends when the timer fires, when a response or failure signals it, and when the
     // deadline is paused or resumed, which moves the timer. Only the last goes back to waiting.
     do {
-        try {
-            co_await pending_request->timer.async_wait(boost::asio::use_awaitable);
-        } catch (const boost::system::system_error& error) {
-            if (error.code() != boost::asio::error::operation_aborted) {
-                erase_pending_request(state, request_correlation_key(id));
-                throw;
-            }
+        boost::system::error_code wait_error;
+        co_await pending_request->timer.async_wait(
+            boost::asio::redirect_error(boost::asio::use_awaitable, wait_error));
+        if (wait_error && wait_error != boost::asio::error::operation_aborted) {
+            erase_pending_request(state, request_correlation_key(id));
+            throw boost::system::system_error(wait_error);
         }
     } while (deadline_moved(state, id));
 

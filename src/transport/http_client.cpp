@@ -620,13 +620,11 @@ struct HttpClientTransport::Impl {
                 }
 
                 state.timer.expires_at(std::chrono::steady_clock::time_point::max());
-                try {
-                    co_await state.timer.async_wait(net::use_awaitable);
-                } catch (const boost::system::system_error& error) {
-                    if (error.code() != net::error::operation_aborted) {
-                        throw detail::network_failure(error.code(), TransportError::Kind::eIo,
-                                                      "HttpClientTransport");
-                    }
+                boost::system::error_code wait_error;
+                co_await state.timer.async_wait(net::redirect_error(net::use_awaitable, wait_error));
+                if (wait_error && wait_error != net::error::operation_aborted) {
+                    throw detail::network_failure(wait_error, TransportError::Kind::eIo,
+                                                  "HttpClientTransport");
                 }
             }
         } catch (...) {
@@ -679,13 +677,12 @@ struct HttpClientTransport::Impl {
         }
 
         while (state.operation_active) {
-            try {
-                co_await state.operation_timer.async_wait(net::use_awaitable);
-            } catch (const boost::system::system_error& error) {
-                if (error.code() != net::error::operation_aborted) {
-                    throw detail::network_failure(error.code(), TransportError::Kind::eIo,
-                                                  "HttpClientTransport");
-                }
+            boost::system::error_code wait_error;
+            co_await state.operation_timer.async_wait(
+                net::redirect_error(net::use_awaitable, wait_error));
+            if (wait_error && wait_error != net::error::operation_aborted) {
+                throw detail::network_failure(wait_error, TransportError::Kind::eIo,
+                                              "HttpClientTransport");
             }
             if (state.closed.load(std::memory_order_acquire)) {
                 throw TransportError(TransportError::Kind::eClosed, "HttpClientTransport is closed");
@@ -810,13 +807,12 @@ struct HttpClientTransport::Impl {
     static Task<void> wait_for_operation(std::shared_ptr<Impl> impl) {
         auto& state = *impl->state;
         while (state.operation_active) {
-            try {
-                co_await state.operation_timer.async_wait(net::use_awaitable);
-            } catch (const boost::system::system_error& error) {
-                if (error.code() != net::error::operation_aborted) {
-                    throw detail::network_failure(error.code(), TransportError::Kind::eIo,
-                                                  "HttpClientTransport");
-                }
+            boost::system::error_code wait_error;
+            co_await state.operation_timer.async_wait(
+                net::redirect_error(net::use_awaitable, wait_error));
+            if (wait_error && wait_error != net::error::operation_aborted) {
+                throw detail::network_failure(wait_error, TransportError::Kind::eIo,
+                                              "HttpClientTransport");
             }
             if (state.closed.load(std::memory_order_acquire)) {
                 throw TransportError(TransportError::Kind::eClosed, "HttpClientTransport is closed");
@@ -2008,12 +2004,11 @@ void HttpClientTransport::close() {
                     shared_state->stream->socket().close(ignored);
                 }
                 while (shared_state->operation_active) {
-                    try {
-                        co_await shared_state->operation_timer.async_wait(net::use_awaitable);
-                    } catch (const boost::system::system_error& error) {
-                        if (error.code() != net::error::operation_aborted) {
-                            co_return;
-                        }
+                    boost::system::error_code wait_error;
+                    co_await shared_state->operation_timer.async_wait(
+                        net::redirect_error(net::use_awaitable, wait_error));
+                    if (wait_error && wait_error != net::error::operation_aborted) {
+                        co_return;
                     }
                 }
                 // A write that had already finished keeps its stream, now with a closed socket.

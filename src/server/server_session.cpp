@@ -136,8 +136,13 @@ Task<nlohmann::json> Server::Impl::await_reverse_response_on_strand(
         completed = pending_it != session->pending_requests.end() && pending_it->second.completed;
     }
     if (!completed) {
-        try {
-            co_await timer->async_wait(boost::asio::use_awaitable);
+        boost::system::error_code wait_error;
+        co_await timer->async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, wait_error));
+        if (wait_error && wait_error != boost::asio::error::operation_aborted) {
+            session->pending_requests.erase(RequestId{std::to_string(id)}.correlation_key());
+            throw boost::system::system_error(wait_error);
+        }
+        if (!wait_error) {
             // Ran to its end: the client did not answer in time.
             const auto id_key = RequestId{std::to_string(id)}.correlation_key();
             const auto pending_it = session->pending_requests.find(id_key);
@@ -149,11 +154,6 @@ Task<nlohmann::json> Server::Impl::await_reverse_response_on_strand(
                 };
                 pending_it->second.completed = true;
                 pending_it->second.given_up = true;
-            }
-        } catch (const boost::system::system_error& err) {
-            if (err.code() != boost::asio::error::operation_aborted) {
-                session->pending_requests.erase(RequestId{std::to_string(id)}.correlation_key());
-                throw;
             }
         }
     }
@@ -456,12 +456,11 @@ Task<void> Server::Impl::wait_for_dispatches(Session& session) {
         if (session.active_dispatches.load(std::memory_order_acquire) == 0) {
             break;
         }
-        try {
-            co_await session.drain_timer->async_wait(boost::asio::use_awaitable);
-        } catch (const boost::system::system_error& error) {
-            if (error.code() != boost::asio::error::operation_aborted) {
-                throw;
-            }
+        boost::system::error_code wait_error;
+        co_await session.drain_timer->async_wait(
+            boost::asio::redirect_error(boost::asio::use_awaitable, wait_error));
+        if (wait_error && wait_error != boost::asio::error::operation_aborted) {
+            throw boost::system::system_error(wait_error);
         }
     }
 }

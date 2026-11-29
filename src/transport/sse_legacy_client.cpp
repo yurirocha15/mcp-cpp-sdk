@@ -21,6 +21,7 @@
 #include <boost/asio/detached.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -380,12 +381,11 @@ struct LegacySseClientTransport::Impl {
                     impl->throw_ended();
                 }
                 impl->read_timer.expires_at(std::chrono::steady_clock::time_point::max());
-                try {
-                    co_await impl->read_timer.async_wait(net::use_awaitable);
-                } catch (const boost::system::system_error& error) {
-                    if (error.code() != net::error::operation_aborted) {
-                        throw;
-                    }
+                boost::system::error_code wait_error;
+                co_await impl->read_timer.async_wait(
+                    net::redirect_error(net::use_awaitable, wait_error));
+                if (wait_error && wait_error != net::error::operation_aborted) {
+                    throw boost::system::system_error(wait_error);
                 }
             }
         } catch (...) {
@@ -522,12 +522,11 @@ struct LegacySseClientTransport::Impl {
                 impl->throw_ended();
             }
             impl->endpoint_timer.expires_at(std::chrono::steady_clock::time_point::max());
-            try {
-                co_await impl->endpoint_timer.async_wait(net::use_awaitable);
-            } catch (const boost::system::system_error& error) {
-                if (error.code() != net::error::operation_aborted) {
-                    throw;
-                }
+            boost::system::error_code wait_error;
+            co_await impl->endpoint_timer.async_wait(
+                net::redirect_error(net::use_awaitable, wait_error));
+            if (wait_error && wait_error != net::error::operation_aborted) {
+                throw boost::system::system_error(wait_error);
             }
         }
 
