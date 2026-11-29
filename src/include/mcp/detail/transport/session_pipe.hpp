@@ -34,9 +34,10 @@ class SessionPipe final : public ITransport, public std::enable_shared_from_this
     using WriteGate = std::function<Task<void>()>;
 
     /// The server's read loop runs on @p strand. An empty @p gate holds nothing back. The server
-    /// writes one message at a time, so a gate that waits keeps the later writes in order.
+    /// writes one message at a time, so a gate that waits keeps the later writes in order. Every
+    /// message of the session is attributed to @p principal, which may be empty.
     SessionPipe(const boost::asio::any_io_executor& strand, Router router, CloseHandler on_close,
-                WriteGate gate = {});
+                WriteGate gate = {}, std::string principal = {});
     ~SessionPipe() override = default;
     SessionPipe(const SessionPipe&) = delete;
     SessionPipe& operator=(const SessionPipe&) = delete;
@@ -49,6 +50,9 @@ class SessionPipe final : public ITransport, public std::enable_shared_from_this
     /// The next message for the server, or nothing once the pipe is closed and every message
     /// delivered before has been taken. Runs on the strand given to the constructor.
     Task<std::optional<nlohmann::json>> next_message();
+
+    /// The principal every message of the session is attributed to, or null when it is empty.
+    [[nodiscard]] const std::shared_ptr<const std::string>& principal() const { return principal_; }
 
     Task<std::string> read_message() override;
     Task<void> write_message(std::string_view message) override;
@@ -71,6 +75,7 @@ class SessionPipe final : public ITransport, public std::enable_shared_from_this
     Router router_;
     CloseHandler on_close_;
     WriteGate gate_;
+    std::shared_ptr<const std::string> principal_;
     std::atomic<bool> closed_{false};
     std::mutex mutex_;
     std::deque<nlohmann::json> incoming_;  // guarded by mutex_

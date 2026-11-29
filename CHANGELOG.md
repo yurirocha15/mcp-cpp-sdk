@@ -64,6 +64,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - An open GET event stream gives back its `HttpConnectionLimits::max_requests`
   place once its response head is written; `max_connections` and the session
   limit bound open streams.
+- For the requests of a `StreamableHttpSessionManager` session,
+  `Context::principal()` names the principal of the request that created the
+  session, instead of an empty string.
 
 ### Deprecated
 

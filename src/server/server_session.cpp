@@ -339,6 +339,7 @@ Task<void> Server::Impl::read_session(std::shared_ptr<Session> session) {
                         break;
                     }
                     json_msg = std::move(*message);
+                    principal = session->session_pipe->principal();
                 } else {
                     auto incoming = co_await session->transport->read_incoming();
                     json_msg = detail::parse_peer_json(incoming.message);

@@ -139,10 +139,10 @@ class Context {
      *
      * @details Over HTTP with a bearer token validator, this is the principal the validator named
      * in its TokenValidation; without one, `h:` followed by the hex SHA-256 of the request's
-     * Authorization header, which never reveals the token and changes when the token does. It is
-     * empty for a transport that does not authenticate its peer (stdio, WebSocket, memory), for a
-     * request without an Authorization header, and for the requests of a
-     * StreamableHttpSessionManager session, which are attributed to the session.
+     * Authorization header, which never reveals the token and changes when the token does. The
+     * requests of a StreamableHttpSessionManager session have the principal of the request that
+     * created the session. It is empty for a transport that does not authenticate its peer (stdio,
+     * WebSocket, memory) and for a request without an Authorization header.
      *
      * @return The principal, or an empty view when it is unknown.
      */

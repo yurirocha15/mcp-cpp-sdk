@@ -744,7 +744,8 @@ struct StreamableHttpSessionManager::Impl {
                 if (auto session = weak_runtime.lock()) {
                     end_streams(*session);
                 }
-            });
+            },
+            detail::SessionPipe::WriteGate{}, runtime->principal);
 
         std::size_t max_sessions = 0;
         {

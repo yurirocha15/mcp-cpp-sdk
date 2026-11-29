@@ -561,8 +561,9 @@ request's bearer token, or of its ``Authorization`` header when that holds no
 bearer token: it identifies the token without revealing it, and it changes
 when the client refreshes its token, which a principal from the validator does
 not. A request without an ``Authorization`` header
-has an empty principal, and so do the requests of a
-``StreamableHttpSessionManager`` session, which belong to the session.
+has an empty principal. The requests of a ``StreamableHttpSessionManager``
+session, over Streamable HTTP and HTTP+SSE, have the principal of the request
+that created the session.
 A session is bound to the principal that created it only when a validator is
 installed: without one the ``Authorization`` header is not checked, and a
 client may change it within the session. A request naming a session of another

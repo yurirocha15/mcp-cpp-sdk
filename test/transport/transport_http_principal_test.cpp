@@ -561,7 +561,7 @@ TEST_F(HttpPrincipalManagerTest, StatelessJsonRequestsCarryThePrincipal) {
     EXPECT_EQ(principal_of(reply), "alice");
 }
 
-TEST_F(HttpPrincipalManagerTest, SessionRequestsCarryNoPrincipal) {
+TEST_F(HttpPrincipalManagerTest, SessionRequestsCarryThePrincipalOfTheSession) {
     constexpr unsigned short g_port = 20455;
     mcp::StreamableHttpSessionManager manager(io_ctx_.get_executor(), "127.0.0.1", g_port, factory());
     manager.set_bearer_token_validator(
@@ -584,7 +584,7 @@ TEST_F(HttpPrincipalManagerTest, SessionRequestsCarryNoPrincipal) {
     });
 
     EXPECT_EQ(reply.status, 200u) << reply.body;
-    EXPECT_EQ(principal_of(reply), "");
+    EXPECT_EQ(principal_of(reply), "alice");
 }
 
 }  // namespace

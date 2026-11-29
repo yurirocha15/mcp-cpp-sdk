@@ -13,12 +13,14 @@
 namespace mcp::detail {
 
 SessionPipe::SessionPipe(const boost::asio::any_io_executor& strand, Router router,
-                         CloseHandler on_close, WriteGate gate)
+                         CloseHandler on_close, WriteGate gate, std::string principal)
     : strand_(strand),
       signal_(strand),
       router_(std::move(router)),
       on_close_(std::move(on_close)),
-      gate_(std::move(gate)) {}
+      gate_(std::move(gate)),
+      principal_(principal.empty() ? nullptr
+                                   : std::make_shared<const std::string>(std::move(principal))) {}
 
 void SessionPipe::deliver(nlohmann::json message) {
     std::scoped_lock lock(mutex_);

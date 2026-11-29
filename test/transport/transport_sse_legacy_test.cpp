@@ -837,6 +837,95 @@ TEST_F(LegacySseTransportTest, OAuthTransportConnectsToAManagerThatChecksTheToke
     client.close();
 }
 
+/// What a session's Server saw of its client's principal: from a tool call, and from the roots
+/// callback shared by all sessions.
+struct PrincipalsSeen {
+    std::mutex mutex;
+    std::vector<std::string> roots_callbacks;
+
+    std::vector<std::string> callbacks() {
+        std::scoped_lock lock(mutex);
+        return roots_callbacks;
+    }
+};
+
+mcp::StreamableHttpSessionManager::ServerFactory principal_server_factory(
+    std::shared_ptr<PrincipalsSeen> seen) {
+    return [seen = std::move(seen)](const mcp::Executor&) {
+        mcp::ServerCapabilities caps;
+        caps.tools = mcp::ServerCapabilities::ToolsCapability{};
+        auto server = std::make_unique<mcp::Server>(mcp::Implementation{"principal", "1.0.0"}, caps);
+        server->add_tool<json, json>("whoami", "Answers with the caller's principal",
+                                     json{{"type", "object"}},
+                                     [](mcp::Context& ctx, json /*args*/) -> mcp::Task<json> {
+                                         co_return json{{"principal", std::string(ctx.principal())}};
+                                     });
+        server->on_roots_list_changed([seen](std::string_view principal) {
+            std::scoped_lock lock(seen->mutex);
+            seen->roots_callbacks.emplace_back(principal);
+        });
+        return server;
+    };
+}
+
+/// Connects a 2025-11-25 client that announces roots, calls `whoami`, then reports a roots change.
+/// Returns what `whoami` answered.
+std::string ask_and_change_roots(IoThread& io, mcp::Client& client) {
+    std::string answered;
+    client.set_roots({mcp::Root{.uri = "file:///a/", .name = "A"}});
+    // Outside the coroutine: GCC 11 mishandles a temporary with strings in a co_await.
+    const mcp::Implementation client_info{"principal-client", "1.0.0"};
+    const std::vector<mcp::Root> changed_roots{mcp::Root{.uri = "file:///b/", .name = "B"}};
+    mcp::ClientCapabilities caps;
+    caps.roots = mcp::ClientCapabilities::RootsCapability{.listChanged = true};
+    run(io, [&]() -> mcp::Task<void> {
+        co_await client.connect(client_info, caps);
+        const auto result = co_await client.call_tool("whoami", json::object());
+        answered = result.structuredContent->at("principal").get<std::string>();
+        client.set_roots(changed_roots, true);
+        // The ping is answered after the notification, which the session reads first.
+        co_await client.ping();
+    });
+    return answered;
+}
+
+TEST_F(LegacySseTransportTest, ASessionOfTheManagerKnowsItsPrincipalOverHttpAndSse) {
+    for (const bool sse : {false, true}) {
+        auto seen = std::make_shared<PrincipalsSeen>();
+        ManagerHarness harness(
+            [](mcp::StreamableHttpSessionManager& manager) {
+                manager.set_bearer_token_validator(
+                    [](std::string_view /*token*/) -> mcp::TokenValidation { return {true, "alice"}; });
+            },
+            principal_server_factory(seen));
+        IoThread io;
+        const auto base = "http://127.0.0.1:" + std::to_string(harness.port());
+        std::shared_ptr<mcp::ITransport> transport;
+        if (sse) {
+            auto sse_transport =
+                std::make_shared<mcp::LegacySseClientTransport>(io.executor(), base + "/sse");
+            sse_transport->set_bearer_token_provider([] { return std::string("token"); });
+            transport = sse_transport;
+        } else {
+            auto http_transport =
+                std::make_shared<mcp::HttpClientTransport>(io.executor(), base + "/mcp");
+            http_transport->set_bearer_token_provider([] { return std::string("token"); });
+            transport = http_transport;
+        }
+        mcp::ClientOptions options;
+        options.protocol = mcp::ClientProtocol::legacy();
+        mcp::Client client(transport, io.executor(), options);
+
+        const auto answered = ask_and_change_roots(io, client);
+
+        EXPECT_EQ(answered, "alice") << (sse ? "HTTP+SSE" : "Streamable HTTP");
+        EXPECT_TRUE(eventually([&] { return !seen->callbacks().empty(); }));
+        EXPECT_EQ(seen->callbacks(), std::vector<std::string>{"alice"})
+            << (sse ? "HTTP+SSE" : "Streamable HTTP");
+        client.close();
+    }
+}
+
 TEST_F(LegacySseTransportTest, AnErrorStatusOfTheStreamIsReportedWithItsStatus) {
     IoThread io;
     ScriptedPeer peer;

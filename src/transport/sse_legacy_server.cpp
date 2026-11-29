@@ -256,7 +256,7 @@ std::shared_ptr<LegacySseSession> LegacySseSessions::open(
                 alive->end();
             }
         },
-        [weak] { return LegacySseSession::wait_for_room(weak); });
+        [weak] { return LegacySseSession::wait_for_room(weak); }, session->principal);
     {
         std::unique_lock lock(mutex_);
         if (closed_ || sessions_.size() >= limits.max_sessions) {
