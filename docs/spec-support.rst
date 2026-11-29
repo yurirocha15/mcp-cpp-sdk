@@ -293,12 +293,14 @@ use at run time; :doc:`guides/deprecations` shows both and how to turn them off.
      - SEP-2577, 2026-07-28
      - Log to standard error on stdio; use OpenTelemetry for observability.
      - ``Context::log()``, ``Context::log_info()``,
-       ``Server::get_log_level()``, ``RequestOptions::log_level``
+       ``Server::get_log_level()``, ``Client::set_log_level()``,
+       ``SyncClient::set_log_level()``, ``RequestOptions::log_level``
    * - Dynamic client registration
      - PR #2858, 2026-07-28
      - Client ID metadata documents.
      - Used last, after pre-registered credentials, a client ID metadata
-       document and a stored registration; ``build_registration_request()``.
+       document and a stored registration; ``build_registration_request()``,
+       ``ClientIdentityDecision::eRegisterDynamically``.
        :doc:`concepts/oauth`
    * - ``includeContext`` values ``thisServer`` and ``allServers``
      - SEP-2596, 2025-11-25
