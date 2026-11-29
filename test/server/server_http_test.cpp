@@ -1033,6 +1033,45 @@ class ServerHttpDrainTest : public ServerHttpTest {
         EXPECT_FALSE(run_error_);
     }
 
+    /// Adds a tool that waits for the gate and then asks its client for a name through elicitation.
+    void add_ask_tool() {
+        server_->add_tool<nlohmann::json, mcp::CallToolResult>(
+            "ask", "Asks for a name once released", nlohmann::json{{"type", "object"}},
+            [gate = gate_](mcp::Context& context,
+                           const nlohmann::json&) -> mcp::Task<mcp::CallToolResult> {
+                gate->started = true;
+                co_await wait_for_release(gate);
+                mcp::ElicitRequestFormParams question;
+                question.message = "Your name?";
+                question.requestedSchema = {{"type", "object"},
+                                            {"properties", {{"name", {{"type", "string"}}}}}};
+                const auto params = std::make_shared<const mcp::ElicitRequestParams>(question);
+                const auto answer = co_await context.elicit(*params);
+                co_return mcp::make_tool_text_result(
+                    answer.content.value_or(nlohmann::json::object()).value("name", "nobody"));
+            });
+    }
+
+    /// Calls "ask" on a 2026-07-28 client that answers "mona"; the text of the result, or the
+    /// failure.
+    std::future<std::string> start_ask_call(mcp::Client& client) {
+        client.on_elicitation([](const mcp::ElicitRequestParams&) -> mcp::Task<mcp::ElicitResult> {
+            mcp::ElicitResult result;
+            result.action = mcp::ElicitAction::eAccept;
+            result.content = nlohmann::json{{"name", "mona"}};
+            co_return result;
+        });
+        client.sync().connect("drain-test", "1.0");
+        return std::async(std::launch::async, [&client] {
+            try {
+                const nlohmann::json result = client.sync().call_tool("ask", nlohmann::json::object());
+                return result.at("content").at(0).at("text").get<std::string>();
+            } catch (const std::exception& error) {
+                return std::string("failed: ") + error.what();
+            }
+        });
+    }
+
     std::shared_ptr<Gate> gate_ = std::make_shared<Gate>();
     std::thread thread_;
     std::atomic<bool> finished_{false};
@@ -1150,6 +1189,94 @@ TEST_F(ServerHttpDrainTest, ALegacyClientsAnswerToAQuestionIsServedDuringTheDrai
     join();
     EXPECT_FALSE(run_error_);
     client.close();
+}
+
+// A 2026-07-28 tool call that asks its client a question is parked on the server while the client
+// answers; the drain waits for it, and the client's next round is served.
+TEST_F(ServerHttpDrainTest, AModernClientsAnswerToAQuestionIsServedDuringTheDrain) {
+    add_ask_tool();
+    mcp::HttpRunOptions options;
+    options.on_drain_start = [this] { note("drain"); };
+    const auto port = start(options);
+
+    mcp::Client client(mcp::Endpoint::http("http://127.0.0.1:" + std::to_string(port) + "/mcp"));
+    auto call = start_ask_call(client);
+    ASSERT_TRUE(eventually([&] { return gate_->started.load(); }));
+    server_->stop();
+    ASSERT_TRUE(eventually([&] { return !events().empty(); }));
+    gate_->release = true;
+
+    EXPECT_EQ(call.get(), "mona");
+    join();
+    EXPECT_FALSE(run_error_);
+    client.close();
+}
+
+// The next round of a 2026-07-28 request is admitted while the endpoint drains for another reason
+// than a parked request: on_shutdown keeps it draining until the call has ended.
+TEST_F(ServerHttpDrainTest, ARoundThatResumesAModernRequestIsAdmittedDuringTheDrain) {
+    add_ask_tool();
+    std::atomic<bool> call_ended{false};
+    mcp::HttpRunOptions options;
+    options.on_drain_start = [this] { note("drain"); };
+    options.shutdown_timeout = std::chrono::minutes(10);
+    options.on_shutdown = [&call_ended]() -> mcp::Task<void> {
+        asio::steady_timer pause(co_await asio::this_coro::executor);
+        while (!call_ended.load()) {
+            pause.expires_after(std::chrono::milliseconds(10));
+            boost::system::error_code ignored;
+            co_await pause.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+        }
+    };
+    const auto port = start(options);
+
+    mcp::Client client(mcp::Endpoint::http("http://127.0.0.1:" + std::to_string(port) + "/mcp"));
+    auto call = start_ask_call(client);
+    ASSERT_TRUE(eventually([&] { return gate_->started.load(); }));
+    server_->stop();
+    ASSERT_TRUE(eventually([&] { return !events().empty(); }));
+    gate_->release = true;
+
+    EXPECT_EQ(call.get(), "mona");
+    call_ended = true;
+    join();
+    EXPECT_FALSE(run_error_);
+    client.close();
+}
+
+// A request of 2026-07-28 that carries no requestState begins new work, which the drain refuses.
+TEST_F(ServerHttpDrainTest, AModernRequestWithoutRequestStateIsRefusedDuringTheDrain) {
+    std::atomic<bool> refused{false};
+    mcp::HttpRunOptions options;
+    options.on_drain_start = [this] { note("drain"); };
+    options.shutdown_timeout = std::chrono::minutes(10);
+    options.on_shutdown = [&refused]() -> mcp::Task<void> {
+        asio::steady_timer pause(co_await asio::this_coro::executor);
+        while (!refused.load()) {
+            pause.expires_after(std::chrono::milliseconds(10));
+            boost::system::error_code ignored;
+            co_await pause.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+        }
+    };
+    const auto port = start(options);
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+
+    auto call = start_slow_call(port, false);
+    ASSERT_TRUE(eventually([&] { return gate_->started.load(); }));
+    server_->stop();
+    ASSERT_TRUE(eventually([&] { return !events().empty(); }));
+
+    auto request = make_post(make_tool_call_request("3", "slow", nlohmann::json::object()), "");
+    request.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_PROTOCOL_VERSION));
+    http::write(stream, request);
+    beast::flat_buffer buffer;
+    EXPECT_EQ(read_answer(stream, buffer).status, 503);
+    refused = true;
+    gate_->release = true;
+    static_cast<void>(call.get());
+    join();
 }
 
 // A legacy client's notification is served during the drain, on a connection it kept open and on
@@ -1738,117 +1865,6 @@ TEST_F(ServerHttpDrainTest, OptionsThatCannotWorkAreRefusedBeforeAnythingRuns) {
         co_return;
     };
     EXPECT_THROW(server_->run_http("127.0.0.1", 0, equal), std::runtime_error);
-}
-
-// A shutdown_timeout of milliseconds::max() waits for the requests in flight.
-TEST_F(ServerHttpDrainTest, TheLargestShutdownTimeoutStillAnswersARequestInFlight) {
-    mcp::HttpRunOptions options;
-    options.shutdown_timeout = std::chrono::milliseconds::max();
-    options.on_drain_start = [this] { note("drain"); };
-    const auto port = start(options);
-
-    auto call = start_slow_call(port, false);
-    ASSERT_TRUE(eventually([&] { return gate_->started.load(); }));
-    server_->stop();
-    ASSERT_TRUE(eventually([&] { return !events().empty(); }));
-    // The run has to outlast the time its first wait polls the request a few times.
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    EXPECT_FALSE(finished_.load()) << "run_http() returned while a request was in flight";
-    gate_->release = true;
-
-    const auto answers = call.get();
-    EXPECT_EQ(answers.first.status, 200);
-    join();
-    EXPECT_FALSE(run_error_);
-}
-
-// drain(milliseconds::max()) waits for the requests in flight.
-TEST_F(ServerHttpDrainTest, TheManagersDrainWithTheLargestTimeoutWaits) {
-    asio::io_context io_ctx;
-    auto work = asio::make_work_guard(io_ctx);
-    mcp::StreamableHttpSessionManager manager(io_ctx.get_executor(), "127.0.0.1", 0, *server_);
-    asio::co_spawn(io_ctx, manager.listen(), asio::detached);
-    std::thread loop([&io_ctx] { io_ctx.run(); });
-
-    auto call = start_slow_call(manager.port(), false);
-    ASSERT_TRUE(eventually([&] { return gate_->started.load(); }));
-    auto drained =
-        asio::co_spawn(io_ctx, manager.drain(std::chrono::milliseconds::max()), asio::use_future);
-    EXPECT_EQ(drained.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
-
-    gate_->release = true;
-    EXPECT_EQ(call.get().first.status, 200);
-    drained.wait();
-    manager.close();
-    work.reset();
-    loop.join();
-}
-
-// A handler on the handler executor that outlasts shutdown_timeout does not keep the port bound or
-// its client's connection open once run_http() returns.
-TEST_F(ServerHttpTest, RunHttpPastTheDeadlineClosesThePortAndTheConnections) {
-    asio::thread_pool pool(1);
-    server_->set_handler_executor(pool.get_executor());
-    std::promise<void> started;
-    std::promise<void> release;
-    const std::shared_future<void> released = release.get_future().share();
-    server_->add_tool(
-        "stuck", "Runs until released", nlohmann::json{{"type", "object"}},
-        [&started, released](mcp::Context&, const nlohmann::json&) -> mcp::Task<nlohmann::json> {
-            started.set_value();
-            released.wait();
-            co_return nlohmann::json("released");
-        });
-    mcp::HttpRunOptions options;
-    options.shutdown_timeout = std::chrono::milliseconds(300);
-
-    std::atomic<bool> finished{false};
-    std::thread server_thread([&] {
-        server_->run_http("127.0.0.1", 0, options);
-        finished = true;
-    });
-    const StopGuard guard(*server_, server_thread, finished);
-    const auto port = wait_for_port(*server_);
-
-    std::atomic<bool> client_done{false};
-    std::thread client_thread([port, &client_done] {
-        asio::io_context client_ctx;
-        beast::tcp_stream stream(client_ctx);
-        connect_when_listening(stream, port);
-        try {
-            const auto init_resp = send_json_rpc(stream, make_initialize_request("1"));
-            const std::string session_id(init_resp["MCP-Session-Id"]);
-            static_cast<void>(send_json_rpc(stream, make_initialized_notification(), session_id));
-            static_cast<void>(send_json_rpc(
-                stream, make_tool_call_request("2", "stuck", nlohmann::json::object()), session_id));
-        } catch (const std::exception&) {
-            // The server closes the connection before it answers the call.
-        }
-        client_done = true;
-    });
-
-    started.get_future().wait();
-    server_->stop();
-    server_thread.join();
-
-    asio::io_context probe;
-    const asio::ip::tcp::endpoint endpoint(asio::ip::make_address("127.0.0.1"), port);
-    asio::ip::tcp::socket connecting(probe);
-    boost::system::error_code connect_error;
-    connecting.connect(endpoint, connect_error);
-    EXPECT_TRUE(connect_error) << "the port still accepts connections after run_http() returned";
-    asio::ip::tcp::acceptor rebind(probe);
-    rebind.open(asio::ip::tcp::v4());
-    rebind.set_option(asio::socket_base::reuse_address(true));
-    boost::system::error_code bind_error;
-    rebind.bind(endpoint, bind_error);
-    EXPECT_FALSE(bind_error) << "the port is still bound after run_http() returned";
-    EXPECT_TRUE(eventually([&] { return client_done.load(); }))
-        << "a client connection is still open after run_http() returned";
-
-    release.set_value();
-    client_thread.join();
-    pool.join();
 }
 
 // A shutdown_timeout of milliseconds::max() waits for the requests in flight.

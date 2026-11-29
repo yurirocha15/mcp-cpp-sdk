@@ -21,12 +21,16 @@ class StreamableHttpSessionManager;
  * 1. @ref on_drain_start is called.
  * 2. The session manager drains (StreamableHttpSessionManager::drain()): it answers a request
  *    that begins from then on with `503` and `Connection: close`, and ends the
- *    `subscriptions/listen` and legacy GET streams. It still serves what a legacy client sends to
- *    finish a request in flight: its answers to the server's questions, its notifications, such
- *    as `notifications/cancelled`, and a DELETE that ends its session. The answers to requests
+ *    `subscriptions/listen` and legacy GET streams. It still serves what a client sends to finish
+ *    a request in flight: a legacy client's answers to the server's questions, its notifications,
+ *    such as `notifications/cancelled`, and a DELETE that ends its session, and a 2026-07-28
+ *    client's next round of a request, which carries its `requestState`. The answers to requests
  *    already being served are still written, with `Connection: close` when they begin after the
  *    drain did.
- * 3. The run waits until no request is being served, for @ref drain_timeout at most.
+ * 3. The run waits until no request is being served, for @ref drain_timeout at most. A
+ *    2026-07-28 handler that the server parks while its client answers a question counts; when the
+ *    server seals that state into the requestState instead, nothing is parked, and the wait can end
+ *    before the client's next round arrives.
  * 4. @ref on_shutdown is awaited. The connections stay open meanwhile, so an answer a handler
  *    produces while it runs is delivered.
  * 5. The run waits again until no request is being served.

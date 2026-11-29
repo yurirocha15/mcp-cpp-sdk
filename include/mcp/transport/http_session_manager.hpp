@@ -455,8 +455,9 @@ class MCP_API StreamableHttpSessionManager {
      * begins from then on is answered `503` with `Connection: close`; the `subscriptions/listen`
      * streams of 2026-07-28 that this manager carries end as Server::close_subscriptions() ends
      * them, and so do the standalone GET streams of legacy sessions. The manager still serves what
-     * a legacy client sends to finish a request in flight: its answers to the server's questions,
-     * its notifications, such as `notifications/cancelled`, and a DELETE that ends its session. It
+     * a client sends to finish a request in flight: a legacy client's answers to the server's
+     * questions, its notifications, such as `notifications/cancelled`, and a DELETE that ends its
+     * session, and the next round of a 2026-07-28 request, which carries its `requestState`. It
      * keeps accepting connections and keeps the open ones, so these arrive however the client
      * sends them. The answer to a request whose headers were already read is still written to its
      * connection, with `Connection: close` when it begins after the drain did. The returned task

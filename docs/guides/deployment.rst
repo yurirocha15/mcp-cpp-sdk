@@ -224,12 +224,17 @@ so a request being served when the shutdown begins is answered instead of cut of
 1. ``on_drain_start`` is called on the event loop.
 2. The endpoint answers a request that begins from then on with ``503`` and ``Connection: close``, and ends
    the ``subscriptions/listen`` streams and the standalone GET streams of older-protocol sessions. It still
-   serves what an older-protocol client sends to finish a request in flight: its answers to the server's
-   questions, its notifications, such as ``notifications/cancelled``, and a DELETE that ends its session. It
-   keeps accepting connections, so these arrive however the client sends them. The answers to the requests
-   being served are still written, with ``Connection: close`` when they begin after the drain did.
+   serves what a client sends to finish a request in flight: an older-protocol client's answers to the
+   server's questions, its notifications, such as ``notifications/cancelled``, and a DELETE that ends its
+   session, and a 2026-07-28 client's next round of a request, which carries the ``requestState`` the server
+   returned. It keeps accepting connections, so these arrive however the client sends them. The answers to the
+   requests being served are still written, with ``Connection: close`` when they begin after the drain did.
 3. The run waits until no request is being served, for ``drain_timeout`` at most. A request counts until its
    answer is completely written, so an older-protocol POST whose SSE response waits for its handler counts.
+   A 2026-07-28 handler that waits for its client's answer to a question counts too while the server keeps it
+   parked. When the server seals the state into the ``requestState`` instead of parking the handler, nothing
+   waits on the server: the wait can end before the client's next round arrives, and a client that sends it
+   after the endpoint has closed fails.
 4. ``on_shutdown`` is awaited. The connections stay open meanwhile, so an answer a handler produces because of
    it is delivered.
 5. The run waits again until no request is being served.

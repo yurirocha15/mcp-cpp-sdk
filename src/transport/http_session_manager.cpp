@@ -197,9 +197,19 @@ inline bool is_reply_or_notification(const nlohmann::json& message) {
     return message.is_object() && (!message.contains("method") || !message.contains("id"));
 }
 
+/// Whether @p message is a 2026-07-28 request that resumes an earlier round: its params carry the
+/// requestState the server returned with a question.
+inline bool resumes_earlier_round(const nlohmann::json& message) {
+    if (!message.is_object() || !message.contains("params")) {
+        return false;
+    }
+    const auto& params = message.at("params");
+    return params.is_object() && params.contains("requestState");
+}
+
 /// Whether a draining endpoint serves @p request: a POST that holds only answers to the server's
-/// requests and notifications, or a DELETE that ends a session. Every other request begins new
-/// work, which the drain refuses.
+/// requests, notifications and rounds that resume earlier requests, or a DELETE that ends a
+/// session. Every other request begins new work, which the drain refuses.
 inline bool served_while_draining(const detail::IncomingRequest& request) {
     if (request.method() == http::verb::delete_) {
         return true;
@@ -209,10 +219,10 @@ inline bool served_while_draining(const detail::IncomingRequest& request) {
     }
     const auto body = detail::parse_peer_json(request.body());
     if (!body.is_array()) {
-        return is_reply_or_notification(body);
+        return is_reply_or_notification(body) || resumes_earlier_round(body);
     }
     for (const auto& message : body) {
-        if (!is_reply_or_notification(message)) {
+        if (!is_reply_or_notification(message) && !resumes_earlier_round(message)) {
             return false;
         }
     }
@@ -385,7 +395,7 @@ struct StreamableHttpSessionManager::Impl {
     // Answers every 2026-07-28 request, which belongs to no session. Built from the factory on the
     // first one unless set_modern_server() supplied it, so a peer that needs no session cannot make
     // the factory run per request.
-    std::mutex modern_server_mutex_;
+    mutable std::mutex modern_server_mutex_;
     std::shared_ptr<Server> modern_server_;
     std::optional<ServerProtocolPolicy> protocol_policy_;
     // Set by the constructor that takes a Server. The session servers then share that server's
@@ -612,10 +622,18 @@ struct StreamableHttpSessionManager::Impl {
         }
     }
 
-    /// The requests whose answer is not completely written, except the streams of begin_stream().
+    /// The requests whose answer is not completely written, except the streams of begin_stream(),
+    /// and the 2026-07-28 handlers parked while their client answers a question.
     std::size_t requests_in_flight() const {
+        std::size_t parked = 0;
+        {
+            std::scoped_lock lock(modern_server_mutex_);
+            if (modern_server_) {
+                parked = modern_server_->mrtr_stats().parked;
+            }
+        }
         std::scoped_lock lock(connections_mutex_);
-        return busy_connections_;
+        return busy_connections_ + parked;
     }
 
     /// Whether a connection holds a stream that begin_drain() ends.

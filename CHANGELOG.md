@@ -25,8 +25,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 ### Fixed
 
-- `Server::run_http()` now answers the requests being served when it shuts down,
-  within the shutdown timeout, instead of closing their connections at once.
+- `Server::run_http()` now answers the requests being served at shutdown, within
+  the shutdown timeout, including 2026-07-28 calls awaiting a client's answer,
+  instead of closing their connections.
 - `HttpClientTransport` retries a 2026-07-28 call after the header-mismatch error
   (-32020) only when it comes with status 400; with another status, the error
   reaches the caller.
