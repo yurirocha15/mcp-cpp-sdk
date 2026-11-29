@@ -93,7 +93,7 @@ TEST_F(EventStoreTest, EvictedEventsLeaveRoomForNewOnes) {
     for (int i = 0; i < 100; ++i) {
         store.append(std::string(g_event_bytes, 'e'));
     }
-    EXPECT_EQ(store.size(), mcp::constants::event_store::g_MAX_BYTES / g_event_bytes);
+    EXPECT_EQ(store.size(), mcp::constants::event_store::g_DEFAULT_MAX_BYTES / g_event_bytes);
 }
 
 TEST_F(EventStoreTest, AllEvents) {

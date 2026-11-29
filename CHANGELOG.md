@@ -53,6 +53,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
   in place of the client's handlers, and declares that call's capabilities.
 - `HttpClientTransport::set_max_idle_connections()` sets how many connections
   the client keeps open for later exchanges, 4 by default.
+- `HttpRunOptions::event_store_capacity` and `event_store_max_bytes` limit the
+  events each session of 2025-11-25 or earlier keeps for `Last-Event-ID`.
 
 ### Changed
 
@@ -67,6 +69,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
   another session has in progress.
 - In a 2025-11-25 session, a POST answered as an SSE stream starts with a priming
   event; `set_legacy_stream_options()` turns it off or adds a `retry` field.
+- `mcp::constants::event_store::g_MAX_BYTES` is renamed `g_DEFAULT_MAX_BYTES`,
+  the default of `HttpRunOptions::event_store_max_bytes`.
 - Over Streamable HTTP, a message that belongs to no request and that no stream
   can carry waits for its 2025-11-25 or earlier session's first GET stream, up
   to the queue and byte limits.

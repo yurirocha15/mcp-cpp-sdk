@@ -45,6 +45,29 @@ struct HttpRunOptions {
      */
     std::size_t io_threads{1};
 
+    /**
+     * @brief How many events each session of protocol revision 2025-11-25 or earlier keeps, so
+     *        that a client can resume a stream with `Last-Event-ID`.
+     *
+     * @details The events of every stream of the session count, answers included. A smaller value
+     * holds less memory for each session; a client that resumes from an event no longer kept is
+     * answered `410 Gone`.
+     *
+     * @throws std::invalid_argument From run_http() when zero.
+     */
+    std::size_t event_store_capacity{mcp::constants::event_store::g_DEFAULT_CAPACITY};
+
+    /**
+     * @brief How many bytes of events each such session keeps at most.
+     *
+     * @details Past it the oldest events go first, as past @ref event_store_capacity, and the
+     * newest event is kept whatever its size. A session holds this much for as long as it lives,
+     * so it bounds what the sessions of the run keep together with SessionLimits::max_sessions.
+     *
+     * @throws std::invalid_argument From run_http() when zero.
+     */
+    std::size_t event_store_max_bytes{mcp::constants::event_store::g_DEFAULT_MAX_BYTES};
+
     /// Called once, on the calling thread, before anything runs, to call the manager's setters.
     /// An exception it throws ends run_http() before anything is served.
     std::function<void(StreamableHttpSessionManager&)> configure;

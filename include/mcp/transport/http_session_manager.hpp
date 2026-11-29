@@ -101,10 +101,12 @@ class MCP_API StreamableHttpSessionManager {
      * @param port Local bind port.
      * @param factory Callback that creates a configured Server for each new session.
      * @param event_store_capacity Per-session event store capacity.
+     * @param event_store_max_bytes Most bytes of events each session's store keeps.
      */
     StreamableHttpSessionManager(
         const Executor& executor, std::string host, unsigned short port, ServerFactory factory,
-        std::size_t event_store_capacity = mcp::constants::event_store::g_DEFAULT_CAPACITY);
+        std::size_t event_store_capacity = mcp::constants::event_store::g_DEFAULT_CAPACITY,
+        std::size_t event_store_max_bytes = mcp::constants::event_store::g_DEFAULT_MAX_BYTES);
 
     /**
      * @brief Construct a multi-session HTTP endpoint that serves @p server, as Server::run_http()
@@ -123,10 +125,12 @@ class MCP_API StreamableHttpSessionManager {
      * @param port Local bind port, or 0 for one the system chooses (see port()).
      * @param server The server to serve.
      * @param event_store_capacity Per-session event store capacity.
+     * @param event_store_max_bytes Most bytes of events each session's store keeps.
      */
     StreamableHttpSessionManager(
         const Executor& executor, std::string host, unsigned short port, Server& server,
-        std::size_t event_store_capacity = mcp::constants::event_store::g_DEFAULT_CAPACITY);
+        std::size_t event_store_capacity = mcp::constants::event_store::g_DEFAULT_CAPACITY,
+        std::size_t event_store_max_bytes = mcp::constants::event_store::g_DEFAULT_MAX_BYTES);
 
     ~StreamableHttpSessionManager();
 

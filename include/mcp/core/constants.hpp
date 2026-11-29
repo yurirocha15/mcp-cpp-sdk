@@ -18,9 +18,8 @@ namespace event_store {
  */
 inline constexpr std::size_t g_DEFAULT_CAPACITY = 1024;
 
-/// Most bytes of events one replay store keeps. Older events are dropped first, and the newest is
-/// kept whatever its size.
-inline constexpr std::size_t g_MAX_BYTES = std::size_t{32} * 1024 * 1024;
+/// The default of the most bytes of events one replay store keeps.
+inline constexpr std::size_t g_DEFAULT_MAX_BYTES = std::size_t{32} * 1024 * 1024;
 
 }  // namespace event_store
 

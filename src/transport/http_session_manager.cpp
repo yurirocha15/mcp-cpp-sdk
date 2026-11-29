@@ -180,9 +180,8 @@ struct SessionRuntime {
         return pending_responses.empty();
     }
 
-    explicit SessionRuntime(std::string id, std::size_t event_store_capacity =
-                                                mcp::constants::event_store::g_DEFAULT_CAPACITY)
-        : session_id(std::move(id)), event_store(event_store_capacity) {}
+    SessionRuntime(std::string id, std::size_t event_store_capacity, std::size_t event_store_max_bytes)
+        : session_id(std::move(id)), event_store(event_store_capacity, event_store_max_bytes) {}
 
     SessionRuntime(const SessionRuntime&) = delete;
     SessionRuntime& operator=(const SessionRuntime&) = delete;
@@ -372,6 +371,7 @@ struct StreamableHttpSessionManager::Impl {
     StreamableHttpSessionManager::ServerFactory factory;
     CustomRequestHandler custom_handler;
     std::size_t event_store_capacity;
+    std::size_t event_store_max_bytes;
     std::shared_ptr<std::atomic<bool>> json_only_mode_ = std::make_shared<std::atomic<bool>>(false);
     bool stateless_json_mode_{false};
     bool allow_all_origins_{false};
@@ -451,14 +451,16 @@ struct StreamableHttpSessionManager::Impl {
                                std::shared_ptr<detail::LegacySseSession>>;
 
     Impl(const boost::asio::any_io_executor& exec, std::string host_arg, unsigned short port_arg,
-         StreamableHttpSessionManager::ServerFactory factory_arg, std::size_t capacity)
+         StreamableHttpSessionManager::ServerFactory factory_arg, std::size_t capacity,
+         std::size_t max_bytes)
         : host(std::move(host_arg)),
           port(port_arg),
           executor(exec),
           listener_strand(boost::asio::make_strand(exec)),
           acceptor(listener_strand),
           factory(std::move(factory_arg)),
-          event_store_capacity(capacity) {
+          event_store_capacity(capacity),
+          event_store_max_bytes(max_bytes) {
         budget_->bytes_limit.store(connection_limits_.max_request_bytes, std::memory_order_relaxed);
         detail::open_http_acceptor(acceptor, host, port);
 
@@ -721,8 +723,8 @@ struct StreamableHttpSessionManager::Impl {
         auto session_strand = detail::make_strand_executor(executor);
         auto server = build_server(executor);
 
-        auto runtime =
-            std::make_shared<detail_session_mgr::SessionRuntime>(session_id, event_store_capacity);
+        auto runtime = std::make_shared<detail_session_mgr::SessionRuntime>(
+            session_id, event_store_capacity, event_store_max_bytes);
         runtime->principal = std::move(principal);
         runtime->budget = budget_;
         // What the server writes is routed as it is written; the pipe holds the session weakly,
@@ -2329,16 +2331,19 @@ struct StreamableHttpSessionManager::Impl {
 
 StreamableHttpSessionManager::StreamableHttpSessionManager(const Executor& executor, std::string host,
                                                            unsigned short port, ServerFactory factory,
-                                                           std::size_t event_store_capacity)
+                                                           std::size_t event_store_capacity,
+                                                           std::size_t event_store_max_bytes)
     : impl_(std::make_shared<Impl>(executor.get(), std::move(host), port, std::move(factory),
-                                   event_store_capacity)) {}
+                                   event_store_capacity, event_store_max_bytes)) {}
 
 StreamableHttpSessionManager::StreamableHttpSessionManager(const Executor& executor, std::string host,
                                                            unsigned short port, Server& server,
-                                                           std::size_t event_store_capacity)
+                                                           std::size_t event_store_capacity,
+                                                           std::size_t event_store_max_bytes)
     : StreamableHttpSessionManager(
           executor, std::move(host), port,
-          [&server](const Executor&) { return server.session_server(); }, event_store_capacity) {
+          [&server](const Executor&) { return server.session_server(); }, event_store_capacity,
+          event_store_max_bytes) {
     // The manager does not own the server, which the application keeps alive. The deleter does
     // nothing, and the pointer still has a control block, so copies and weak pointers of it behave
     // as those of any other server.

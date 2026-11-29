@@ -1877,6 +1877,50 @@ class ServerHttpDrainTest : public ServerHttpTest {
         return events_;
     }
 
+    /// A GET that resumes a legacy session from its first notification, after a second one, is
+    /// answered 410 by a run with @p options.
+    void expect_first_event_gone(const mcp::HttpRunOptions& options) {
+        const auto port = start(options);
+
+        asio::io_context client_ctx;
+        beast::tcp_stream stream(client_ctx);
+        connect_when_listening(stream, port);
+        const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+        const std::string session_id(initialized["Mcp-Session-Id"]);
+        ASSERT_FALSE(session_id.empty());
+        send_json_rpc(stream, make_initialized_notification(), session_id);
+
+        OpenGetStream get(port, session_id);
+        server_->sync().notify("custom/one");
+        const auto received = get.read_until("custom/one");
+        const auto event_at = received.find("custom/one");
+        ASSERT_NE(event_at, std::string::npos) << received;
+        const auto id_at = received.rfind("id: ", event_at);
+        ASSERT_NE(id_at, std::string::npos) << received;
+        const auto first_id = received.substr(id_at + 4, received.find('\n', id_at) - id_at - 4);
+        server_->sync().notify("custom/two");
+        EXPECT_NE(get.read_until("custom/two").find("custom/two"), std::string::npos);
+
+        beast::tcp_stream resume(client_ctx);
+        connect_when_listening(resume, port);
+        http::request<http::empty_body> request{http::verb::get, "/mcp", 11};
+        request.set(http::field::host, "127.0.0.1");
+        request.set(http::field::accept, "text/event-stream");
+        request.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+        request.set("MCP-Session-Id", session_id);
+        request.set("Last-Event-ID", first_id);
+        http::write(resume, request);
+        beast::flat_buffer buffer;
+        http::response<http::string_body> response;
+        resume.expires_after(g_hang_guard);
+        http::read(resume, buffer, response);
+        EXPECT_EQ(response.result_int(), 410U) << first_id;
+
+        server_->stop();
+        join();
+        EXPECT_FALSE(run_error_);
+    }
+
     /// An in-flight request is answered when the run is ended by @p end.
     void expect_answer_in_flight(const std::function<void()>& end) {
         mcp::HttpRunOptions options;
@@ -2705,6 +2749,20 @@ TEST_F(ServerHttpDrainTest, TwoLoopThreadsServeModernAndLegacySessionsAndRefuseS
     EXPECT_EQ(events(), (std::vector<std::string>{"drain"}));
 }
 
+// run_http() gives each session the event store its options ask for: a GET that resumes from an
+// event a store of one event no longer holds is answered 410.
+TEST_F(ServerHttpDrainTest, SessionsKeepAsManyEventsAsTheOptionsSay) {
+    mcp::HttpRunOptions options;
+    options.event_store_capacity = 1;
+    expect_first_event_gone(options);
+}
+
+TEST_F(ServerHttpDrainTest, SessionsKeepAsManyEventBytesAsTheOptionsSay) {
+    mcp::HttpRunOptions options;
+    options.event_store_max_bytes = 1;
+    expect_first_event_gone(options);
+}
+
 TEST_F(ServerHttpDrainTest, OptionsThatCannotWorkAreRefusedBeforeAnythingRuns) {
     const auto refused = [this](const std::function<void(mcp::HttpRunOptions&)>& change) {
         mcp::HttpRunOptions options;
@@ -2715,6 +2773,8 @@ TEST_F(ServerHttpDrainTest, OptionsThatCannotWorkAreRefusedBeforeAnythingRuns) {
         EXPECT_FALSE(configured.load());
     };
     refused([](mcp::HttpRunOptions& options) { options.io_threads = 0; });
+    refused([](mcp::HttpRunOptions& options) { options.event_store_capacity = 0; });
+    refused([](mcp::HttpRunOptions& options) { options.event_store_max_bytes = 0; });
     refused(
         [](mcp::HttpRunOptions& options) { options.shutdown_timeout = std::chrono::milliseconds(-1); });
     refused(

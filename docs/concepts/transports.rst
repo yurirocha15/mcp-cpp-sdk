@@ -259,6 +259,10 @@ resumes them; a GET without it starts with what is sent from then on.
 Every event is kept in a bounded store, and a GET with ``Last-Event-ID``
 resumes a stream from there: one still going on continues live, and one that
 ended is replayed. A client leaving a stream does not cancel its request.
+Each session's store keeps ``HttpRunOptions::event_store_capacity`` events and
+``event_store_max_bytes`` bytes of them at most, dropping the oldest first; the
+session manager's constructor takes the same two limits. A ``Last-Event-ID``
+the store no longer holds is answered ``410 Gone``.
 In a session of 2025-11-25, every stream starts with a priming event, an event
 id with no data, which a client can name in ``Last-Event-ID`` to resume the
 stream from its start. The GET stream opens with it; a POST's stream carries it
