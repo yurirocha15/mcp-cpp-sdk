@@ -227,6 +227,14 @@ Task<void> Server::Impl::run_task_worker(std::shared_ptr<Impl> impl,
     } catch (const detail::TaskAbandoned&) {
         // The task was cancelled, expired or its server went away: the store holds its outcome.
         abandoned = true;
+    } catch (const RequestError& failure) {
+        error = {
+            {"code", failure.code()},
+            {"message", detail::sanitize_for_diagnostics(failure.what())},
+        };
+        if (!failure.data().is_null()) {
+            error["data"] = failure.data();
+        }
     } catch (const InvalidParamsError& failure) {
         error = {{"code", mcp::constants::jsonrpc::g_INVALID_PARAMS}, {"message", failure.what()}};
     } catch (const nlohmann::json::exception&) {

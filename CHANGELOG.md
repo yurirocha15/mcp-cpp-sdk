@@ -47,6 +47,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `Context::progress_token()`, `client_capabilities()` and `session_key()` give
   a handler the progress token its client sent, the capabilities that client
   declared and a key for its session.
+- A handler throws `mcp::RequestError` to answer its request with a JSON-RPC
+  error of the code, message and data it gives.
 
 ### Changed
 

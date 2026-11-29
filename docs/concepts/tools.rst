@@ -184,6 +184,12 @@ There are two primary ways to handle errors in tool handlers:
    :end-before: // Tool 3: Accesses invalid argument
    :dedent: 8
 
+A handler that throws ``mcp::RequestError`` answers the request with a JSON-RPC
+error of the code, message and data it gives, instead of a tool error result.
+It is for a request the handler cannot serve at all, such as one naming a
+prompt or a completion argument the server does not know, and works the same in
+prompt, resource and completion handlers.
+
 Use ``isError: true`` when the tool completed normally but needs to report an
 application-level failure back to the client. Either way the client receives a
 normal ``tools/call`` result and the session stays open. The two kinds of error

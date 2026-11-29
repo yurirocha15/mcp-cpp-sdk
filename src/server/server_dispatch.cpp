@@ -421,6 +421,12 @@ Task<std::string> Server::Impl::dispatch_request_wire(
                 }
             }
         }
+    } catch (const RequestError& error) {
+        if (json_msg.contains("id")) {
+            error_code = error.code();
+            error_payload = detail::sanitize_for_diagnostics(error.what());
+            error_data = error.data();
+        }
     } catch (const InvalidParamsError& error) {
         error_code = mcp::constants::jsonrpc::g_INVALID_PARAMS;
         error_payload = error.what();
@@ -696,6 +702,8 @@ Task<nlohmann::json> Server::Impl::call_tool_handler(const ToolRegistration& too
             }
         }
         co_return co_await call_on_handler_strand(tool.handler, ctx, arguments);
+    } catch (const RequestError&) {
+        throw;
     } catch (const std::exception& error) {
         // A session of 2025-11-25 answers this one with a JSON-RPC error instead of a tool error.
         if (dynamic_cast<const UrlElicitationRequired*>(&error) != nullptr &&
@@ -827,6 +835,8 @@ Task<nlohmann::json> Server::Impl::call_task_preparation(const ToolRegistration&
     };
     try {
         co_return co_await call_on_handler_strand(run, ctx, arguments);
+    } catch (const RequestError&) {
+        throw;
     } catch (const std::exception& error) {
         // A preparation runs only for a 2026-07-28 request, which has no URL elicitation error, so
         // UrlElicitationRequired gets an error result here as any other exception does.

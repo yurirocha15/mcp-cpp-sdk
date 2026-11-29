@@ -1228,10 +1228,13 @@ TEST_F(ServerModernEraTest, NeverEmitsErrorCodes32042And32002) {
     EXPECT_EQ(seen, allowed);
 }
 
-/// A server whose `info` tool answers with what its Context knows of the request and the client.
+/// A server whose `info` tool answers with what its Context knows of the request and the client,
+/// and whose prompt, completion and `reject` tool answer with a RequestError.
 std::unique_ptr<mcp::Server> make_request_info_server() {
     mcp::ServerCapabilities caps;
     caps.tools = mcp::ServerCapabilities::ToolsCapability{};
+    caps.prompts = mcp::ServerCapabilities::PromptsCapability{};
+    caps.completions = json::object();
     auto server = std::make_unique<mcp::Server>(mcp::Implementation{"info-server", "1.0"}, caps);
     server->add_tool<json, json>("info", "Reports what the Context knows", json{{"type", "object"}},
                                  [](mcp::Context& ctx, json /*args*/) -> mcp::Task<json> {
@@ -1244,6 +1247,31 @@ std::unique_ptr<mcp::Server> make_request_info_server() {
                                      }
                                      co_return info;
                                  });
+    server->add_tool<json, json>(
+        "reject", "Refuses arguments that are an object", json{{"type", "object"}},
+        [](mcp::Context& /*ctx*/, json args) -> mcp::Task<json> {
+            if (args.is_object()) {
+                throw mcp::RequestError(-32602, "Bad arguments", json{{"field", "a"}});
+            }
+            co_return json::object();
+        });
+    mcp::Prompt prompt;
+    prompt.name = "known";
+    server->add_prompt<json, json>(prompt, [](mcp::Context& /*ctx*/, json params) -> mcp::Task<json> {
+        const auto arguments = params.value("arguments", json::object());
+        if (arguments.contains("variant")) {
+            throw mcp::RequestError(-32602, "No such variant",
+                                    json{{"variant", arguments.at("variant")}});
+        }
+        co_return json{{"messages", json::array()}};
+    });
+    server->set_completion_provider(
+        [](const mcp::CompleteParams& params) -> mcp::Task<mcp::CompleteResult> {
+            if (params.argument.name == "unknown") {
+                throw mcp::RequestError(-32602, "Unknown argument");
+            }
+            co_return mcp::CompleteResult{};
+        });
     return server;
 }
 
@@ -1316,6 +1344,44 @@ TEST_F(ServerModernEraTest, HandlersSeeWhatTheClientDeclaredAndTheSessionKey) {
     const auto second = session_info();
     ASSERT_EQ(second.size(), 3U);
     EXPECT_NE(structured(second[1]).value("session_key", json()), first_key) << second[1];
+}
+
+// A RequestError a prompt, completion or tool handler throws is the answer, code, message and data
+// alike, in either revision; for a tool it replaces the tool error result.
+TEST_F(ServerModernEraTest, ARequestErrorAnswersTheRequestWithItsCodeAndData) {
+    const auto expect_request_error = [](const json& response, const std::string& message,
+                                         const json& data) {
+        ASSERT_TRUE(response.contains("error")) << response;
+        EXPECT_EQ(response["error"]["code"], -32602) << response;
+        EXPECT_EQ(response["error"]["message"], message) << response;
+        EXPECT_EQ(response["error"].value("data", json()), data) << response;
+    };
+    auto server = make_request_info_server();
+    const json prompt_params = {{"name", "known"}, {"arguments", {{"variant", "x"}}}};
+    expect_request_error(dispatch(*server, make_modern_request(1, "prompts/get", prompt_params)),
+                         "No such variant", json{{"variant", "x"}});
+    auto asking_meta = make_modern_meta();
+    asking_meta["io.modelcontextprotocol/clientCapabilities"] = {{"elicitation", json::object()}};
+    expect_request_error(
+        dispatch(*server, modern_with_meta(2, "prompts/get", asking_meta, prompt_params)),
+        "No such variant", json{{"variant", "x"}});
+    expect_request_error(dispatch(*server, call_tool(3, "reject")), "Bad arguments",
+                         json{{"field", "a"}});
+    const json complete_params = {{"ref", {{"type", "ref/prompt"}, {"name", "known"}}},
+                                  {"argument", {{"name", "unknown"}, {"value", ""}}}};
+    expect_request_error(
+        dispatch(*server, make_modern_request(4, "completion/complete", complete_params)),
+        "Unknown argument", json());
+
+    const json legacy_prompt = {
+        {"jsonrpc", "2.0"}, {"id", "p"}, {"method", "prompts/get"}, {"params", prompt_params}};
+    auto written = run_session(*make_request_info_server(),
+                               {make_initialize_request("i"), make_initialized_notification(),
+                                legacy_prompt, legacy_call_tool("t", "reject")},
+                               3);
+    ASSERT_EQ(written.size(), 3U);
+    expect_request_error(written[1], "No such variant", json{{"variant", "x"}});
+    expect_request_error(written[2], "Bad arguments", json{{"field", "a"}});
 }
 
 }  // namespace

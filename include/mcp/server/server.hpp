@@ -15,6 +15,7 @@
 #include <mcp/server/middleware.hpp>
 #include <mcp/server/mrtr_options.hpp>
 #include <mcp/server/protocol_policy.hpp>
+#include <mcp/server/request_error.hpp>
 #include <mcp/server/sync_server.hpp>
 #include <mcp/server/task_options.hpp>
 #include <mcp/server/task_store.hpp>

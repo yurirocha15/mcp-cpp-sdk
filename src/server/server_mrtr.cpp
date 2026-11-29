@@ -275,8 +275,13 @@ Task<void> Server::Impl::run_mrtr_handler(std::shared_ptr<Impl> impl,
     nlohmann::json answer;
     int error_code = mcp::constants::jsonrpc::g_INTERNAL_ERROR;
     nlohmann::json error_payload;
+    nlohmann::json error_data;
     try {
         answer = co_await impl->serve_mrtr_method(json_msg, scope);
+    } catch (const RequestError& error) {
+        error_code = error.code();
+        error_payload = detail::sanitize_for_diagnostics(error.what());
+        error_data = error.data();
     } catch (const InvalidParamsError& error) {
         error_code = mcp::constants::jsonrpc::g_INVALID_PARAMS;
         error_payload = error.what();
@@ -296,8 +301,12 @@ Task<void> Server::Impl::run_mrtr_handler(std::shared_ptr<Impl> impl,
         entry->ended = true;
     }
     if (!error_payload.is_null()) {
-        detail::mrtr_complete(entry, make_error_wire(json_msg.at("id").get<RequestId>(), error_code,
-                                                     error_payload.get<std::string>()));
+        auto id = json_msg.at("id").get<RequestId>();
+        detail::mrtr_complete(entry,
+                              error_data.is_null()
+                                  ? make_error_wire(id, error_code, error_payload.get<std::string>())
+                                  : make_error_wire(id, error_code, error_payload.get<std::string>(),
+                                                    std::move(error_data)));
         co_return;
     }
     detail::mrtr_complete(entry, std::move(answer.get_ref<nlohmann::json::string_t&>()));
