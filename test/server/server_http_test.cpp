@@ -1326,6 +1326,109 @@ TEST_F(ServerHttpTest, UnrelatedMessageSentWhileSeveralPostsStreamWaitsForTheGet
     loop.join();
 }
 
+// A request of a session the client has ended can throw UrlElicitationRequired after the next
+// session began: the id it names is recorded for no session, so a completion for it goes to nobody.
+TEST_F(ServerHttpTest, UrlElicitationRequiredAfterTheSessionEndedRecordsNoId) {
+    const auto running = std::make_shared<std::atomic<bool>>(false);
+    const auto release = std::make_shared<std::atomic<bool>>(false);
+    const auto threw = std::make_shared<std::atomic<bool>>(false);
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "require_late", "Needs a sign-in, later", nlohmann::json{{"type", "object"}},
+        [running, release, threw](mcp::Context& /*ctx*/,
+                                  nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            *running = true;
+            const auto executor = co_await asio::this_coro::executor;
+            while (!release->load()) {
+                asio::steady_timer timer(executor, std::chrono::milliseconds(5));
+                boost::system::error_code ignored;
+                co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+            }
+            mcp::ElicitRequestURLParams params;
+            params.message = "Please sign in";
+            params.url = "https://example.com/sign-in";
+            params.elicitationId = "late";
+            *threw = true;
+            throw mcp::UrlElicitationRequired({params});
+        });
+    asio::io_context io;
+    auto work = asio::make_work_guard(io);
+    auto transport = std::make_shared<mcp::HttpServerTransport>(io.get_executor(), "127.0.0.1", 0);
+    mcp_test::spawn_detached(io, transport->listen());
+    mcp_test::spawn_detached(
+        io, [&]() -> mcp::Task<void> { co_await server_->run(transport, io.get_executor()); });
+    std::thread loop([&] { io.run(); });
+    ASSERT_TRUE(eventually([&] { return transport->port() != 0; }));
+    const auto port = transport->port();
+
+    asio::io_context client_ctx;
+    const auto open_session = [&](beast::tcp_stream& stream) {
+        auto initialize = make_initialize_request("1");
+        initialize["params"]["capabilities"] = {{"elicitation", {{"url", nlohmann::json::object()}}}};
+        const auto initialized = send_json_rpc(stream, initialize);
+        std::string session_id(initialized["Mcp-Session-Id"]);
+        send_json_rpc(stream, make_initialized_notification(), session_id);
+        return session_id;
+    };
+    beast::tcp_stream first_stream(client_ctx);
+    connect_when_listening(first_stream, port);
+    const auto first = open_session(first_stream);
+    ASSERT_FALSE(first.empty());
+    beast::tcp_stream call_stream(client_ctx);
+    connect_when_listening(call_stream, port);
+    {
+        http::request<http::string_body> call{http::verb::post, "/mcp", 11};
+        call.set(http::field::host, "127.0.0.1");
+        call.set(http::field::content_type, "application/json");
+        call.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+        call.set("MCP-Session-Id", first);
+        call.body() = make_tool_call_request("2", "require_late", nlohmann::json::object()).dump();
+        call.prepare_payload();
+        http::write(call_stream, call);
+    }
+    ASSERT_TRUE(eventually([&] { return running->load(); }));
+
+    http::request<http::empty_body> end{http::verb::delete_, "/mcp", 11};
+    end.set(http::field::host, "127.0.0.1");
+    end.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+    end.set("MCP-Session-Id", first);
+    http::write(first_stream, end);
+    {
+        beast::flat_buffer buffer;
+        http::response<http::string_body> response;
+        http::read(first_stream, buffer, response);
+        ASSERT_EQ(response.result_int(), 200U);
+    }
+    beast::tcp_stream second_stream(client_ctx);
+    connect_when_listening(second_stream, port);
+    const auto second = open_session(second_stream);
+    ASSERT_FALSE(second.empty());
+
+    release->store(true);
+    ASSERT_TRUE(eventually([&] { return threw->load(); }));
+    // The loop thread runs the handler's throw and what follows it before it takes up work queued
+    // after the throw.
+    for (int round = 0; round < 3; ++round) {
+        std::promise<void> reached;
+        asio::post(io, [&reached] { reached.set_value(); });
+        reached.get_future().get();
+    }
+    // The stream carries what was sent to it, then the marker that ends the read.
+    const bool sent =
+        asio::co_spawn(io, server_->notify_elicitation_complete("late"), asio::use_future).get();
+    EXPECT_FALSE(sent);
+    const auto received = read_get_stream(
+        port, second,
+        [&] { asio::co_spawn(io, server_->notify("custom/done"), asio::use_future).get(); },
+        "custom/done");
+    EXPECT_EQ(received.find("notifications/elicitation/complete"), std::string::npos) << received;
+
+    beast::error_code ignored;
+    call_stream.socket().close(ignored);
+    asio::post(io, [&] { transport->close(); });
+    work.reset();
+    loop.join();
+}
+
 // A UrlElicitationRequired that names an id another session has in progress fails the request and
 // records none of its ids: a completion for another of them reaches nobody.
 TEST_F(ServerHttpTest, UrlElicitationRequiredRecordsNoIdWhenOneIsInUse) {

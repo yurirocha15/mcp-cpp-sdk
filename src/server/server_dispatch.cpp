@@ -271,6 +271,11 @@ Task<std::string> Server::Impl::dispatch_request_wire(
     // The `data` of a g_URL_ELICITATION_REQUIRED answer; null for any other.
     nlohmann::json error_data;
     bool modern_request = false;
+    // Read at the start, since another session may be current by the time the handler throws.
+    const auto request_session = session_snapshot();
+    const std::uint64_t request_epoch = request_session ? session_epoch(*request_session) : 0;
+    const bool request_session_emits_url_errors =
+        negotiated_at_least(mcp::constants::protocol::g_PROTOCOL_VERSION_2025_11_25);
 
     try {
         // A request naming its protocol version in _meta is served on its own, without
@@ -386,9 +391,9 @@ Task<std::string> Server::Impl::dispatch_request_wire(
     } catch (const UrlElicitationRequired& required) {
         if (json_msg.contains("id")) {
             error_payload = detail::sanitize_for_diagnostics(required.what());
-            if (emits_url_elicitation_error(modern_request)) {
+            if (!modern_request && request_session_emits_url_errors) {
                 try {
-                    error_data = url_elicitation_error_data(required);
+                    error_data = url_elicitation_error_data(required, request_session, request_epoch);
                     error_code = mcp::constants::jsonrpc::g_URL_ELICITATION_REQUIRED;
                 } catch (const std::invalid_argument&) {
                     // An id another session uses fails the request as any other exception does,

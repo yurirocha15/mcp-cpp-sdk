@@ -1158,9 +1158,11 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
                negotiated_at_least(mcp::constants::protocol::g_PROTOCOL_VERSION_2025_11_25);
     }
     /// The `data` of the g_URL_ELICITATION_REQUIRED error for @p required; records its
-    /// elicitations for the current session.
+    /// elicitations for @p session at @p epoch, unless that session has ended.
     /// @throws std::invalid_argument If another session has an elicitation with one of the ids.
-    nlohmann::json url_elicitation_error_data(const UrlElicitationRequired& required);
+    nlohmann::json url_elicitation_error_data(const UrlElicitationRequired& required,
+                                              const std::shared_ptr<Session>& session,
+                                              std::uint64_t epoch);
     std::size_t& page_size = registry->page_size;
     std::atomic_size_t& max_in_flight_requests = registry->max_in_flight_requests;
     std::atomic_size_t& max_in_flight_bytes = registry->max_in_flight_bytes;
