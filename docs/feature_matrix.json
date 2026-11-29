@@ -11,7 +11,7 @@
             "guide": "concepts/tools#using-tools",
             "example": {
                 "file": "examples/clients/stdio/client_stdio.cpp",
-                "marker": "// list_tools"
+                "marker": "list_tools("
             },
             "reason": null
         },
@@ -148,7 +148,7 @@
             "guide": "concepts/resources#static-resources",
             "example": {
                 "file": "examples/clients/stdio/client_stdio.cpp",
-                "marker": "// read_resource"
+                "marker": "read_resource("
             },
             "reason": null
         },
@@ -178,7 +178,7 @@
             "guide": "concepts/resources#resource-templates",
             "example": {
                 "file": "examples/clients/stdio/client_stdio.cpp",
-                "marker": "// list_resource_templates"
+                "marker": "list_resource_templates("
             },
             "reason": null
         },
@@ -285,7 +285,7 @@
             "guide": "concepts/prompts#parameterized-prompts-and-arguments",
             "example": {
                 "file": "examples/clients/stdio/client_stdio.cpp",
-                "marker": "// get_prompt"
+                "marker": "get_prompt("
             },
             "reason": null
         },
@@ -566,7 +566,7 @@
             "guide": "concepts/transports#http-transport-network",
             "example": {
                 "file": "examples/features/http_server_convenience.cpp",
-                "marker": "CLIENT SIDE"
+                "marker": "std::make_shared<HttpClientTransport>("
             },
             "reason": null
         },
@@ -658,7 +658,7 @@
             "guide": "concepts/context#progress-reporting",
             "example": {
                 "file": "examples/features/progress_cancellation.cpp",
-                "marker": "Create CallToolParams with progress token"
+                "marker": "ctx.report_progress("
             },
             "reason": null
         },
@@ -736,7 +736,7 @@
             "guide": "concepts/tools#schema-validation",
             "example": {
                 "file": "examples/features/schema_validation.cpp",
-                "marker": "REGISTRATION"
+                "marker": "=== Registration ==="
             },
             "reason": null
         }
