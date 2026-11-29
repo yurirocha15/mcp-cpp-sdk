@@ -237,7 +237,8 @@ so a request being served when the shutdown begins is answered instead of cut of
 
 ``shutdown_timeout``, five seconds unless set, is measured from the start of the shutdown and ends every step at
 once: what is unfinished by then, which includes an ``on_shutdown`` that does not return, is abandoned.
-``drain_timeout`` is half of it unless set, so that ``on_shutdown`` always has time to run.
+``drain_timeout`` is half of it unless set, so that ``on_shutdown`` always has time to run. A timeout beyond ten
+years, such as ``std::chrono::milliseconds::max()``, waits ten years: it never ends a step.
 
 .. literalinclude:: ../../examples/features/http_server_convenience.cpp
    :language: cpp

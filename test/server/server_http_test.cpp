@@ -1851,4 +1851,115 @@ TEST_F(ServerHttpTest, RunHttpPastTheDeadlineClosesThePortAndTheConnections) {
     pool.join();
 }
 
+// A shutdown_timeout of milliseconds::max() waits for the requests in flight.
+TEST_F(ServerHttpDrainTest, TheLargestShutdownTimeoutStillAnswersARequestInFlight) {
+    mcp::HttpRunOptions options;
+    options.shutdown_timeout = std::chrono::milliseconds::max();
+    options.on_drain_start = [this] { note("drain"); };
+    const auto port = start(options);
+
+    auto call = start_slow_call(port, false);
+    ASSERT_TRUE(eventually([&] { return gate_->started.load(); }));
+    server_->stop();
+    ASSERT_TRUE(eventually([&] { return !events().empty(); }));
+    // The run has to outlast the time its first wait polls the request a few times.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_FALSE(finished_.load()) << "run_http() returned while a request was in flight";
+    gate_->release = true;
+
+    const auto answers = call.get();
+    EXPECT_EQ(answers.first.status, 200);
+    join();
+    EXPECT_FALSE(run_error_);
+}
+
+// drain(milliseconds::max()) waits for the requests in flight.
+TEST_F(ServerHttpDrainTest, TheManagersDrainWithTheLargestTimeoutWaits) {
+    asio::io_context io_ctx;
+    auto work = asio::make_work_guard(io_ctx);
+    mcp::StreamableHttpSessionManager manager(io_ctx.get_executor(), "127.0.0.1", 0, *server_);
+    asio::co_spawn(io_ctx, manager.listen(), asio::detached);
+    std::thread loop([&io_ctx] { io_ctx.run(); });
+
+    auto call = start_slow_call(manager.port(), false);
+    ASSERT_TRUE(eventually([&] { return gate_->started.load(); }));
+    auto drained =
+        asio::co_spawn(io_ctx, manager.drain(std::chrono::milliseconds::max()), asio::use_future);
+    EXPECT_EQ(drained.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+
+    gate_->release = true;
+    EXPECT_EQ(call.get().first.status, 200);
+    drained.wait();
+    manager.close();
+    work.reset();
+    loop.join();
+}
+
+// A handler on the handler executor that outlasts shutdown_timeout does not keep the port bound or
+// its client's connection open once run_http() returns.
+TEST_F(ServerHttpTest, RunHttpPastTheDeadlineClosesThePortAndTheConnections) {
+    asio::thread_pool pool(1);
+    server_->set_handler_executor(pool.get_executor());
+    std::promise<void> started;
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    server_->add_tool(
+        "stuck", "Runs until released", nlohmann::json{{"type", "object"}},
+        [&started, released](mcp::Context&, const nlohmann::json&) -> mcp::Task<nlohmann::json> {
+            started.set_value();
+            released.wait();
+            co_return nlohmann::json("released");
+        });
+    mcp::HttpRunOptions options;
+    options.shutdown_timeout = std::chrono::milliseconds(300);
+
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0, options);
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    std::atomic<bool> client_done{false};
+    std::thread client_thread([port, &client_done] {
+        asio::io_context client_ctx;
+        beast::tcp_stream stream(client_ctx);
+        connect_when_listening(stream, port);
+        try {
+            const auto init_resp = send_json_rpc(stream, make_initialize_request("1"));
+            const std::string session_id(init_resp["MCP-Session-Id"]);
+            static_cast<void>(send_json_rpc(stream, make_initialized_notification(), session_id));
+            static_cast<void>(send_json_rpc(
+                stream, make_tool_call_request("2", "stuck", nlohmann::json::object()), session_id));
+        } catch (const std::exception&) {
+            // The server closes the connection before it answers the call.
+        }
+        client_done = true;
+    });
+
+    started.get_future().wait();
+    server_->stop();
+    server_thread.join();
+
+    asio::io_context probe;
+    const asio::ip::tcp::endpoint endpoint(asio::ip::make_address("127.0.0.1"), port);
+    asio::ip::tcp::socket connecting(probe);
+    boost::system::error_code connect_error;
+    connecting.connect(endpoint, connect_error);
+    EXPECT_TRUE(connect_error) << "the port still accepts connections after run_http() returned";
+    asio::ip::tcp::acceptor rebind(probe);
+    rebind.open(asio::ip::tcp::v4());
+    rebind.set_option(asio::socket_base::reuse_address(true));
+    boost::system::error_code bind_error;
+    rebind.bind(endpoint, bind_error);
+    EXPECT_FALSE(bind_error) << "the port is still bound after run_http() returned";
+    EXPECT_TRUE(eventually([&] { return client_done.load(); }))
+        << "a client connection is still open after run_http() returned";
+
+    release.set_value();
+    client_thread.join();
+    pool.join();
+}
+
 }  // namespace server_http_test

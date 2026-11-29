@@ -2310,6 +2310,7 @@ Task<void> StreamableHttpSessionManager::drain(std::chrono::milliseconds timeout
 
 Task<void> StreamableHttpSessionManager::wait_until_drained(std::shared_ptr<Impl> impl,
                                                             std::chrono::milliseconds timeout) {
+    timeout = std::min(timeout, mcp::detail::constants::drain::g_MAX_TIMEOUT);
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     const auto executor = co_await boost::asio::this_coro::executor;
     boost::asio::steady_timer timer(executor);

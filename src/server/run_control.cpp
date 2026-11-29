@@ -1,6 +1,7 @@
 #include "mcp/detail/server/run_control.hpp"
 
 #include "handler_pool.hpp"
+#include "mcp/detail/constants.hpp"
 
 #include <mcp/core/async.hpp>
 
@@ -104,6 +105,7 @@ void ShutdownDeadline::start(boost::asio::io_context& io_ctx, std::chrono::milli
     if (thread_.joinable() || finished_) {
         return;
     }
+    timeout = std::min(timeout, mcp::detail::constants::drain::g_MAX_TIMEOUT);
     thread_ = std::thread([this, &io_ctx, timeout] {
         std::unique_lock wait_lock(mutex_);
         if (!finished_changed_.wait_for(wait_lock, timeout, [this] { return finished_; })) {

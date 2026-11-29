@@ -462,7 +462,10 @@ class MCP_API StreamableHttpSessionManager {
      * connection, with `Connection: close` when it begins after the drain did. The returned task
      * completes when no such request remains, or after @p timeout, whichever comes first. A request
      * counts until its answer is completely written, so a legacy POST whose SSE response waits for its
-     * handler counts, while the streams the drain ends do not.
+     * handler counts, while the streams the drain ends do not. A 2026-07-28 handler that the server
+     * parks while its client answers a question counts as well; when the server seals that state
+     * into the requestState instead, nothing is parked and the wait can end before the next round
+     * arrives. A @p timeout beyond ten years waits ten years.
      *
      * The drain does not close the manager: call close() afterwards. Drain is safe to call
      * more than once and from any thread. Await the task on the manager's executor.

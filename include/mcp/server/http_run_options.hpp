@@ -33,7 +33,8 @@ class StreamableHttpSessionManager;
  * 6. The manager closes, and run_http() returns once the handlers still running have finished.
  *
  * @ref shutdown_timeout, measured from the start of the shutdown, ends every step at once: what
- * is unfinished by then is abandoned, which includes an @ref on_shutdown that does not return.
+ * is unfinished by then is abandoned, which includes an @ref on_shutdown that does not return. A
+ * timeout beyond ten years, such as `std::chrono::milliseconds::max()`, waits ten years.
  */
 struct HttpRunOptions {
     /**
