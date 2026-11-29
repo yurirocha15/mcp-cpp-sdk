@@ -201,6 +201,8 @@ struct OAuthHttpClient::Impl : std::enable_shared_from_this<OAuthHttpClient::Imp
         HostResolver host_resolver;
         std::shared_ptr<const TlsClientContext> tls;
         ProxyOptions proxy;
+        /// Sent as `MCP-Protocol-Version` on a GET when not empty.
+        std::string protocol_version;
     };
 
     explicit Impl(const net::any_io_executor& executor) : strand(net::make_strand(executor)) {}
@@ -590,8 +592,11 @@ struct OAuthHttpClient::Impl : std::enable_shared_from_this<OAuthHttpClient::Imp
     }
 
     Task<nlohmann::json> get_json(std::string url,
-                                  std::shared_ptr<detail::OAuthScopeState> scope = nullptr) {
-        return on_strand(strand, run_get(make_exchange(std::move(url), std::move(scope))));
+                                  std::shared_ptr<detail::OAuthScopeState> scope = nullptr,
+                                  std::string protocol_version = {}) {
+        auto exchange = make_exchange(std::move(url), std::move(scope));
+        exchange->protocol_version = std::move(protocol_version);
+        return on_strand(strand, run_get(std::move(exchange)));
     }
 
     Task<TokenResponse> post_token_request(std::string token_endpoint, const KeyValuePairList& params,
@@ -651,6 +656,9 @@ struct OAuthHttpClient::Impl : std::enable_shared_from_this<OAuthHttpClient::Imp
                 mcp::detail::constants::http_client::g_VERSION_11);
             set_routing_headers(request, *exchange);
             request.set(http::field::accept, "application/json");
+            if (!exchange->protocol_version.empty()) {
+                request.set("MCP-Protocol-Version", exchange->protocol_version);
+            }
             co_await exchange_once(exchange, request);
 
             const auto status = exchange->response().result_int();
@@ -871,6 +879,11 @@ MetadataStatusError::MetadataStatusError(unsigned int status, std::string url, b
       after_redirect_(after_redirect) {}
 
 Task<nlohmann::json> OAuthHttpClient::get_json(const std::string& url) { return impl_->get_json(url); }
+
+Task<nlohmann::json> OAuthHttpClient::get_json(const std::string& url,
+                                               const std::string& protocol_version) {
+    return impl_->get_json(url, nullptr, protocol_version);
+}
 
 Task<nlohmann::json> OAuthHttpClient::post_json(const std::string& url, const nlohmann::json& body) {
     return impl_->post_json(url, body.dump());

@@ -105,7 +105,8 @@ revision does:
   locations. The issuer that metadata names may sit under a path of the origin,
   such as ``https://mcp.example.com/oauth``. An issuer on another origin is
   refused. Origins compare equal when only the case of the scheme or host, or an
-  explicit default port, differs.
+  explicit default port, differs. The request carries
+  ``MCP-Protocol-Version: 2025-03-26``, as that revision recommends.
 * When the origin publishes no metadata either, the endpoints are
   ``/authorize``, ``/token`` and ``/register`` at the origin. The authorization
   request carries an S256 PKCE challenge, although no metadata says the server

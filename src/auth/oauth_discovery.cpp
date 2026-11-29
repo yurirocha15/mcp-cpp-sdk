@@ -133,6 +133,8 @@ struct OAuthDiscoveryClient::Impl {
         bool well_known{true};
         /// Whether every URL tried so far answered that the document does not exist there.
         bool only_absent{true};
+        /// Sent as `MCP-Protocol-Version` with every request when not empty.
+        std::string protocol_version;
 
         /// Records why @p url gave no document: @p failure, led by the URL unless it names it.
         void miss(const std::string& url, const std::exception& failure) {
@@ -243,7 +245,8 @@ struct OAuthDiscoveryClient::Impl {
     }
 
     static Task<AuthServerMetadata> discover_auth_server(std::shared_ptr<Impl> owner,
-                                                         std::string issuer_url) {
+                                                         std::string issuer_url,
+                                                         std::string protocol_version = {}) {
         {
             std::scoped_lock lock(owner->cache_mutex);
             const auto iter = owner->auth_cache.find(issuer_url);
@@ -257,6 +260,7 @@ struct OAuthDiscoveryClient::Impl {
         auto operation = std::make_shared<DiscoveryOperation<AuthServerMetadata>>();
         operation->owner = std::move(owner);
         operation->cache_key = std::move(issuer_url);
+        operation->protocol_version = std::move(protocol_version);
 
         if (!parsed.path.empty() && parsed.path != "/") {
             auto path_part = parsed.path;
@@ -316,7 +320,11 @@ struct OAuthDiscoveryClient::Impl {
         while (operation->next_url < operation->urls.size()) {
             const auto& url = operation->urls[operation->next_url++];
             try {
-                operation->response = co_await operation->owner->http_client->get_json(url);
+                auto fetching =
+                    operation->protocol_version.empty()
+                        ? operation->owner->http_client->get_json(url)
+                        : operation->owner->http_client->get_json(url, operation->protocol_version);
+                operation->response = co_await std::move(fetching);
                 operation->metadata = operation->response.get<AuthServerMetadata>();
 
                 std::scoped_lock lock(operation->owner->cache_mutex);
@@ -366,6 +374,11 @@ Task<ProtectedResourceMetadata> OAuthDiscoveryClient::discover_protected_resourc
 
 Task<AuthServerMetadata> OAuthDiscoveryClient::discover_auth_server(const std::string& issuer_url) {
     return Impl::discover_auth_server(impl_, issuer_url);
+}
+
+Task<AuthServerMetadata> OAuthDiscoveryClient::discover_auth_server(
+    const std::string& issuer_url, const std::string& protocol_version) {
+    return Impl::discover_auth_server(impl_, issuer_url, protocol_version);
 }
 
 void OAuthDiscoveryClient::forget_protected_resource(

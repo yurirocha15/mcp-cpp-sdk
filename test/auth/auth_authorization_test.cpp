@@ -94,6 +94,10 @@ class LoopbackServer final {
     [[nodiscard]] const std::vector<std::string>& targets() const { return targets_; }
     [[nodiscard]] const std::vector<std::string>& bodies() const { return bodies_; }
     [[nodiscard]] const std::vector<std::string>& authorizations() const { return authorizations_; }
+    /// The `MCP-Protocol-Version` header of each request, empty when it carried none.
+    [[nodiscard]] const std::vector<std::string>& protocol_versions() const {
+        return protocol_versions_;
+    }
     [[nodiscard]] int accepts() const { return accepts_; }
 
     /// Serve at most `request_budget` requests, then stop. close() aborts a pending accept so the
@@ -121,6 +125,7 @@ class LoopbackServer final {
             targets_.emplace_back(request.target());
             bodies_.push_back(request.body());
             authorizations_.emplace_back(request[http::field::authorization]);
+            protocol_versions_.emplace_back(request["MCP-Protocol-Version"]);
 
             auto response = handler_(request);
             response.version(request.version());
@@ -145,6 +150,7 @@ class LoopbackServer final {
     std::vector<std::string> targets_;
     std::vector<std::string> bodies_;
     std::vector<std::string> authorizations_;
+    std::vector<std::string> protocol_versions_;
     int accepts_{0};
 };
 
@@ -802,6 +808,41 @@ TEST(AuthAuthorizationManagerTest, TakesAnOriginSpelledInUpperCaseForItself) {
                 << outcome.error;
         }
     }
+}
+
+TEST(AuthAuthorizationManagerTest, NamesTheProtocolRevisionWhenReadingAnOriginsMetadata) {
+    asio::io_context io_ctx;
+    LoopbackServer server(io_ctx);
+    const auto base = server.base_url();
+    server.set_handler([&base](const http::request<http::string_body>& request) {
+        const std::string target(request.target());
+        if (target == "/.well-known/oauth-authorization-server") {
+            return json_response(auth_server_metadata(base, false));
+        }
+        if (target == "/token") {
+            return json_response(token_document());
+        }
+        return status_response(http::status::not_found);
+    });
+    mcp_test::spawn_detached(io_ctx, server.serve(4));
+
+    ChallengeOutcome outcome;
+    mcp_test::spawn_detached(io_ctx, [&]() -> mcp::Task<void> {
+        mcp::auth::OAuthAuthorizationManager manager(io_ctx.get_executor(),
+                                                     std::make_shared<mcp::auth::InMemoryTokenStore>(),
+                                                     legacy_config(base), echoing_callback(nullptr));
+        outcome = co_await handle(manager, R"(Bearer realm="mcp")");
+        server.close();
+    });
+    io_ctx.run();
+
+    ASSERT_EQ(outcome.error, "");
+    const std::vector<std::string> expected_targets{
+        "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-authorization-server", "/token"};
+    ASSERT_EQ(server.targets(), expected_targets);
+    const std::vector<std::string> expected_versions{"", "", "2025-03-26", ""};
+    EXPECT_EQ(server.protocol_versions(), expected_versions);
 }
 
 // Once this manager has accepted a protected resource metadata document, a later 404 for it is a

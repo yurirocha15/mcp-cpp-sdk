@@ -181,6 +181,18 @@ class MCP_API OAuthDiscoveryClient {
     Task<AuthServerMetadata> discover_auth_server(const std::string& issuer_url);
 
     /**
+     * @brief Discover metadata for an authorization server, naming a protocol revision.
+     *
+     * @param issuer_url Issuer URL or base URL of the authorization server.
+     * @param protocol_version Value sent as the `MCP-Protocol-Version` header on every metadata
+     *        request.
+     * @return A task resolving to the discovered authorization-server metadata.
+     * @throws MetadataNotFoundError When every well-known location answered 404 or 410.
+     */
+    Task<AuthServerMetadata> discover_auth_server(const std::string& issuer_url,
+                                                  const std::string& protocol_version);
+
+    /**
      * @brief Clear all cached discovery metadata.
      */
     void clear_cache();

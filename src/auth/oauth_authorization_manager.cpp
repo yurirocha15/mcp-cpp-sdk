@@ -2,6 +2,7 @@
 #include <mcp/auth/oauth_discovery.hpp>
 #include <mcp/auth/pkce.hpp>
 #include <mcp/core/async.hpp>
+#include <mcp/core/constants.hpp>
 
 #include "authorization_common.hpp"
 #include "mcp/detail/deprecation_reporter.hpp"
@@ -568,8 +569,9 @@ struct OAuthAuthorizationManager::Impl {
             operation->resource_metadata = std::move(stand_in);
         }
         try {
-            operation->auth_metadata =
-                co_await operation->discovery->discover_auth_server(operation->legacy_origin);
+            operation->auth_metadata = co_await operation->discovery->discover_auth_server(
+                operation->legacy_origin,
+                std::string(mcp::constants::protocol::g_PROTOCOL_VERSION_2025_03_26));
         } catch (const MetadataNotFoundError&) {
             operation->default_endpoints = true;
         }

@@ -205,6 +205,18 @@ class MCP_API OAuthHttpClient {
     Task<nlohmann::json> get_json(const std::string& url);
 
     /**
+     * @brief Fetch a JSON document from an OAuth discovery endpoint, naming a protocol revision.
+     *
+     * @param url HTTP URL to fetch.
+     * @param protocol_version Value of the `MCP-Protocol-Version` request header, sent on every
+     *        hop of the fetch; no header is sent when it is empty.
+     * @return A task resolving to the parsed JSON body.
+     * @throws MetadataStatusError When the server answers with a status of 400 or more.
+     * @throws MetadataPolicyError When the fetch policy refuses the URL or a redirect target.
+     */
+    Task<nlohmann::json> get_json(const std::string& url, const std::string& protocol_version);
+
+    /**
      * @brief Post a JSON document to an OAuth endpoint and read the JSON reply.
      *
      * @param url HTTP URL to post to.
