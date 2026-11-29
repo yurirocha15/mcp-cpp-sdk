@@ -72,8 +72,7 @@ std::shared_ptr<mcp::Server> make_server(const std::shared_ptr<bool>& signed_in)
     const nlohmann::json no_arguments = {{"type", "object"}, {"properties", nlohmann::json::object()}};
 
     // docs-begin: url-tool
-    // The tool asks the user to open a URL. An accepted answer means the user agreed to visit
-    // it, not that the step is done.
+    // An accepted answer means the user agreed to visit the URL, not that the step is done.
     server->add_tool<nlohmann::json, nlohmann::json>(
         "link_storage", "Asks the user to link a storage account", no_arguments,
         [](Context& ctx, const nlohmann::json&) -> Task<nlohmann::json> {
@@ -89,8 +88,7 @@ std::shared_ptr<mcp::Server> make_server(const std::shared_ptr<bool>& signed_in)
                 co_return "The user did not agree to link the account";
             }
 
-            // The handler learned that the user finished, so it tells the client. The call
-            // returns false in a session that has no such notification.
+            // Returns false in a session that has no such notification.
             const bool notified = co_await ctx.notify_elicitation_complete("link-1");
             co_return notified ? "Linked, and the client was told" : "Linked, the client was not told";
         });
@@ -141,7 +139,6 @@ mcp::ClientCapabilities url_capabilities() {
     return capabilities;
 }
 
-/// A session of 2025-11-25: a question, its completion, and the error that requires one.
 mcp::Task<void> legacy_session(const asio::any_io_executor& executor) {
     using namespace mcp;
     std::cout << "A 2025-11-25 session\n";
@@ -153,7 +150,6 @@ mcp::Task<void> legacy_session(const asio::any_io_executor& executor) {
     Client client(start_server(server, executor), executor, options);
 
     // docs-begin: url-client
-    // The user's answer to the question, and the notifications that say the step is done.
     std::vector<std::string> completed;
     client.on_elicitation([](const ElicitRequestParams& params) -> Task<ElicitResult> {
         ElicitResult answer;
@@ -181,7 +177,6 @@ mcp::Task<void> legacy_session(const asio::any_io_executor& executor) {
            "the handler completed its elicitation");
 
     // docs-begin: url-required-client
-    // The call fails with the error that carries the elicitations the user must complete.
     std::optional<std::vector<ElicitRequestURLParams>> required;
     try {
         co_await client.call_tool("read_mailbox", nlohmann::json::object());

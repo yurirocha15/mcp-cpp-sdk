@@ -1126,9 +1126,9 @@ class MCP_API Server {
      * @details A client that declared `roots.listChanged` sends the notification when its roots
      * change, in a session of 2025-11-25 or earlier; revision 2026-07-28 has no such notification.
      * The callback receives the principal of the session that sent it, as Context::principal()
-     * gives it, and runs on the thread that serves that session, once for each notification after
-     * the session is initialized. An exception it throws is ignored. A handler that needs the new
-     * roots asks for them with Context::request_roots().
+     * gives it, once for each notification after the session is initialized. An exception it
+     * throws is ignored. A handler that needs the new roots asks for them with
+     * Context::request_roots().
      *
      * @param handler The callback; an empty one removes it.
      */

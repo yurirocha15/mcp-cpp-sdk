@@ -106,7 +106,6 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
                     mrtr ? mrtr->replaying : nullptr};
     detail::ContextRouting::set_deprecation_reporter(context, registry->deprecations);
     if (mrtr && !task_run) {
-        // Its questions go to the multi round-trip request, which parks once all are asked.
         detail::ContextRouting::set_input_activity(context, mrtr->activity);
     }
     if (elicitation_target) {
@@ -637,8 +636,7 @@ Task<nlohmann::json> Server::Impl::call_on_handler_strand(const TypeErasedHandle
     auto executor = co_await boost::asio::this_coro::executor;
     auto activity = detail::ContextRouting::input_activity(ctx);
     if (activity) {
-        // Counted as on the handler executor, so that its request parks only once every part of
-        // the handler waits.
+        // Runs counted, as on the handler executor.
         auto strand =
             detail::is_strand_executor(executor) ? executor : detail::make_strand_executor(executor);
         const boost::asio::any_io_executor counted =

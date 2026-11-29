@@ -40,7 +40,6 @@ std::unique_ptr<mcp::Server> make_server() {
     return server;
 }
 
-/// The server in sync mode, with a client that blocks on each call.
 bool run_sync() {
     auto owner = make_server();
     mcp::Server& server = *owner;
@@ -88,10 +87,8 @@ bool run_sync() {
     return succeeded;
 }
 
-/// The client in async mode, on the program's own event loop.
 mcp::Task<bool> async_client(asio::io_context& io, unsigned short port) {
     // docs-begin: legacy-sse-async-client
-    // The transport is made on the program's event loop and given to the client.
     auto transport = std::make_shared<mcp::LegacySseClientTransport>(
         io.get_executor(), "http://127.0.0.1:" + std::to_string(port) + "/sse");
     mcp::Client client(transport, io.get_executor());
@@ -106,7 +103,6 @@ mcp::Task<bool> async_client(asio::io_context& io, unsigned short port) {
     co_return connected.era == mcp::ProtocolEra::eLegacy&& mcp::result_text(echoed) == "over HTTP+SSE";
 }
 
-/// The same server and client on the program's own event loop.
 bool run_async() {
     asio::io_context io;
     bool succeeded = false;
