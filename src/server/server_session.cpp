@@ -5,6 +5,21 @@ namespace transport_writer = mcp::detail::constants::transport_writer;
 
 namespace mcp {
 
+namespace {
+
+/// Writes a message that belongs to no request. A transport that lets writes overlap takes it
+/// beside the queue, so a write of an earlier answer that waits for its peer does not hold it back.
+Task<void> write_unrelated(const std::shared_ptr<ITransport>& transport,
+                           const detail::SerializedTransportWriter& writer,
+                           std::shared_ptr<const std::string> wire) {
+    if (transport && transport->overlapping_writes()) {
+        return writer.write_overlapping(std::move(wire));
+    }
+    return writer.write_message(std::move(wire));
+}
+
+}  // namespace
+
 // The inverse of the notify_* forwarders below, and safe for the opposite reason: this one returns
 // the task instead of awaiting it, which is only sound because Impl::send_request is not a
 // coroutine. Its body runs to completion inside this call, so neither reference parameter has to
@@ -680,7 +695,8 @@ Task<void> Server::Impl::send_notification(const std::string& method,
         notification.params = params;
         wire = mcp::detail::dump_json(nlohmann::json(std::move(notification)));
     }
-    co_await session->writer->write_message(wire);
+    auto owned = std::make_shared<const std::string>(std::move(wire));
+    co_await write_unrelated(session->transport, *session->writer, std::move(owned));
 }
 
 nlohmann::json Server::Impl::url_elicitation_error_data(const UrlElicitationRequired& required,
@@ -743,7 +759,7 @@ Task<bool> Server::Impl::send_elicitation_complete(ElicitationTarget target,
             mcp::detail::dump_json(nlohmann::json(std::move(notification))));
     }
     try {
-        co_await session->writer->write_message(*wire);
+        co_await write_unrelated(session->transport, *session->writer, wire);
     } catch (const std::exception&) {
         // A session whose transport cannot take the message ends through that transport.
         co_return false;
@@ -844,7 +860,8 @@ Task<void> Server::Impl::notify_resource_updated_on_strand(std::shared_ptr<Sessi
     notification.params = std::move(p);
 
     nlohmann::json json_msg = std::move(notification);
-    co_await session->writer->write_message(mcp::detail::dump_json(json_msg));
+    auto wire = std::make_shared<const std::string>(mcp::detail::dump_json(json_msg));
+    co_await write_unrelated(session->transport, *session->writer, std::move(wire));
 }
 
 }  // namespace mcp

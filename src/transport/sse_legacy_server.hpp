@@ -30,20 +30,25 @@ class Server;
 
 namespace mcp::detail {
 
+struct StreamCounters;
+
 /// One session of the HTTP+SSE transport: the Server that serves it, the messages it wrote that no
 /// event stream has carried yet, and the principal that opened it.
 ///
-/// The session's Server writes wait while the stream is behind, so a client that does not read its
-/// stream stalls its own session and holds about max_bytes plus one message.
+/// The answers and related messages of the session's Server wait while the stream is behind, so a
+/// client that does not read its stream stalls its own session and holds about max_bytes plus one
+/// message. A message that belongs to no request does not wait: it is queued within the limits and
+/// dropped, and counted, past them.
 class LegacySseSession {
    public:
     /// @param max_messages Messages that may wait for the stream before writes wait.
     /// @param max_bytes Bytes that may wait for the stream or be in a write to it before writes
     ///        wait; a message is always taken while none is held, however large.
     /// @param stream_executor The strand of the connection that writes the stream.
+    /// @param counters Counts the messages dropped for want of room.
     LegacySseSession(std::string session_id, std::string session_principal,
                      const boost::asio::any_io_executor& stream_executor, std::size_t max_messages,
-                     std::size_t max_bytes);
+                     std::size_t max_bytes, std::shared_ptr<StreamCounters> counters);
 
     const std::string id;
     /// The principal of the request that opened the stream. Only it may POST to the session.
@@ -54,6 +59,11 @@ class LegacySseSession {
 
     /// Queues a message for the stream. Dropped once the session has ended.
     void push(std::string message);
+
+    /// Takes a message of the Server. An answer, or a message related to a request, is queued: the
+    /// gate held its write back until there was room. Any other message is queued while the queue
+    /// is under its limits and dropped, and counted, otherwise.
+    void route(std::string message, bool related);
 
     /// Returns once the queue and the write in progress are under the limits, or the session
     /// ended.
@@ -107,6 +117,7 @@ class LegacySseSession {
     /// The bytes of the batches taken and not yet written.
     std::size_t in_flight_bytes_{0};
     std::vector<std::shared_ptr<Waiter>> waiters_;  // guarded by mutex_
+    const std::shared_ptr<StreamCounters> counters_;
     bool ended_{false};
     const std::shared_ptr<boost::asio::steady_timer> signal_;
 };
@@ -122,6 +133,7 @@ class LegacySseSessions {
         std::size_t max_sessions{0};
         std::size_t max_messages{0};
         std::size_t max_bytes{0};
+        std::shared_ptr<StreamCounters> counters;
     };
 
     /// Opens a session whose Server runs on a strand of @p executor of its own. Null when the table

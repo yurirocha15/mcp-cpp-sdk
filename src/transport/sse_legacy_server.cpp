@@ -1,5 +1,7 @@
 #include "sse_legacy_server.hpp"
 
+#include "modern_exchange.hpp"
+
 #include "mcp/detail/async/strand_executor.hpp"
 #include "mcp/detail/constants.hpp"
 #include "mcp/detail/text/secure_random.hpp"
@@ -68,11 +70,13 @@ struct StreamState {
 
 LegacySseSession::LegacySseSession(std::string session_id, std::string session_principal,
                                    const boost::asio::any_io_executor& stream_executor,
-                                   std::size_t max_messages, std::size_t max_bytes)
+                                   std::size_t max_messages, std::size_t max_bytes,
+                                   std::shared_ptr<StreamCounters> counters)
     : id(std::move(session_id)),
       principal(std::move(session_principal)),
       max_messages_(max_messages),
       max_bytes_(max_bytes),
+      counters_(std::move(counters)),
       signal_(std::make_shared<boost::asio::steady_timer>(stream_executor)) {
     signal_->expires_at(std::chrono::steady_clock::time_point::max());
 }
@@ -137,6 +141,30 @@ void LegacySseSession::push(std::string message) {
     wake();
 }
 
+void LegacySseSession::route(std::string message, bool related) {
+    if (related || SessionPipe::answered_request(message)) {
+        push(std::move(message));
+        return;
+    }
+    {
+        std::scoped_lock lock(mutex_);
+        if (ended_) {
+            return;
+        }
+        // A message is queued while none is, however large, as the gate does for the others.
+        if (queue_.size() >= max_messages_ ||
+            (queued_bytes_ != 0 && queued_bytes_ + message.size() > max_bytes_)) {
+            if (counters_) {
+                counters_->dropped_notifications.fetch_add(1, std::memory_order_relaxed);
+            }
+            return;
+        }
+        queued_bytes_ += message.size();
+        queue_.push_back(std::move(message));
+    }
+    wake();
+}
+
 void LegacySseSession::end() {
     {
         std::scoped_lock lock(mutex_);
@@ -184,17 +212,17 @@ LegacySseSessions::LegacySseSessions(LegacySseOptions options) : options_(std::m
 std::shared_ptr<LegacySseSession> LegacySseSessions::open(
     const boost::asio::any_io_executor& executor, const boost::asio::any_io_executor& stream_executor,
     std::string principal, const Limits& limits) {
-    auto session =
-        std::make_shared<LegacySseSession>(generate_secure_session_id(), std::move(principal),
-                                           stream_executor, limits.max_messages, limits.max_bytes);
+    auto session = std::make_shared<LegacySseSession>(
+        generate_secure_session_id(), std::move(principal), stream_executor, limits.max_messages,
+        limits.max_bytes, limits.counters);
     session->server_strand = make_strand_executor(executor);
     // Weak, so a removed session routes nothing more.
     const std::weak_ptr<LegacySseSession> weak = session;
     session->pipe = std::make_shared<SessionPipe>(
         session->server_strand,
-        [weak](std::string message, const std::string* /*related_request*/) {
+        [weak](std::string message, const std::string* related_request) {
             if (auto alive = weak.lock()) {
-                alive->push(std::move(message));
+                alive->route(std::move(message), related_request != nullptr);
             }
         },
         [weak] {

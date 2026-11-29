@@ -467,12 +467,15 @@ class MCP_API StreamableHttpSessionManager {
      * initialize negotiates at most 2025-11-25, and a request of 2026-07-28 is answered 400.
      * Every answer goes through the one stream. A session whose stream is behind by
      * StreamOptions::max_queued_notifications messages, or StreamOptions::max_queued_bytes bytes
-     * (counting the write in progress), holds back its Server's next write until the stream
-     * catches up; a message is always taken while none is held, however large. Meanwhile a POST of
-     * a request to that session is answered 503, while its answers and notifications are taken. A
-     * client that does not read its stream stalls only its own session, until it disconnects or
-     * the manager is closed. The first session a Server serves reports DeprecatedFeature::eHttpSse to
-     * that Server's deprecation handler.
+     * (counting the write in progress), holds back its Server's next answer to a request, or
+     * message related to one, until the stream catches up; a message is always taken while none is
+     * held, however large. Meanwhile a POST of a request to that session is answered 503, while
+     * its answers and notifications are taken. A message that belongs to no request, such as a
+     * Server::notify(), does not wait: the stream queues it within the same limits and drops it,
+     * counted in StreamStats::dropped_notifications, past them, as a Streamable HTTP session does
+     * with the messages of its GET stream. A client that does not read its stream stalls only the
+     * answers of its own session, until it disconnects or the manager is closed. The first session
+     * a Server serves reports DeprecatedFeature::eHttpSse to that Server's deprecation handler.
      *
      * @throws std::invalid_argument If a path does not start with `/`, holds `?`, `#` or a space,
      *         or both paths are the same.

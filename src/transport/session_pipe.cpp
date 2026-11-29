@@ -1,5 +1,6 @@
 #include "mcp/detail/transport/session_pipe.hpp"
 
+#include <mcp/detail/json/jsonrpc_envelope.hpp>
 #include <mcp/detail/json_dump.hpp>
 
 #include <boost/asio/post.hpp>
@@ -70,7 +71,8 @@ Task<void> SessionPipe::write_message(std::string_view message) {
     if (closed_.load(std::memory_order_acquire)) {
         throw TransportError(TransportError::Kind::eClosed, "transport closed");
     }
-    if (gate_) {
+    // An answer keeps the gate; a message of no request does not wait for one that is behind.
+    if (gate_ && answered_request(message)) {
         co_await gate_();
         if (closed_.load(std::memory_order_acquire)) {
             throw TransportError(TransportError::Kind::eClosed, "transport closed");
@@ -94,6 +96,21 @@ Task<void> SessionPipe::write_related_message(std::string_view message,
     const std::string related(related_request);
     router_(std::string(message), &related);
     co_return;
+}
+
+std::optional<std::string> SessionPipe::answered_request(std::string_view message) {
+    if (const auto envelope = scan_jsonrpc_envelope(message)) {
+        if (envelope->id.empty() || !envelope->has_result_or_error) {
+            return std::nullopt;
+        }
+        return std::string(envelope->id);
+    }
+    const auto parsed = nlohmann::json::parse(message, nullptr, false);
+    if (!parsed.is_object() || !parsed.contains("id") ||
+        !(parsed.contains("result") || parsed.contains("error"))) {
+        return std::nullopt;
+    }
+    return mcp::detail::dump_json(parsed.at("id"));
 }
 
 void SessionPipe::close() {

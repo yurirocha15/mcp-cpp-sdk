@@ -1149,8 +1149,9 @@ struct FloodState {
 };
 
 /// A server with the `blob` tool, which answers a text of `bytes` characters, and the `flood`
-/// tool, which writes `count` notifications of `bytes` characters one after the other, or fewer
-/// once FloodState::stop is set.
+/// tool, which reports `count` progress notifications of `bytes` characters one after the other, or
+/// fewer once FloodState::stop is set. They are related to the call, so the stream's backpressure
+/// holds them back.
 std::unique_ptr<mcp::Server> make_flood_server(const std::shared_ptr<FloodState>& state) {
     mcp::ServerCapabilities caps;
     caps.tools = mcp::ServerCapabilities::ToolsCapability{};
@@ -1164,16 +1165,14 @@ std::unique_ptr<mcp::Server> make_flood_server(const std::shared_ptr<FloodState>
             co_return mcp::make_tool_text_result(
                 std::string(params.value("bytes", std::size_t{1}), 'x'));
         });
-    mcp::Server* const raw = server.get();
     server->add_tool<json, mcp::CallToolResult>(
         "flood", "Writes notifications", schema,
-        [raw, state](json params) -> mcp::Task<mcp::CallToolResult> {
+        [state](mcp::Context& ctx, json params) -> mcp::Task<mcp::CallToolResult> {
             const auto bytes = params.value("bytes", std::size_t{1});
             const int count = params.value("count", 1);
             try {
                 for (int index = 0; index < count && !state->stop.load(); ++index) {
-                    json body = {{"index", index}, {"data", std::string(bytes, 'x')}};
-                    co_await raw->notify("notifications/test", std::move(body));
+                    co_await ctx.report_progress(index, count, std::string(bytes, 'x'));
                     state->sent.fetch_add(1);
                 }
             } catch (const std::exception&) {
@@ -1187,14 +1186,18 @@ std::unique_ptr<mcp::Server> make_flood_server(const std::shared_ptr<FloodState>
 
 /// Polls with pings until the session answers one 503, as it does while its Server's writes wait.
 /// The pings taken before then are answered on the stream.
-bool wait_until_behind(ManagerHarness& harness, const std::string& endpoint) {
+bool wait_until_behind(unsigned short port, const std::string& endpoint) {
     int id = 1000;
     return eventually(
         [&] {
             const json ping = {{"jsonrpc", "2.0"}, {"id", ++id}, {"method", "ping"}};
-            return raw_request(harness.port(), http::verb::post, endpoint, ping.dump()).status == 503U;
+            return raw_request(port, http::verb::post, endpoint, ping.dump()).status == 503U;
         },
         g_hang_guard, std::chrono::milliseconds(10));
+}
+
+bool wait_until_behind(ManagerHarness& harness, const std::string& endpoint) {
+    return wait_until_behind(harness.port(), endpoint);
 }
 
 std::string open_session(ManagerHarness& harness, SseStream& stream) {
@@ -1214,7 +1217,10 @@ json tool_call(int id, const std::string& tool, std::size_t bytes, int count = 1
     return {{"jsonrpc", "2.0"},
             {"id", id},
             {"method", "tools/call"},
-            {"params", {{"name", tool}, {"arguments", {{"bytes", bytes}, {"count", count}}}}}};
+            {"params",
+             {{"name", tool},
+              {"_meta", {{"progressToken", id}}},
+              {"arguments", {{"bytes", bytes}, {"count", count}}}}}};
 }
 
 /// Posts one `blob` call of each size of @p sizes at once and returns the length of the text each
@@ -1341,7 +1347,7 @@ TEST_F(LegacySseTransportTest, AStreamThatIsNotReadStallsTheWritesOfItsSession) 
         ASSERT_TRUE(event.has_value());
         const auto message = json::parse(event->data);
         if (message.contains("method")) {
-            ASSERT_EQ(message.at("params").at("index").get<int>(), next_index);
+            ASSERT_EQ(message.at("params").at("progress").get<int>(), next_index);
             ++next_index;
         } else {
             answered = message.value("id", json()) == 10;
@@ -1627,6 +1633,142 @@ TEST_F(LegacySseTransportTest, ServersOfRunHttpShareOneReport) {
     }
     const std::vector<mcp::DeprecatedFeature> expected{mcp::DeprecatedFeature::eHttpSse};
     EXPECT_EQ(server_side.snapshot(), expected);
+}
+
+namespace {
+
+/// A Server with the `blob` tool, served by a manager of its own that shares it, so that
+/// Server::notify() reaches every session.
+class ServedManager {
+   public:
+    explicit ServedManager(const mcp::StreamOptions& options) : server_("legacy-sse-served", "1.0.0") {
+        const json schema = {{"type", "object"}, {"properties", {{"bytes", {{"type", "integer"}}}}}};
+        server_.add_tool<json, mcp::CallToolResult>(
+            "blob", "Answers a long text", schema, [](json params) -> mcp::Task<mcp::CallToolResult> {
+                co_return mcp::make_tool_text_result(
+                    std::string(params.value("bytes", std::size_t{1}), 'x'));
+            });
+        manager_.emplace(io_.executor(), "127.0.0.1", 0, server_);
+        manager_->set_legacy_sse({});
+        manager_->set_stream_options(options);
+        mcp_test::spawn_detached(io_.context(), manager_->listen());
+    }
+    ServedManager(const ServedManager&) = delete;
+    ServedManager& operator=(const ServedManager&) = delete;
+    ~ServedManager() { manager_->close(); }
+
+    [[nodiscard]] unsigned short port() const { return manager_->port(); }
+    [[nodiscard]] mcp::StreamStats stream_stats() const { return manager_->stream_stats(); }
+
+    std::future<void> notify(const std::string& method, const json& params) {
+        return mcp_test::spawn_future(
+            io_.context(), server_.notify(method, std::optional<json>(std::in_place, params)));
+    }
+
+   private:
+    mcp::Server server_;
+    IoThread io_;
+    std::optional<mcp::StreamableHttpSessionManager> manager_;
+};
+
+/// Opens a session on @p stream of the manager at @p port and returns its endpoint.
+std::string open_session_at(unsigned short port, SseStream& stream) {
+    const auto endpoint = stream.endpoint();
+    EXPECT_EQ(raw_request(port, http::verb::post, endpoint, initialize_request(1).dump()).status, 202U);
+    EXPECT_TRUE(stream.next().has_value());
+    EXPECT_EQ(raw_request(port, http::verb::post, endpoint,
+                          json{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}.dump())
+                  .status,
+              202U);
+    return endpoint;
+}
+
+/// Reads @p stream on a thread of its own until a `notifications/probe` arrives or it ends.
+std::future<bool> await_probe_notification(SseStream& stream) {
+    return std::async(std::launch::async, [&stream] {
+        for (;;) {
+            const auto event = stream.next();
+            if (!event) {
+                return false;
+            }
+            const auto message = json::parse(event->data, nullptr, false);
+            if (message.is_object() && message.value("method", "") == "notifications/probe") {
+                return true;
+            }
+        }
+    });
+}
+
+}  // namespace
+
+namespace {
+
+/// An answer too large for the socket buffers, so a client that does not read keeps its write open.
+constexpr std::size_t g_unread_answer_bytes = std::size_t{32} * 1024 * 1024;
+
+}  // namespace
+
+// A broadcast reaches the sessions that read, however far behind another session's stream is.
+TEST_F(LegacySseTransportTest, ABroadcastIsNotHeldBackByASessionWhoseStreamIsBehind) {
+    mcp::StreamOptions options;
+    options.max_queued_notifications = 4;
+    ServedManager served(options);
+
+    // Session A does not read: its answer stays in the write, so the next answer waits.
+    SseStream stalled(served.port());
+    const auto stalled_endpoint = open_session_at(served.port(), stalled);
+    ASSERT_EQ(raw_request(served.port(), http::verb::post, stalled_endpoint,
+                          tool_call(10, "blob", g_unread_answer_bytes).dump())
+                  .status,
+              202U);
+    ASSERT_TRUE(wait_until_behind(served.port(), stalled_endpoint));
+
+    SseStream reader(served.port());
+    open_session_at(served.port(), reader);
+    auto received = await_probe_notification(reader);
+    auto notified = served.notify("notifications/probe", json{{"n", 0}});
+    EXPECT_EQ(notified.wait_for(g_hang_guard), std::future_status::ready);
+    EXPECT_EQ(received.wait_for(g_hang_guard), std::future_status::ready);
+    EXPECT_TRUE(received.get());
+}
+
+// Past its limits a stream drops the messages that belong to no request and counts them; the
+// answer it holds back arrives once the client reads.
+TEST_F(LegacySseTransportTest, AStreamThatIsBehindDropsUnrelatedMessagesAndKeepsAnswers) {
+    constexpr int g_broadcasts = 20;
+    constexpr std::size_t g_queued = 4;
+    mcp::StreamOptions options;
+    options.max_queued_notifications = g_queued;
+    ServedManager served(options);
+    SseStream stream(served.port());
+    const auto endpoint = open_session_at(served.port(), stream);
+    ASSERT_EQ(raw_request(served.port(), http::verb::post, endpoint,
+                          tool_call(10, "blob", g_unread_answer_bytes).dump())
+                  .status,
+              202U);
+    ASSERT_TRUE(wait_until_behind(served.port(), endpoint));
+
+    for (int index = 0; index < g_broadcasts; ++index) {
+        auto notified = served.notify("notifications/test", json{{"index", index}});
+        ASSERT_EQ(notified.wait_for(g_hang_guard), std::future_status::ready);
+        notified.get();
+    }
+    EXPECT_GE(served.stream_stats().dropped_notifications, g_broadcasts - g_queued);
+
+    int notifications = 0;
+    for (bool answered = false; !answered;) {
+        const auto event = stream.next();
+        ASSERT_TRUE(event.has_value());
+        const auto message = json::parse(event->data);
+        if (message.contains("method")) {
+            ++notifications;
+        } else if (message.at("id").get<int>() == 10) {
+            EXPECT_EQ(message.at("result").at("content").at(0).at("text").get<std::string>().size(),
+                      g_unread_answer_bytes);
+            answered = true;
+        }
+    }
+    EXPECT_LE(notifications, static_cast<int>(g_queued));
 }
 
 }  // namespace transport_sse_legacy_test

@@ -29,7 +29,8 @@ class SessionPipe final : public ITransport, public std::enable_shared_from_this
     using Router = std::function<void(std::string message, const std::string* related_request)>;
     /// Called once, when either side closes the pipe.
     using CloseHandler = std::function<void()>;
-    /// Awaited before each message of the server goes to the router; it may hold the message back.
+    /// Awaited before each answer to a request and each message related to one goes to the router;
+    /// it may hold the message back. The messages that belong to no request pass it by.
     using WriteGate = std::function<Task<void>()>;
 
     /// The server's read loop runs on @p strand. An empty @p gate holds nothing back. The server
@@ -54,6 +55,12 @@ class SessionPipe final : public ITransport, public std::enable_shared_from_this
     Task<void> write_related_message(std::string_view message,
                                      std::string_view related_request) override;
     void close() override;
+
+    /// True with a gate: a message of no request does not wait behind an answer the gate holds.
+    [[nodiscard]] bool overlapping_writes() const noexcept override { return static_cast<bool>(gate_); }
+
+    /// The raw `id` of the request @p message answers, or nothing when it is not a response.
+    [[nodiscard]] static std::optional<std::string> answered_request(std::string_view message);
 
    private:
     /// Wakes the read loop when it waits. Called with mutex_ held.

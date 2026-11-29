@@ -129,6 +129,10 @@ TEST_F(SessionPipeTest, WritesReachTheRouterInOrderWithTheirRequest) {
     EXPECT_TRUE(refused_after_close);
 }
 
+TEST_F(SessionPipeTest, APipeWithoutAGateDoesNotOverlapWrites) {
+    EXPECT_FALSE(pipe_->overlapping_writes());
+}
+
 TEST_F(SessionPipeTest, EitherSideClosingCallsTheHandlerOnce) {
     pipe_->close();
     pipe_->close();
@@ -177,11 +181,16 @@ class GatedSessionPipeTest : public ::testing::Test {
     }
 };
 
-TEST_F(GatedSessionPipeTest, AWriteWaitsForTheGateAndKeepsItsPlace) {
+constexpr const char* g_first_answer = R"({"jsonrpc":"2.0","id":1,"result":{}})";
+constexpr const char* g_third_answer = R"({"jsonrpc":"2.0","id":3,"error":{"code":-1,"message":"m"}})";
+constexpr const char* g_notification = R"({"jsonrpc":"2.0","method":"notifications/test"})";
+
+// An answer waits for the gate, and so does a message related to a request.
+TEST_F(GatedSessionPipeTest, AnAnswerWaitsForTheGateAndKeepsItsPlace) {
     mcp_test::spawn_detached(strand_, [this]() -> mcp::Task<void> {
-        co_await pipe_->write_message("first");
+        co_await pipe_->write_message(g_first_answer);
         co_await pipe_->write_related_message("second", "7");
-        co_await pipe_->write_message("third");
+        co_await pipe_->write_message(g_third_answer);
     });
     mcp_test::spawn_detached(strand_, [this]() -> mcp::Task<void> {
         co_await wait_for_a_write();
@@ -189,14 +198,33 @@ TEST_F(GatedSessionPipeTest, AWriteWaitsForTheGateAndKeepsItsPlace) {
         open_gate();
     });
     io_.run();
-    EXPECT_EQ(routed_, (std::vector<std::string>{"first", "second", "third"}));
+    EXPECT_EQ(routed_, (std::vector<std::string>{g_first_answer, "second", g_third_answer}));
+}
+
+// A message that belongs to no request goes past a gate that holds.
+TEST_F(GatedSessionPipeTest, AMessageOfNoRequestDoesNotWaitForTheGate) {
+    mcp_test::spawn_detached(strand_, [this]() -> mcp::Task<void> {
+        try {
+            co_await pipe_->write_message(g_notification);
+        } catch (const mcp::TransportError&) {
+            // The write waited at the gate, and the closing below ended it.
+        }
+    });
+    mcp_test::spawn_detached(strand_, [this]() -> mcp::Task<void> {
+        co_await wait_for_a_write();
+        pipe_->close();
+    });
+    io_.run();
+    EXPECT_EQ(gate_entries_, 0);
+    EXPECT_EQ(routed_, (std::vector<std::string>{g_notification}));
+    EXPECT_TRUE(pipe_->overlapping_writes());
 }
 
 TEST_F(GatedSessionPipeTest, ClosingThePipeEndsAWriteThatWaits) {
     bool refused = false;
     mcp_test::spawn_detached(strand_, [this, &refused]() -> mcp::Task<void> {
         try {
-            co_await pipe_->write_message("held");
+            co_await pipe_->write_message(g_first_answer);
         } catch (const mcp::TransportError& error) {
             refused = error.kind() == mcp::TransportError::Kind::eClosed;
         }

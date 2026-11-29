@@ -1276,6 +1276,7 @@ struct StreamableHttpSessionManager::Impl {
         }
         limits.max_bytes = stream_options_.max_queued_bytes;
         limits.max_messages = stream_options_.max_queued_notifications;
+        limits.counters = stream_counters_;
         std::shared_ptr<detail::LegacySseSession> session;
         {
             // Under the lock Streamable HTTP sessions are added under, so the two kinds share
