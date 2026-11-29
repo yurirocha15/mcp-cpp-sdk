@@ -69,7 +69,6 @@ EXPECTED_SCENARIOS = {
         "sse-retry",
         "tools_call",
     },
-    # The back-compat suite: the 2025-03-26 authorization scenarios.
     "client-backcompat": {
         "auth/2025-03-26-oauth-endpoint-fallback",
         "auth/2025-03-26-oauth-metadata-backcompat",

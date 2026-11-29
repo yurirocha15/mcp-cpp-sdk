@@ -201,7 +201,6 @@ struct OAuthHttpClient::Impl : std::enable_shared_from_this<OAuthHttpClient::Imp
         HostResolver host_resolver;
         std::shared_ptr<const TlsClientContext> tls;
         ProxyOptions proxy;
-        /// Sent as `MCP-Protocol-Version` on a GET when not empty.
         std::string protocol_version;
     };
 

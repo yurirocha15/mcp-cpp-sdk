@@ -31,8 +31,7 @@ namespace {
 /// re-opens the hole silently.
 using detail::sanitize_for_diagnostics;
 
-/// Whether @p failure says the document does not exist at the URL asked for: a 404 or 410 answer
-/// from that URL itself, not from a redirect target.
+/// Whether @p failure is a 404 or 410 from the URL asked for, not from a redirect target.
 bool reports_absence(const std::exception& failure) {
     const auto* status = dynamic_cast<const MetadataStatusError*>(&failure);
     if (status == nullptr || status->after_redirect()) {
@@ -129,11 +128,11 @@ struct OAuthDiscoveryClient::Impl {
         std::function<void(const Metadata&)> accept;
         /// Why each URL tried so far gave no document, for the error when none does.
         std::vector<std::string> misses;
-        /// Whether the URLs are the well-known locations, rather than one a challenge named.
+        /// False when a challenge named the URL.
         bool well_known{true};
-        /// Whether every URL tried so far answered that the document does not exist there.
+        /// Whether every URL tried so far answered 404 or 410.
         bool only_absent{true};
-        /// Sent as `MCP-Protocol-Version` with every request when not empty.
+        /// Sent as `MCP-Protocol-Version` when not empty.
         std::string protocol_version;
 
         /// Records why @p url gave no document: @p failure, led by the URL unless it names it.
@@ -145,8 +144,8 @@ struct OAuthDiscoveryClient::Impl {
                                                                      : std::move(reason));
         }
 
-        /// Throws the error for a discovery in which no URL gave a document: @p summary and the
-        /// misses, as a MetadataNotFoundError when every well-known location said it has none.
+        /// Throws @p summary and the misses: a MetadataNotFoundError when every well-known
+        /// location answered 404 or 410, otherwise a std::runtime_error.
         [[noreturn]] void fail(std::string summary) const {
             summary += " for " + sanitize_for_diagnostics(cache_key);
             for (std::size_t index = 0; index < misses.size(); ++index) {

@@ -1019,15 +1019,11 @@ TEST_F(DiscoveryTest, FailureNamesWhyEachWellKnownUrlMissed) {
 
 namespace {
 
-/// How a discovery against a scripted loopback server ended, with the targets it requested.
 struct DiscoveryOutcome {
     std::exception_ptr failure;
     std::vector<std::string> targets;
 };
 
-/// Runs discover_protected_resource() for `<origin>/mcp` against @p handler, naming
-/// `<origin><challenge_path>` as the challenge's metadata URL when @p challenge_path is set, or
-/// discover_auth_server() for the origin when @p auth_server is set.
 DiscoveryOutcome run_discovery(const mcp_test::LoopbackServer::Handler& handler,
                                const std::optional<std::string>& challenge_path = std::nullopt,
                                bool auth_server = false) {

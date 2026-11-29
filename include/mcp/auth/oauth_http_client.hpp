@@ -22,9 +22,7 @@ namespace mcp::auth {
 /**
  * @brief A discovery document request answered with an HTTP error status.
  *
- * @details Thrown by OAuthHttpClient::get_json() for a status of 400 or more. Discovery reads it to
- * tell a document that does not exist (404 or 410 at the address asked for) from one it could not
- * get.
+ * @details Thrown by OAuthHttpClient::get_json() for a status of 400 or more.
  */
 class MCP_API MetadataStatusError : public std::runtime_error {
    public:
@@ -208,8 +206,8 @@ class MCP_API OAuthHttpClient {
      * @brief Fetch a JSON document from an OAuth discovery endpoint, naming a protocol revision.
      *
      * @param url HTTP URL to fetch.
-     * @param protocol_version Value of the `MCP-Protocol-Version` request header, sent on every
-     *        hop of the fetch; no header is sent when it is empty.
+     * @param protocol_version `MCP-Protocol-Version` header value, sent on every hop; empty sends
+     *        no header.
      * @return A task resolving to the parsed JSON body.
      * @throws MetadataStatusError When the server answers with a status of 400 or more.
      * @throws MetadataPolicyError When the fetch policy refuses the URL or a redirect target.

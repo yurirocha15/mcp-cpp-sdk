@@ -94,7 +94,6 @@ class LoopbackServer final {
     [[nodiscard]] const std::vector<std::string>& targets() const { return targets_; }
     [[nodiscard]] const std::vector<std::string>& bodies() const { return bodies_; }
     [[nodiscard]] const std::vector<std::string>& authorizations() const { return authorizations_; }
-    /// The `MCP-Protocol-Version` header of each request, empty when it carried none.
     [[nodiscard]] const std::vector<std::string>& protocol_versions() const {
         return protocol_versions_;
     }
@@ -491,14 +490,12 @@ TEST(AuthAuthorizationManagerTest, RefusesAnAuthorizationServerThatDoesNotListS2
 
 namespace {
 
-/// What one try_handle_challenge() call on a manager ended with.
 struct ChallengeOutcome {
     bool authorized{false};
     std::string error;
     std::optional<mcp::auth::AuthorizationRequest> record;
 };
 
-/// Answers try_handle_challenge(@p challenge) on @p manager, catching the error it throws.
 mcp::Task<ChallengeOutcome> handle(mcp::auth::OAuthAuthorizationManager& manager,
                                    std::string challenge) {
     ChallengeOutcome outcome;
@@ -511,7 +508,6 @@ mcp::Task<ChallengeOutcome> handle(mcp::auth::OAuthAuthorizationManager& manager
     co_return outcome;
 }
 
-/// A manager configuration for the server at @p base, with a public client unless told otherwise.
 mcp::auth::OAuthAuthorizationConfig legacy_config(const std::string& base) {
     mcp::auth::OAuthAuthorizationConfig config;
     config.server_url = base + "/mcp";

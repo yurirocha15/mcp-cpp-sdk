@@ -129,12 +129,10 @@ struct MetadataFetchPolicy {
 /**
  * @brief Extract the origin of a URL in canonical form.
  *
- * @param url Absolute URL to decompose.
+ * @param url Absolute URL.
  * @return The origin with the scheme and host lower-cased, trailing host dots removed and a default
- *         port (80 for `http`, 443 for `https`) dropped, or an empty string when the URL is
- *         malformed.
- *
- * @details Two URLs name the same origin exactly when their canonical origins are equal.
+ *         port dropped, or an empty string when the URL is malformed. Two URLs share an origin
+ *         exactly when their canonical origins are equal.
  */
 [[nodiscard]] MCP_API std::string canonical_metadata_url_origin(const std::string& url);
 

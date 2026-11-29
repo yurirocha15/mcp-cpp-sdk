@@ -127,8 +127,7 @@ timeout --signal=INT --kill-after=10s "$CLIENT_TIMEOUT" "$RUNNER" client \
     2>&1 | tee "$OUTPUT_DIR/client/runner.log"
 client_status=${PIPESTATUS[0]}
 
-# The back-compat suite holds the 2025-03-26 authorization scenarios. --spec-version would leave it
-# empty, so it runs without one, and fewer than two results fail it rather than pass it unrun.
+# No --spec-version: that filter leaves the back-compat suite empty.
 timeout --signal=INT --kill-after=10s "$CLIENT_TIMEOUT" "$RUNNER" client \
     --command "exec $CLIENT" \
     --suite backcompat \

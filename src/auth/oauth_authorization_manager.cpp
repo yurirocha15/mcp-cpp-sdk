@@ -193,11 +193,10 @@ struct OAuthAuthorizationManager::Impl {
         BearerChallenge challenge;
         std::optional<ProtectedResourceMetadata> resource_metadata;
         std::optional<AuthServerMetadata> auth_metadata;
-        /// Set when the server published no protected resource metadata and its origin,
-        /// `legacy_origin`, is taken for its authorization server (revision 2025-03-26).
+        /// The server's origin, `legacy_origin`, is taken for its authorization server.
         bool legacy_discovery{false};
         std::string legacy_origin;
-        /// Set when that origin published no metadata either, so the default endpoints are used.
+        /// The origin published no metadata either, so the default endpoints are used.
         bool default_endpoints{false};
         ClientIdentityServerFacts facts;
         std::optional<OAuthClientInformation> stored_identity;
@@ -497,12 +496,9 @@ struct OAuthAuthorizationManager::Impl {
         return token_config;
     }
 
-    /// Whether a server whose well-known locations all answered 404 or 410 may be taken for a
-    /// 2025-03-26 server, whose authorization server is its origin. Not when the application turned
-    /// it off, when the challenge named a metadata URL, when this manager has accepted a metadata
-    /// document before, or when the injected credentials belong to an issuer on another origin.
-    /// Returns an empty optional when it may, otherwise the clause that tells the application why
-    /// a fallback it could have expected was refused, or an empty string when none applied to it.
+    /// std::nullopt when the 2025-03-26 fallback may run. Otherwise the clause the error adds, or an
+    /// empty string when the application could not expect the fallback; the conditions are listed at
+    /// OAuthAuthorizationConfig::legacy_discovery_fallback.
     static std::optional<std::string> legacy_discovery_refusal(const Impl& owner,
                                                                const BearerChallenge& challenge,
                                                                const std::string& origin) {
@@ -528,10 +524,8 @@ struct OAuthAuthorizationManager::Impl {
         return std::nullopt;
     }
 
-    /// Whether @p url is the canonical @p origin itself or a location under it. The origins are
-    /// compared in canonical form, so the spelling of the scheme, host and default port does not
-    /// matter; the next character after the origin must end the URL or start a path, so a longer
-    /// host name that begins with the origin is not taken for it.
+    /// Whether @p url is the canonical @p origin or a path under it. The character after the origin
+    /// must end the URL or start a path, so a longer host name that begins with the origin fails.
     static bool names_location_at_origin(const std::string& url, const std::string& origin) {
         const auto written = metadata_url_origin(url);
         if (written.empty() || canonical_metadata_url_origin(url) != origin) {
@@ -541,14 +535,12 @@ struct OAuthAuthorizationManager::Impl {
     }
 
     /// Discovers the protected resource and its authorization server into @p operation, passing
-    /// the resource's document to @p accept first. A server that publishes no protected resource
-    /// metadata is taken for a 2025-03-26 server when legacy_discovery_refusal() allows it: a
-    /// document naming its origin stands in for its metadata, and the origin's own authorization
-    /// server metadata, or the default endpoints when it publishes none, for that server's. Neither
-    /// stand-in enters the discovery cache, so a server that publishes its metadata again is read
-    /// afresh on the next attempt. The origin's metadata may name an issuer under a path of that
-    /// origin, as 2025-03-26 servers do, and that issuer is then the one the request is bound to;
-    /// an issuer on another origin still fails the issuer check.
+    /// the resource's document to @p accept first. When legacy_discovery_refusal() allows it, a
+    /// server without protected resource metadata gets a synthesized document naming its origin,
+    /// and the origin's authorization server metadata or, when absent, the default endpoints. The
+    /// synthesized documents are not cached, so metadata published later is read on the next
+    /// attempt. An issuer under a path of the origin is the one the request binds to; an issuer on
+    /// another origin still fails the issuer check.
     static Task<void> discover_metadata(std::shared_ptr<ChallengeOperation> operation,
                                         ProtectedResourceAcceptor accept) {
         auto& owner = *operation->owner;
@@ -663,8 +655,7 @@ struct OAuthAuthorizationManager::Impl {
                                                     operation->auth_metadata->authorization_endpoint);
         // MCP authorization: PKCE support is known only from the metadata, and a server that does
         // not list S256 in code_challenge_methods_supported must not receive an authorization
-        // request. The default endpoints of a server that publishes no metadata have no list to
-        // read; the request carries an S256 challenge all the same.
+        // request. The default endpoints have no such list; the request carries S256 regardless.
         const auto& pkce_methods = operation->auth_metadata->code_challenge_methods_supported;
         if (!operation->default_endpoints &&
             (!pkce_methods ||
@@ -1026,8 +1017,7 @@ struct OAuthAuthorizationManager::Impl {
     std::optional<AuthorizationRequest> last_request;
     std::optional<OAuthClientInformation> last_identity;
     std::optional<OAuthConfig> token_config;
-    /// Set once a protected resource metadata document was accepted. From then on a server that
-    /// answers 404 for it is not taken for a 2025-03-26 server.
+    /// Once set, a 404 for the document no longer triggers the 2025-03-26 fallback.
     bool resource_metadata_accepted{false};
     /// The scope the last successful authorization was granted, with the issuer that granted it.
     struct GrantedScope {

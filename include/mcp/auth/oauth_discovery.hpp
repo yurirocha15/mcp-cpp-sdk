@@ -17,13 +17,10 @@
 namespace mcp::auth {
 
 /**
- * @brief Discovery found no document: every location it tried answered 404 Not Found or 410 Gone.
+ * @brief Discovery found no document: every well-known location answered 404 or 410 itself.
  *
- * @details Thrown only when each location itself gave that answer, not a redirect target, and only
- * for the well-known locations: a `resource_metadata` URL a challenge named that answers 404 throws
- * a plain std::runtime_error, since the server said the document is there. Any other failure,
- * including a network error, a 5xx status or a document that does not parse, throws
- * std::runtime_error as well.
+ * @details A 404 or 410 from a redirect target or from a `resource_metadata` URL a challenge named,
+ * and any other failure, throw a plain std::runtime_error.
  */
 class MCP_API MetadataNotFoundError : public std::runtime_error {
    public:
@@ -185,8 +182,7 @@ class MCP_API OAuthDiscoveryClient {
      * @brief Discover metadata for an authorization server, naming a protocol revision.
      *
      * @param issuer_url Issuer URL or base URL of the authorization server.
-     * @param protocol_version Value sent as the `MCP-Protocol-Version` header on every metadata
-     *        request.
+     * @param protocol_version `MCP-Protocol-Version` header value for every metadata request.
      * @return A task resolving to the discovered authorization-server metadata.
      * @throws MetadataNotFoundError When every well-known location answered 404 or 410.
      */
