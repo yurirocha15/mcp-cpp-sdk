@@ -1292,6 +1292,9 @@ struct HttpClientTransport::Impl {
             parser.body_limit(
                 static_cast<std::uint64_t>(impl->max_message_bytes.load(std::memory_order_relaxed)));
             try {
+                // Boost 1.74 skips body_limit() for a Content-Length that the eager parse of
+                // async_read() reads, so the header is read on its own first.
+                co_await http::async_read_header(stream, response_buffer, parser, net::use_awaitable);
                 co_await http::async_read(stream, response_buffer, parser, net::use_awaitable);
             } catch (const boost::system::system_error& error) {
                 impl->throw_if_tls_failure(stream, error.code());
