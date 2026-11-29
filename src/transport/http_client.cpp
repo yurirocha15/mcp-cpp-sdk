@@ -66,6 +66,16 @@ class UnsendableCall : public std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// A message the client wrote, parsed as nlohmann::json::parse() parses it, and discarded when it is
+/// not JSON. It is the client's own text, so no depth limit applies.
+nlohmann::json parse_own_message(std::string_view message) {
+    nlohmann::json parsed;
+    if (detail::parse_json_fast(message, parsed)) {
+        return parsed;
+    }
+    return nlohmann::json::parse(message, nullptr, false);
+}
+
 /// One request or notification sent the way protocol revision 2026-07-28 sends it: its own HTTP
 /// POST on its own connection, with the headers that mirror the body.
 struct ModernCall {
@@ -660,19 +670,29 @@ struct HttpClientTransport::Impl {
         }
 
         bool handled = false;
-        auto modern_call = impl->route_modern(message, bearer_token_provider, handled);
+        bool session_message = false;
+        std::shared_ptr<ModernCall> call;
+        {
+            auto parsed = parse_own_message(message);
+            call = impl->route_modern(parsed, bearer_token_provider, handled);
+            if (!call && !handled && !is_initialize(parsed)) {
+                // initialize starts the session, so it goes alone; every other message of the
+                // session goes on an exchange of its own.
+                call = legacy_call(parsed);
+                session_message = true;
+            }
+        }
         if (handled) {
             co_return;
         }
-        if (modern_call) {
-            co_await run_modern(impl, std::move(modern_call));
-            co_return;
-        }
-        // initialize starts the session, so it goes alone; every other message of the session
-        // goes on an exchange of its own.
-        if (!is_initialize(message)) {
-            co_await run_legacy(impl,
-                                legacy_call(std::move(message), std::move(bearer_token_provider)));
+        if (call) {
+            call->body = std::move(message);
+            if (session_message) {
+                call->bearer_token_provider = std::move(bearer_token_provider);
+                co_await run_legacy(impl, std::move(call));
+            } else {
+                co_await run_modern(impl, std::move(call));
+            }
             co_return;
         }
 
@@ -772,21 +792,22 @@ struct HttpClientTransport::Impl {
         state.session_lost = false;
     }
 
-    static bool is_initialize(std::string_view message) {
-        const auto parsed = nlohmann::json::parse(message, nullptr, false);
-        return parsed.is_object() && parsed.contains("id") &&
-               parsed.value("method", "") == methods::g_INITIALIZE;
+    static bool is_initialize(const nlohmann::json& parsed) {
+        if (!parsed.is_object() || !parsed.contains("id")) {
+            return false;
+        }
+        const auto method = parsed.find("method");
+        return method != parsed.end() && method->is_string() &&
+               method->get_ref<const std::string&>() == methods::g_INITIALIZE;
     }
 
     /// A message of the legacy session as a call: a request, which waits for its response, or a
     /// notification or response of the client's, which waits for nothing.
-    static std::shared_ptr<ModernCall> legacy_call(std::string message,
-                                                   std::function<std::string()> bearer_token_provider) {
+    /// The caller sets its body and bearer token provider.
+    static std::shared_ptr<ModernCall> legacy_call(const nlohmann::json& parsed) {
         auto call = std::make_shared<ModernCall>();
         call->legacy = true;
         call->expects_response = false;
-        call->bearer_token_provider = std::move(bearer_token_provider);
-        const auto parsed = nlohmann::json::parse(message, nullptr, false);
         if (parsed.is_object()) {
             const auto method = parsed.find("method");
             const auto id = parsed.find("id");
@@ -799,7 +820,6 @@ struct HttpClientTransport::Impl {
                 }
             }
         }
-        call->body = std::move(message);
         return call;
     }
 
@@ -1172,14 +1192,14 @@ struct HttpClientTransport::Impl {
         }
     }
 
-    /// Decides how @p message is sent. A request whose `_meta` names a protocol version is built
-    /// into the call that is returned. A notification travels as one as well once a 2026-07-28
-    /// request has been answered, except notifications/cancelled, which ends the response stream
-    /// of the request it names instead (@p handled is then set).
-    std::shared_ptr<ModernCall> route_modern(const std::string& message,
+    /// Decides how the message @p parsed is sent. A request whose `_meta` names a protocol version
+    /// is built into the call that is returned, which takes @p parsed and leaves its body to the
+    /// caller. A notification travels as one as well once a 2026-07-28 request has been answered,
+    /// except notifications/cancelled, which ends the response stream of the request it names
+    /// instead (@p handled is then set).
+    std::shared_ptr<ModernCall> route_modern(nlohmann::json& parsed,
                                              const std::function<std::string()>& bearer_provider,
                                              bool& handled) {
-        auto parsed = nlohmann::json::parse(message, nullptr, false);
         if (!parsed.is_object()) {
             return nullptr;
         }
@@ -1228,7 +1248,6 @@ struct HttpClientTransport::Impl {
             call->version = state->modern_version;
             call->expects_response = false;
         }
-        call->body = message;
         call->message = std::move(parsed);
         return call;
     }
