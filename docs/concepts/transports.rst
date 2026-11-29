@@ -282,6 +282,9 @@ the server-selected protocol version on subsequent session requests and
 best-effort DELETE teardown, including when the initialize response arrived in
 an SSE event.
 
+An exchange goes on a connection an earlier one left open; the transport keeps
+four such connections, or as many as ``set_max_idle_connections()`` says.
+
 ``HttpClientTransport`` accepts a JSON response body, an SSE line and the data of an SSE event
 of up to 16 MiB; a larger one fails the request. ``set_max_message_bytes()`` changes
 that limit, for a server whose results are larger or a client that wants a smaller bound. It

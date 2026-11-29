@@ -51,6 +51,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
   error of the code, message and data it gives.
 - `RequestOptions::input_answerer` answers the questions of one 2026-07-28 call
   in place of the client's handlers, and declares that call's capabilities.
+- `HttpClientTransport::set_max_idle_connections()` sets how many connections
+  the client keeps open for later exchanges, 4 by default.
 
 ### Changed
 

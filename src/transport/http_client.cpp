@@ -174,8 +174,11 @@ struct HttpClientTransport::Impl {
             std::shared_ptr<const detail::ConnectPlan> plan;
             std::chrono::steady_clock::time_point since;
         };
-        /// The kept connections, the most recently used last. Touched on the strand only.
+        /// The kept connections, the most recently used last, and how many are kept. Touched on
+        /// the strand only.
         std::deque<IdleConnection> idle_connections;
+        std::size_t max_idle_connections =
+            mcp::detail::constants::http_client::g_DEFAULT_MAX_IDLE_CONNECTIONS;
 
         /// Keeps @p stream for a later request made the way @p plan says, closing the oldest kept
         /// connection when there are as many as are kept.
@@ -188,13 +191,21 @@ struct HttpClientTransport::Impl {
                 detail::close_connection(*idle_connections.front().stream);
                 idle_connections.pop_front();
             }
-            if (idle_connections.size() >=
-                mcp::detail::constants::http_client::g_MAX_IDLE_CONNECTIONS) {
+            if (max_idle_connections == 0) {
+                detail::close_connection(*stream);
+                return;
+            }
+            close_idle_connections_over(max_idle_connections - 1);
+            idle_connections.push_back(
+                IdleConnection{.stream = std::move(stream), .plan = std::move(plan), .since = now});
+        }
+
+        /// Closes the oldest kept connections until at most @p count are left.
+        void close_idle_connections_over(std::size_t count) {
+            while (idle_connections.size() > count) {
                 detail::close_connection(*idle_connections.front().stream);
                 idle_connections.pop_front();
             }
-            idle_connections.push_back(
-                IdleConnection{.stream = std::move(stream), .plan = std::move(plan), .since = now});
         }
 
         /// The most recently used kept connection made the way @p plan says that the server has
@@ -1889,6 +1900,14 @@ void HttpClientTransport::set_response_timeout(std::chrono::milliseconds timeout
 
 void HttpClientTransport::set_max_message_bytes(std::size_t bytes) {
     impl_->max_message_bytes.store(bytes, std::memory_order_relaxed);
+}
+
+void HttpClientTransport::set_max_idle_connections(std::size_t count) {
+    auto state = impl_->state;
+    net::post(impl_->strand, [state, count] {
+        state->max_idle_connections = count;
+        state->close_idle_connections_over(count);
+    });
 }
 
 void HttpClientTransport::set_reinitialize_on_expired_session(bool enabled) {
