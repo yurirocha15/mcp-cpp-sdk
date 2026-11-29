@@ -361,8 +361,7 @@ struct OAuthClientTransport::Impl {
                 const auto stepped_up =
                     error.status() == static_cast<unsigned int>(http::status::forbidden) &&
                     is_insufficient_scope(error.authenticate_challenge());
-                // A refusal of an event stream that has ended for good cannot be answered by a
-                // new token: nothing reopens the stream, so the retry would fail again.
+                // Nothing reopens an ended event stream, so a new token cannot help.
                 operation->authentication_challenge =
                     operation->owner->uses_http_authorization_header && (unauthorized || stepped_up) &&
                     !operation->owner->inner_has_ended();
@@ -506,7 +505,7 @@ struct OAuthClientTransport::Impl {
     std::uint64_t next_generation{0};
     bool closed{false};
     bool uses_http_authorization_header{false};
-    /// Set for an inner transport whose event stream is not reopened once it has ended.
+    /// The inner transport when it is a LegacySseClientTransport.
     std::shared_ptr<const mcp::LegacySseClientTransport> legacy_sse_inner;
     std::mutex observer_mutex;
     ITransport::InteractionObserver interaction_observer;

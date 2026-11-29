@@ -29,12 +29,11 @@ class SessionPipe final : public ITransport, public std::enable_shared_from_this
     using Router = std::function<void(std::string message, const std::string* related_request)>;
     /// Called once, when either side closes the pipe.
     using CloseHandler = std::function<void()>;
-    /// Awaited before each message of the server goes to the router, which it may hold back.
+    /// Awaited before each message of the server goes to the router; it may hold the message back.
     using WriteGate = std::function<Task<void>()>;
 
-    /// The server's read loop runs on @p strand. Without a @p gate the router takes each message
-    /// at once. Writes reach the pipe one at a time, so a gate that waits holds back the writes
-    /// behind it in the order given.
+    /// The server's read loop runs on @p strand. An empty @p gate holds nothing back. The server
+    /// writes one message at a time, so a gate that waits keeps the later writes in order.
     SessionPipe(const boost::asio::any_io_executor& strand, Router router, CloseHandler on_close,
                 WriteGate gate = {});
     ~SessionPipe() override = default;

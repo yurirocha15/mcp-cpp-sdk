@@ -50,7 +50,7 @@ class MCP_API LegacySseClientTransport final : public ITransport {
     /**
      * @brief Construct a transport for the event stream at @p url.
      *
-     * @param executor Executor used for async operations.
+     * @param executor Runs the transport's I/O.
      * @param url The event stream's URL, `http://` or `https://`. An IPv6 host is written in
      *        brackets.
      *

@@ -34,8 +34,7 @@ namespace {
 
 namespace sse_constants = mcp::detail::constants::sse_legacy;
 
-/// Appends one event of @p name to @p out. A line break in @p data starts another `data` line, so
-/// the event stays one event.
+/// A line break in @p data starts another `data` line, so the event stays one event.
 void append_event(std::string& out, std::string_view name, std::string_view data) {
     out += "event: ";
     out += name;
@@ -57,8 +56,8 @@ void append_event(std::string& out, std::string_view name, std::string_view data
     out += '\n';
 }
 
-/// What one stream holds, on the heap and not in the coroutine's frame: GCC 11 mishandles a
-/// std::string that lives across a suspension point there.
+/// On the heap because GCC 11 mishandles a std::string that lives across a suspension point in a
+/// coroutine frame.
 struct StreamState {
     http::response<http::empty_body> header;
     std::optional<http::response_serializer<http::empty_body>> serializer;
@@ -99,8 +98,7 @@ void LegacySseSession::wake_waiters() {
         waiters.swap(waiters_);
     }
     for (auto& waiter : waiters) {
-        // The timer belongs to the executor of the waiting call, which a post reaches once that
-        // call's wait has started.
+        // Posted to the waiter's executor, so the cancel lands after its wait has started.
         boost::asio::post(waiter->timer.get_executor(), [waiter] { (void)waiter->timer.cancel(); });
     }
 }
@@ -189,10 +187,8 @@ std::shared_ptr<LegacySseSession> LegacySseSessions::open(
     auto session =
         std::make_shared<LegacySseSession>(generate_secure_session_id(), std::move(principal),
                                            stream_executor, limits.max_messages, limits.max_bytes);
-    // The server and its endpoint share a strand of the session's own, as a session of the
-    // Streamable HTTP transport has.
     session->server_strand = make_strand_executor(executor);
-    // The pipe holds the session weakly, so a session that was removed routes nothing more.
+    // Weak, so a removed session routes nothing more.
     const std::weak_ptr<LegacySseSession> weak = session;
     session->pipe = std::make_shared<SessionPipe>(
         session->server_strand,
@@ -306,7 +302,7 @@ class SessionRemoval {
         try {
             sessions_.remove(session_->id);
         } catch (const std::exception&) {
-            // A destructor does not throw.
+            // Destructors must not throw.
         }
     }
 
@@ -340,7 +336,7 @@ Task<void> LegacySseSessions::serve(Connection& stream, const IncomingRequest& r
     if (error) {
         co_return;
     }
-    // An open stream is bounded by the connection and session limits, not by the requests in flight.
+    // An open stream holds no HttpConnectionLimits::max_requests slot.
     slot.release();
 
     append_event(state->text, sse_constants::g_EVENT_ENDPOINT,
@@ -359,7 +355,7 @@ Task<void> LegacySseSessions::serve(Connection& stream, const IncomingRequest& r
             for (const auto& message : batch.messages) {
                 append_event(state->text, sse_constants::g_EVENT_MESSAGE, message);
             }
-            // The text holds the batch from here on.
+            // state->text holds the batch now.
             std::vector<std::string>().swap(batch.messages);
             co_await boost::asio::async_write(
                 stream, http::make_chunk(boost::asio::buffer(state->text)),
@@ -381,8 +377,7 @@ Task<void> LegacySseSessions::serve(Connection& stream, const IncomingRequest& r
             co_return;
         }
 
-        // A comment now and then keeps intermediaries from closing an idle stream and finds a
-        // client that left.
+        // The comment keeps intermediaries from closing an idle stream and detects a client that left.
         session->signal()->expires_after(keepalive);
         boost::system::error_code wait_error;
         co_await session->signal()->async_wait(

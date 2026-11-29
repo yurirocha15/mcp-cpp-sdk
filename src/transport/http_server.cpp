@@ -1351,8 +1351,7 @@ struct HttpServerTransport::Impl {
                 stream_open = true;
                 wrote = true;
                 if (get) {
-                    // An open GET stream is bounded by the connection and session limits, not by
-                    // the requests in flight.
+                    // An open GET stream holds no HttpConnectionLimits::max_requests slot.
                     slot.release();
                 }
             }

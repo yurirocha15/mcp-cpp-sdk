@@ -54,7 +54,6 @@ using Headers = std::vector<std::pair<std::string, std::string>>;
 
 namespace {
 
-/// Sets an environment variable for one test and restores the previous value.
 class ScopedEnvironmentVariable {
    public:
     ScopedEnvironmentVariable(const char* name, const char* value) : name_(name) {
@@ -84,10 +83,6 @@ class ScopedEnvironmentVariable {
     std::optional<std::string> previous_;
 };
 
-// ---------------------------------------------------------------------------
-// An io_context that runs on a thread of its own
-// ---------------------------------------------------------------------------
-
 class IoThread {
    public:
     IoThread() : guard_(asio::make_work_guard(io_)), thread_([this] { io_.run(); }) {}
@@ -108,7 +103,6 @@ class IoThread {
     std::thread thread_;
 };
 
-/// Runs @p function on @p io and waits for it; what it throws is thrown here.
 void run(IoThread& io, mcp_test::TaskFunction function) {
     auto future = mcp_test::spawn_future(io.context(), std::move(function));
     if (future.wait_for(g_hang_guard) != std::future_status::ready) {
@@ -128,10 +122,6 @@ std::string read_one(IoThread& io, mcp::ITransport& transport) {
 void write_one(IoThread& io, mcp::ITransport& transport, const std::string& message) {
     run(io, [&transport, &message]() -> mcp::Task<void> { co_await transport.write_message(message); });
 }
-
-// ---------------------------------------------------------------------------
-// A blocking HTTP client for the tests that look at what a server sends
-// ---------------------------------------------------------------------------
 
 /// Closes a socket when the test waits too long on it, so a hang fails instead of stalling.
 class Watchdog {
@@ -173,7 +163,7 @@ asio::ip::tcp::socket connect_to(asio::io_context& io, unsigned short port) {
     return socket;
 }
 
-/// One request, and the whole answer. Only for answers that end: not for an event stream.
+/// Only for answers that end, not an event stream.
 RawResponse raw_request(unsigned short port, http::verb method, const std::string& target,
                         const std::string& body = {}, const Headers& headers = {}) {
     asio::io_context io;
@@ -205,7 +195,6 @@ struct SseEvent {
     std::string data;
 };
 
-/// A GET whose answer is an event stream, read event by event.
 class SseStream {
    public:
     SseStream(unsigned short port, const Headers& headers = {}, const std::string& target = "/sse")
@@ -226,7 +215,7 @@ class SseStream {
     [[nodiscard]] unsigned int status() const { return status_; }
     [[nodiscard]] const std::string& content_type() const { return content_type_; }
 
-    /// The next event, skipping comments, or nothing once the stream ended.
+    /// Skips comments. Nothing once the stream ended.
     std::optional<SseEvent> next() {
         for (;;) {
             if (const auto end = text_.find("\n\n"); end != std::string::npos) {
@@ -265,7 +254,6 @@ class SseStream {
         }
     }
 
-    /// The target the endpoint event named.
     std::string endpoint() {
         const auto event = next();
         EXPECT_TRUE(event.has_value());
@@ -294,10 +282,6 @@ class SseStream {
     std::string text_;
     bool ended_{false};
 };
-
-// ---------------------------------------------------------------------------
-// A peer that plays the server of the HTTP+SSE transport as a script says
-// ---------------------------------------------------------------------------
 
 class ScriptedPeer {
    public:
@@ -350,13 +334,11 @@ class ScriptedPeer {
         return eventually([&] { return requests().size() >= count; });
     }
 
-    /// Sends an event on the open stream.
     void send(const std::string& name, const std::string& data) {
         write_chunk("event: " + name + "\ndata: " + data + "\n\n");
     }
 
-    /// Ends the stream the way a server that closes it does. The socket closes in stop(), after
-    /// the thread that reads it has returned.
+    /// The socket closes in stop(), after the thread that reads it has returned.
     void end_stream() {
         std::shared_ptr<asio::ip::tcp::socket> stream;
         {
@@ -451,7 +433,6 @@ class ScriptedPeer {
                     stream_ = socket;
                 }
                 send(first_event_name, first_event_data);
-                // Waits for the client to leave, or for the test to end the stream.
                 std::array<char, 64> sink{};
                 while (!error) {
                     socket->read_some(asio::buffer(sink), error);
@@ -479,10 +460,6 @@ class ScriptedPeer {
     std::shared_ptr<asio::ip::tcp::socket> stream_;
 };
 
-// ---------------------------------------------------------------------------
-// Our own server
-// ---------------------------------------------------------------------------
-
 std::unique_ptr<mcp::Server> make_echo_server(const mcp::Executor&) {
     mcp::ServerCapabilities caps;
     caps.tools = mcp::ServerCapabilities::ToolsCapability{};
@@ -497,7 +474,6 @@ std::unique_ptr<mcp::Server> make_echo_server(const mcp::Executor&) {
     return server;
 }
 
-/// A StreamableHttpSessionManager that serves the HTTP+SSE transport on a port the system chose.
 class ManagerHarness {
    public:
     using Configure = std::function<void(mcp::StreamableHttpSessionManager&)>;
@@ -523,7 +499,6 @@ class ManagerHarness {
     mcp::StreamableHttpSessionManager manager_;
 };
 
-/// A Server served by run_http() with the HTTP+SSE transport on.
 class ServedHarness {
    public:
     explicit ServedHarness(std::function<void(mcp::Server&)> setup = {})
@@ -599,10 +574,6 @@ class LegacySseTransportTest : public ::testing::Test {
    protected:
     const ScopedEnvironmentVariable silence_{"MCP_SILENCE_DEPRECATION_NOTICES", "1"};
 };
-
-// ===========================================================================
-// The client against a scripted peer
-// ===========================================================================
 
 TEST_F(LegacySseTransportTest, ClientOpensTheStreamPostsToTheEndpointAndReadsMessageEvents) {
     IoThread io;
@@ -693,7 +664,6 @@ TEST_F(LegacySseTransportTest, ClientRefusesAnEndpointOfAnotherOrigin) {
         } catch (const mcp::TransportError& error) {
             EXPECT_EQ(error.kind(), mcp::TransportError::Kind::eProtocol) << endpoint;
         }
-        // Nothing was posted: the stream's GET is the only request.
         EXPECT_EQ(peer.requests().size(), 1U) << endpoint;
     }
 }
@@ -739,7 +709,6 @@ TEST_F(LegacySseTransportTest, TheStreamEndingClosesTheTransport) {
     peer.send("message", "last");
     peer.end_stream();
 
-    // What arrived before the end is still read; then the transport reports it is closed.
     EXPECT_EQ(read_one(io, transport), "last");
     try {
         static_cast<void>(read_one(io, transport));
@@ -914,10 +883,6 @@ TEST_F(LegacySseTransportTest, ClosingTheTransportFailsALaterWrite) {
         EXPECT_EQ(error.kind(), mcp::TransportError::Kind::eClosed);
     }
 }
-
-// ===========================================================================
-// The client and the server together
-// ===========================================================================
 
 TEST_F(LegacySseTransportTest, ClientAndServerExchangeMessagesEndToEnd) {
     ManagerHarness harness;
@@ -1173,9 +1138,7 @@ namespace {
 
 /// What the flood tool of make_flood_server() did, shared with the test.
 struct FloodState {
-    /// The notifications whose write returned.
     std::atomic<int> sent{0};
-    /// Set once the tool stopped, however it ended.
     std::atomic<bool> finished{false};
 };
 
@@ -1207,7 +1170,7 @@ std::unique_ptr<mcp::Server> make_flood_server(const std::shared_ptr<FloodState>
                     state->sent.fetch_add(1);
                 }
             } catch (const std::exception&) {
-                // The session ended while the notification waited.
+                // The session ended.
             }
             state->finished.store(true);
             co_return mcp::make_tool_text_result("flooded");
@@ -1215,7 +1178,6 @@ std::unique_ptr<mcp::Server> make_flood_server(const std::shared_ptr<FloodState>
     return server;
 }
 
-/// Opens a session on @p stream and returns the endpoint of its POSTs.
 std::string open_session(ManagerHarness& harness, SseStream& stream) {
     const auto endpoint = stream.endpoint();
     EXPECT_EQ(
@@ -1265,8 +1227,7 @@ std::vector<std::size_t> concurrent_blob_answers(ManagerHarness& harness,
 
 }  // namespace
 
-// Answers that together pass StreamOptions::max_queued_bytes are not lost: the Server's writes wait
-// for the stream, and the session goes on.
+// Answers that together pass StreamOptions::max_queued_bytes are not lost.
 TEST_F(LegacySseTransportTest, TwoConcurrentLargeAnswersBothArrive) {
     ManagerHarness harness(
         {}, [](const mcp::Executor&) { return make_flood_server(std::make_shared<FloodState>()); });
@@ -1328,8 +1289,8 @@ TEST_F(LegacySseTransportTest, AnotherClientHoldingTheByteBudgetDoesNotEndASessi
     upload.close(ignored);
 }
 
-// A client that does not read its stream stalls the writes of its own session, whose queue then
-// holds no more than the limit and a message; the notifications come in order once it reads.
+// A client that does not read stalls only its own session's writes; the queue holds no more than the
+// limit and a message.
 TEST_F(LegacySseTransportTest, AStreamThatIsNotReadStallsTheWritesOfItsSession) {
     constexpr int g_count = 200;
     const std::size_t size = std::size_t{256} * 1024;
@@ -1379,9 +1340,8 @@ TEST_F(LegacySseTransportTest, AStreamThatIsNotReadStallsTheWritesOfItsSession) 
     EXPECT_TRUE(state->finished.load());
 }
 
-// While a session's writes wait for a stream its client does not read, a POST of a request is
-// answered 503 and the session stays; a notification still goes through, and once the client
-// reads, every request it sent before is answered and new ones are taken again.
+// While the stream is behind, a POST of a request is answered 503 and the session stays; a
+// notification still goes through.
 TEST_F(LegacySseTransportTest, ARequestToASessionWhoseStreamIsBehindIsRefused) {
     const auto state = std::make_shared<FloodState>();
     ManagerHarness harness(
@@ -1521,8 +1481,7 @@ TEST_F(LegacySseTransportTest, OpenStreamableGetStreamsDoNotHoldRequestSlots) {
         manager.set_connection_limits(limits);
     });
     const std::string accept = "application/json, text/event-stream";
-    // The session id is in a header, which raw_request does not return: read it with a request of
-    // its own.
+    // raw_request does not return headers, so the session id is read with a request of its own.
     std::vector<std::string> session_ids;
     for (int index = 0; index < 3; ++index) {
         asio::io_context io;
@@ -1553,7 +1512,7 @@ TEST_F(LegacySseTransportTest, OpenStreamableGetStreamsDoNotHoldRequestSlots) {
             202U);
         streams.push_back(std::make_unique<SseStream>(harness.port(), headers, "/mcp"));
         ASSERT_EQ(streams.back()->status(), 200U);
-        // The priming event follows the point where the stream gives its place back.
+        // The priming event is written after the place is given back.
         ASSERT_TRUE(streams.back()->next().has_value());
     }
     const json ping = {{"jsonrpc", "2.0"}, {"id", 7}, {"method", "ping"}};
@@ -1612,10 +1571,6 @@ TEST_F(LegacySseTransportTest, WithoutSetLegacySseTheEndpointIsNotServed) {
     EXPECT_EQ(raw_request(manager.port(), http::verb::get, "/sse").status, 400U);
     manager.close();
 }
-
-// ===========================================================================
-// The deprecation notice
-// ===========================================================================
 
 TEST_F(LegacySseTransportTest, ReportsTheDeprecationOnceOnEachSide) {
     Recorded server_side;

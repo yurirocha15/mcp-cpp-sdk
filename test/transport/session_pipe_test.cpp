@@ -170,7 +170,6 @@ TEST_F(GatedSessionPipeTest, AWriteWaitsForTheGateAndKeepsItsPlace) {
     mcp_test::spawn_detached(io_.get_executor(), [this]() -> mcp::Task<void> {
         boost::asio::steady_timer pause(io_.get_executor(), std::chrono::milliseconds(20));
         co_await pause.async_wait(boost::asio::use_awaitable);
-        // The writer is held back, with nothing routed.
         EXPECT_TRUE(routed_.empty());
         open_gate();
     });

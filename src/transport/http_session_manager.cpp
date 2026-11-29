@@ -424,7 +424,7 @@ struct StreamableHttpSessionManager::Impl {
     std::atomic<std::uint64_t> header_mismatch_rejections_{0};
     StreamOptions stream_options_;
     LegacyStreamOptions legacy_stream_options_;
-    /// The sessions of the HTTP+SSE transport, or null when it is not served. Set before listen().
+    /// Null when the HTTP+SSE transport is not served. Set before listen().
     std::unique_ptr<detail::LegacySseSessions> legacy_sse_;
     std::shared_ptr<detail::StreamCounters> stream_counters_ =
         std::make_shared<detail::StreamCounters>();
@@ -776,10 +776,8 @@ struct StreamableHttpSessionManager::Impl {
         return sessions.size() + legacy_session_count() >= limits.max_sessions;
     }
 
-    /// The sessions of the HTTP+SSE transport, which SessionLimits::max_sessions bounds together
-    /// with the Streamable HTTP ones. Read with sessions_mutex_ held: a session of either kind is
-    /// added under it, and the HTTP+SSE sessions never take it, so the two locks are always taken
-    /// in that order.
+    /// Counts against SessionLimits::max_sessions with the Streamable HTTP sessions. Call with
+    /// sessions_mutex_ held; the HTTP+SSE table's lock is only ever taken inside it.
     [[nodiscard]] std::size_t legacy_session_count() const {
         return legacy_sse_ ? legacy_sse_->size() : 0;
     }
@@ -1248,9 +1246,7 @@ struct StreamableHttpSessionManager::Impl {
                                                       mcp::detail::dump_json(error_body));
     }
 
-    // The HTTP+SSE transport
-
-    /// Opens a session for a GET on the event stream's path, answered by the stream itself.
+    /// Opens a session for a GET of the event stream's path; the stream answers the GET.
     Reply handle_legacy_sse_get(const detail::IncomingRequest& request, std::string principal,
                                 const boost::asio::any_io_executor& conn_strand) {
         if (request.method() != http::verb::get) {
@@ -1282,8 +1278,8 @@ struct StreamableHttpSessionManager::Impl {
         limits.max_messages = stream_options_.max_queued_notifications;
         std::shared_ptr<detail::LegacySseSession> session;
         {
-            // Admitted under the lock Streamable HTTP sessions are added under, so the two kinds
-            // share SessionLimits::max_sessions however their openings interleave.
+            // Under the lock Streamable HTTP sessions are added under, so the two kinds share
+            // SessionLimits::max_sessions.
             std::unique_lock lock(sessions_mutex_);
             limits.max_sessions = max_sessions > sessions.size() ? max_sessions - sessions.size() : 0;
             session = legacy_sse_->open(executor, conn_strand, std::move(principal), limits);
@@ -1298,7 +1294,6 @@ struct StreamableHttpSessionManager::Impl {
         return session;
     }
 
-    /// Delivers a message POSTed to the endpoint a stream named.
     Reply handle_legacy_sse_post(const detail::IncomingRequest& request, const std::string& principal,
                                  detail::BudgetLease& bytes,
                                  const std::optional<std::vector<std::string>>& token_scopes) const {
@@ -1318,8 +1313,7 @@ struct StreamableHttpSessionManager::Impl {
             return detail_session_mgr::make_error_response(request, http::status::bad_request,
                                                            "sessionId is required");
         }
-        // One answer for an id nobody holds and for another principal's, so a client cannot tell
-        // which ids exist.
+        // The same answer for an unknown id and another principal's, so ids cannot be probed.
         const auto session = legacy_sse_->find(*session_id);
         if (!session || ((bearer_token_validator_ || async_bearer_token_validator_) &&
                          session->principal != principal)) {
@@ -1339,8 +1333,7 @@ struct StreamableHttpSessionManager::Impl {
         if (auto refusal = check_request_scopes(request, request_json, token_scopes)) {
             return std::move(*refusal);
         }
-        // initialize stays a request of the earlier revisions whatever version it asks for: it
-        // negotiates the newest of them.
+        // initialize is a request of the earlier revisions whatever version it asks for.
         if (detail::is_modern_http_request(request_json,
                                            detail::http_header(request, "MCP-Protocol-Version"))) {
             return detail_session_mgr::make_jsonrpc_error_response(
@@ -1354,9 +1347,9 @@ struct StreamableHttpSessionManager::Impl {
                 request, http::status::bad_request, mcp::constants::jsonrpc::g_INVALID_REQUEST,
                 "JSON-RPC request id must be a string or an integer within int64_t");
         }
-        // While the session's writes wait for its stream, the answers to further requests would
-        // wait in memory too, so a request waits for the client to read. Its answers and
-        // notifications still go through: they make the server write nothing.
+        // A request is refused while the session's writes wait for its stream, since its answer
+        // would wait in memory too. Responses and notifications still go through: they make the
+        // server write nothing.
         if (request_json.contains("method") && request_json.contains("id") && session->behind()) {
             return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
                                                            "Server busy");
@@ -1629,8 +1622,7 @@ struct StreamableHttpSessionManager::Impl {
                 stream_open = true;
                 wrote = true;
                 if (get_stream) {
-                    // An open GET stream is bounded by the connection and session limits, not by
-                    // the requests in flight.
+                    // An open GET stream holds no HttpConnectionLimits::max_requests slot.
                     slot.release();
                 }
             }

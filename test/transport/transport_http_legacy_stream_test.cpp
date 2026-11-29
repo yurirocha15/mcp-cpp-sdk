@@ -971,7 +971,7 @@ TEST_F(LegacyStreamTest, HttpServerTransportGetStreamGivesItsRequestPlaceBack) {
             const auto headers = session_headers(session);
             co_await get->open(port, http::verb::get, no_body, headers);
             get_status = get->status();
-            // The priming event follows the point where the stream gives its place back.
+            // The priming event is written after the place is given back.
             primed = (co_await get->next()).has_value();
             const auto ping = json{{"jsonrpc", "2.0"}, {"id", 7}, {"method", "ping"}}.dump();
             pinged = co_await send(executor, port, http::verb::post, ping, session);

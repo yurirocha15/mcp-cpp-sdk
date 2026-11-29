@@ -69,7 +69,6 @@ class SseDecoder {
         return events;
     }
 
-    /// The data of the events @p chunk completes.
     std::vector<std::string> feed(std::string_view chunk) {
         std::vector<std::string> data;
         for (auto& event : feed_events(chunk)) {

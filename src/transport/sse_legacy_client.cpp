@@ -120,7 +120,6 @@ std::string remove_dot_segments(std::string_view path) {
     return result;
 }
 
-/// Whether @p reference starts with a URI scheme, as `https:`.
 bool has_scheme(std::string_view reference) {
     const auto stop = reference.find_first_of("/?#:");
     if (stop == std::string_view::npos || stop == 0 || reference[stop] != ':') {
@@ -141,9 +140,8 @@ bool has_scheme(std::string_view reference) {
                              std::string(reason) + " (" + detail::sanitize_for_diagnostics(data) + ")");
 }
 
-/// The request target a POST goes to: the endpoint event's data @p data resolved against the event
-/// stream's URL @p base (RFC 3986 section 5.2). An endpoint on another scheme, host or port than
-/// the stream's is refused.
+/// Resolves the endpoint event's @p data against the stream's URL @p base (RFC 3986 section 5.2)
+/// into the request target of a POST. An endpoint on another scheme, host or port is refused.
 std::string resolve_message_target(std::string_view data, const detail::HttpUrl& base) {
     const auto reference_text = detail::trim_blanks(data);
     std::string_view reference = reference_text;
@@ -200,8 +198,8 @@ std::string resolve_message_target(std::string_view data, const detail::HttpUrl&
 }  // namespace
 
 struct LegacySseClientTransport::Impl {
-    /// What one POST holds. Kept on the heap, and not in the coroutine's frame, as GCC 11 mishandles
-    /// a std::string that lives across a suspension point there.
+    /// On the heap because GCC 11 mishandles a std::string that lives across a suspension point in
+    /// a coroutine frame.
     struct PostExchange {
         std::string body;
         std::function<std::string()> bearer_token_provider;
@@ -210,7 +208,7 @@ struct LegacySseClientTransport::Impl {
         beast::flat_buffer buffer;
     };
 
-    /// What the event stream's GET holds, on the heap for the same reason.
+    /// On the heap for the same reason.
     struct StreamExchange {
         http::request<http::empty_body> request;
         beast::flat_buffer buffer;
@@ -229,8 +227,7 @@ struct LegacySseClientTransport::Impl {
         endpoint_timer.expires_at(std::chrono::steady_clock::time_point::max());
     }
 
-    /// Builds how the next connections are made from the current settings. Callers hold
-    /// settings_mutex, or run before the transport is shared.
+    /// Callers hold settings_mutex, or run before the transport is shared.
     void rebuild_plan() {
         auto next = std::make_shared<detail::ConnectPlan>();
         next->host = base.host;
@@ -276,7 +273,6 @@ struct LegacySseClientTransport::Impl {
         }
     }
 
-    /// A new connection to the server, made the way @p connection_plan says.
     Task<std::shared_ptr<detail::Connection>> connect(
         std::shared_ptr<const detail::ConnectPlan> connection_plan) {
         net::ip::tcp::resolver resolver(strand);
@@ -291,7 +287,7 @@ struct LegacySseClientTransport::Impl {
             throw TransportError(TransportError::Kind::eClosed, "LegacySseClientTransport is closed");
         }
         auto connection = detail::make_connection(strand, *connection_plan);
-        // Reachable by close() before the handshake ends, so a close during it closes the socket.
+        // Published so close() can close the socket during the handshake.
         opening = connection;
         co_await detail::establish(connection, endpoints_of(resolved), connection_plan);
         opening.reset();
@@ -313,7 +309,7 @@ struct LegacySseClientTransport::Impl {
         read_timer.cancel();
     }
 
-    /// Takes an event of the stream. Returns whether it was the endpoint event.
+    /// Returns whether @p event was the endpoint event.
     bool accept_event(detail::SseDecoder::SseEvent event) {
         if (!endpoint_target) {
             if (event.name != sse_constants::g_EVENT_ENDPOINT) {
@@ -330,7 +326,6 @@ struct LegacySseClientTransport::Impl {
         return false;
     }
 
-    /// Ends the transport: the stream is over, whether it failed or finished.
     void finish(const std::exception_ptr& cause) {
         ended = true;
         if (cause && !closed_by_caller.load(std::memory_order_acquire)) {
@@ -399,7 +394,6 @@ struct LegacySseClientTransport::Impl {
         }
     }
 
-    /// Opens the event stream and reads it until it ends.
     static Task<void> run_stream(std::shared_ptr<Impl> impl,
                                  std::function<std::string()> bearer_token_provider) {
         auto exchange = std::make_shared<StreamExchange>();
@@ -430,7 +424,7 @@ struct LegacySseClientTransport::Impl {
                               std::string(sse_constants::g_CONTENT_TYPE_EVENT_STREAM));
         exchange->request.set(http::field::cache_control, "no-cache");
 
-        // Until the endpoint event arrives; a stream is open for as long as the session lasts.
+        // Bounds the time to the endpoint event only.
         std::optional<detail::SocketDeadline> deadline;
         deadline.emplace(stream->get_executor(), stream->socket(),
                          std::chrono::seconds(client_constants::g_TIMEOUT_SECONDS));
@@ -498,8 +492,8 @@ struct LegacySseClientTransport::Impl {
     }
 
     static Task<void> run_write(std::shared_ptr<Impl> impl, std::shared_ptr<PostExchange> exchange) {
-        // Refused here, not sent, so that a Client that probes with server/discover goes on to
-        // initialize at once.
+        // Refused without sending, so a Client that probes with server/discover moves on to
+        // initialize.
         if (is_modern_message(exchange->body)) {
             throw TransportError(TransportError::Kind::eProtocol,
                                  "The HTTP+SSE transport carries only protocol revisions before "
@@ -597,7 +591,6 @@ struct LegacySseClientTransport::Impl {
     net::steady_timer read_timer;
     net::steady_timer endpoint_timer;
 
-    /// The event stream's URL, split.
     detail::HttpUrl base;
     std::string authority;
 
@@ -619,7 +612,6 @@ struct LegacySseClientTransport::Impl {
     bool read_active{false};
     bool write_active{false};
     std::queue<std::string> queue;
-    /// The request target the server's endpoint event named, once it has.
     std::optional<std::string> endpoint_target;
     std::exception_ptr failure;
     std::shared_ptr<detail::Connection> stream;
