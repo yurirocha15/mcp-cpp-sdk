@@ -90,8 +90,7 @@ class SseDecoder {
             }
             if (symbol != '\n' && symbol != '\r') {
                 line_.push_back(symbol);
-                // A data line may hold the field name besides data of the largest size; consume_line()
-                // holds every other line to the limit.
+                // A data line also holds the field name; consume_line() limits the other lines.
                 const auto slack = mcp::detail::constants::http_client::g_SSE_FIELD_NAME_SLACK_BYTES;
                 if (line_.size() > (max_bytes_ > std::numeric_limits<std::size_t>::max() - slack
                                         ? std::numeric_limits<std::size_t>::max()
@@ -1288,8 +1287,7 @@ struct HttpClientTransport::Impl {
             }
 
             beast::flat_buffer response_buffer;
-            // The parser counts the decoded body, so a chunked one is held to the limit as well. A
-            // numeric limit, not boost::none, which Boost 1.74 lacks.
+            // The parser counts the decoded body, so a chunked one is limited too.
             http::response_parser<http::string_body> parser;
             parser.body_limit(
                 static_cast<std::uint64_t>(impl->max_message_bytes.load(std::memory_order_relaxed)));

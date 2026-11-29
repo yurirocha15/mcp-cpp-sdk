@@ -65,7 +65,7 @@ struct HttpRun {
     }
 };
 
-/// Runs the shutdown of @p run, which every cause starts the same way, once.
+/// Runs the shutdown steps that HttpRunOptions describes.
 Task<void> shut_down(std::shared_ptr<HttpRun> run) {
     const auto& options = run->options;
     const auto began = std::chrono::steady_clock::now();
@@ -104,7 +104,7 @@ Task<void> shut_down(std::shared_ptr<HttpRun> run) {
     run->manager->close();
 }
 
-/// Starts the shutdown of @p run unless it has started: the hard deadline begins here.
+/// Starts the shutdown once, and with it the deadline of shutdown_timeout.
 void begin_shutdown(const std::shared_ptr<HttpRun>& run) {
     boost::asio::post(run->strand, [run] {
         if (run->shutting_down) {
@@ -116,7 +116,7 @@ void begin_shutdown(const std::shared_ptr<HttpRun>& run) {
     });
 }
 
-/// Starts what the run serves, then listens until the listener ends, which starts the shutdown.
+/// Runs on_start, then listens until the listener ends, which starts the shutdown.
 Task<void> serve(std::shared_ptr<HttpRun> run) {
     bool started = true;
     if (run->options.on_start) {
@@ -178,7 +178,6 @@ class LoopThreads {
     LoopThreads(LoopThreads&&) = delete;
     LoopThreads& operator=(LoopThreads&&) = delete;
 
-    /// Waits for the threads to end, which they do once the loop runs out of work or is stopped.
     void join() {
         for (auto& thread : threads_) {
             if (thread.joinable()) {
@@ -248,9 +247,8 @@ void Server::run_http(const std::string& host, uint16_t port, const HttpRunOptio
             options.configure(*manager);
         }
 
-        // SIGINT, SIGTERM and stop() end the run the same way, once: the manager drains, the
-        // requests being served are answered, and the loop runs until the handlers still running
-        // have finished, or until the deadline stops it.
+        // SIGINT, SIGTERM and stop() start the same shutdown; the deadline stops the loop if the
+        // handlers still running have not finished by then.
         detail::ShutdownDeadline deadline;
         auto strand = boost::asio::make_strand(io_ctx);
         boost::asio::signal_set signals(strand, SIGINT, SIGTERM);

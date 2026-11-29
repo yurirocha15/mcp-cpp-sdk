@@ -97,10 +97,8 @@ int main() {
                 // - Manages signal handling for graceful shutdown
                 // ========== SHUTDOWN OPTIONS ==========
                 HttpRunOptions options;
-                // Called on the event loop when the shutdown begins.
                 options.on_drain_start = [] { std::cout << "Server: draining\n"; };
-                // Awaited once the requests being served are answered, or after drain_timeout, to
-                // close what the server uses, such as a database.
+                // Awaited once the requests are answered or drain_timeout passes.
                 options.on_shutdown = []() -> Task<void> {
                     std::cout << "Server: closing resources\n";
                     co_return;

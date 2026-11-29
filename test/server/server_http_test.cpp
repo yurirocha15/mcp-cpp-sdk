@@ -879,10 +879,6 @@ TEST_F(ServerHttpTest, ANotificationReachesTheSessionsAfterOneThatCannotTakeIt) 
     loop.join();
 }
 
-// ---------------------------------------------------------------------------
-// Graceful shutdown of run_http()
-// ---------------------------------------------------------------------------
-
 namespace {
 
 /// What the slow tool of a test reports and waits for.

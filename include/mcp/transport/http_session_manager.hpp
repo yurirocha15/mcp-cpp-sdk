@@ -443,35 +443,33 @@ class MCP_API StreamableHttpSessionManager {
     [[nodiscard]] StreamStats stream_stats() const;
 
     /**
-     * @brief The executor the manager runs on, for building objects that belong on the same
-     *        event loop, such as in Server::run_http()'s configure callback.
+     * @brief The executor the manager runs on, for objects that belong on the same event loop.
+     *
+     * @return The executor that serves the manager's connections.
      */
     [[nodiscard]] Executor get_executor() const;
 
     /**
      * @brief Starts a graceful shutdown and waits for the requests being served.
      *
-     * @details The first call starts the drain, which every call then waits for: a request that
-     * begins from then on is answered `503` with `Connection: close`; the `subscriptions/listen`
-     * streams of 2026-07-28 that this manager carries end as Server::close_subscriptions() ends
-     * them, and so do the standalone GET streams of legacy sessions. The manager still serves what
-     * a client sends to finish a request in flight: a legacy client's answers to the server's
-     * questions, its notifications, such as `notifications/cancelled`, and a DELETE that ends its
-     * session, and the next round of a 2026-07-28 request, which carries its `requestState`. It
-     * keeps accepting connections and keeps the open ones, so these arrive however the client
-     * sends them. The answer to a request whose headers were already read is still written to its
-     * connection, with `Connection: close` when it begins after the drain did. The returned task
-     * completes when no such request remains, or after @p timeout, whichever comes first. A request
-     * counts until its answer is completely written, so a legacy POST whose SSE response waits for its
-     * handler counts, while the streams the drain ends do not. A 2026-07-28 handler that the server
-     * parks while its client answers a question counts as well; when the server seals that state
-     * into the requestState instead, nothing is parked and the wait can end before the next round
-     * arrives. A @p timeout beyond ten years waits ten years.
+     * @details The first call starts the drain, which every call then waits for. A request that
+     * begins afterwards is answered `503` with `Connection: close`, and the `subscriptions/listen`
+     * streams of 2026-07-28 and the standalone GET streams of legacy sessions end. The manager
+     * still serves what finishes a request in flight: a legacy client's answers to the server's
+     * questions, its notifications such as `notifications/cancelled`, a DELETE that ends its
+     * session, and the next round of a 2026-07-28 request, which carries its `requestState`.
+     * It keeps accepting connections and keeps the open ones. An answer written after the drain
+     * began carries `Connection: close`.
      *
-     * The drain does not close the manager: call close() afterwards. Drain is safe to call
-     * more than once and from any thread. Await the task on the manager's executor.
+     * The task completes when no request remains, or after @p timeout. A request counts until its
+     * answer is completely written; the streams the drain ends do not count. A 2026-07-28 handler
+     * the server parks while its client answers a question counts, but state the server seals into
+     * the `requestState` does not, so the wait can end before the client's next round arrives.
      *
-     * @param timeout How long to wait at most.
+     * Safe to call more than once and from any thread. Await the task on the manager's executor.
+     * The drain does not close the manager; call close() afterwards.
+     *
+     * @param timeout At most how long to wait; anything beyond ten years waits ten years.
      * @throws std::invalid_argument If @p timeout is negative.
      */
     Task<void> drain(std::chrono::milliseconds timeout);

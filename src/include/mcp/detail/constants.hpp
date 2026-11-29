@@ -329,8 +329,8 @@ namespace drain {
 /// How often the wait looks again at the requests still being served.
 inline constexpr std::chrono::milliseconds g_POLL_INTERVAL = std::chrono::milliseconds(10);
 
-/// The longest wait a drain or a shutdown deadline measures; a longer timeout waits this long. It
-/// is far beyond the life of a process and keeps `now + timeout` within the clock's range.
+/// The longest timeout a drain or shutdown deadline measures; a longer one is cut to it, which
+/// keeps `now + timeout` within the clock's range.
 inline constexpr std::chrono::milliseconds g_MAX_TIMEOUT = std::chrono::hours(24) * 365 * 10;
 
 }  // namespace drain

@@ -95,7 +95,7 @@ class RunControl : public std::enable_shared_from_this<RunControl> {
     struct Run {
         std::function<void()> stop;
         std::optional<boost::asio::any_io_executor> loop;
-        /// The threads that run the loop; the one that added the run, then those it added.
+        /// The thread that added the run, then those added with add_loop_thread().
         std::vector<std::thread::id> threads;
     };
 

@@ -548,7 +548,7 @@ struct StreamableHttpSessionManager::Impl {
         }
     }
 
-    /// Ends the endpoint's request-in-flight scope of one loop pass of a connection.
+    /// Marks the connection idle when a pass of its request loop ends.
     class RequestScope {
        public:
         RequestScope(Impl& impl, const std::shared_ptr<Connection>& connection)
@@ -579,10 +579,7 @@ struct StreamableHttpSessionManager::Impl {
         }
     }
 
-    /// Starts the drain, once: from then on the endpoint refuses the requests that begin new work,
-    /// and the streams that only end when told to are told to. It keeps accepting connections and
-    /// keeps the open ones, since a client may send what finishes a request in flight, such as its
-    /// answer to the server's question, on any connection.
+    /// Starts the drain once: new work is refused and the open streams are ended.
     static void begin_drain(const std::shared_ptr<Impl>& impl) {
         if (impl->draining_.exchange(true, std::memory_order_acq_rel)) {
             return;
@@ -590,9 +587,8 @@ struct StreamableHttpSessionManager::Impl {
         impl->end_streams_for_drain();
     }
 
-    /// Ends the streams that would otherwise stay open: the 2026-07-28 subscriptions/listen
-    /// streams this manager carries, answered as Server::close_subscriptions() answers them, and
-    /// the GET streams of legacy sessions, which finish when they see the drain.
+    /// Ends the subscriptions/listen streams, as Server::close_subscriptions() does, and wakes the
+    /// legacy GET streams, which finish when they see the drain.
     void end_streams_for_drain() {
         std::vector<std::shared_ptr<detail::ModernExchange>> listening;
         {
@@ -881,7 +877,6 @@ struct StreamableHttpSessionManager::Impl {
         std::optional<std::string> principal_id;
         // The scopes the bearer token validator reported for the request being served.
         std::optional<std::vector<std::string>> token_scopes;
-        // A request counts as served from its headers until its answer is completely written.
         const detail::RefuseBeforeBody refuse =
             [this, connection, &principal_id, &token_scopes, loopback_connection](
                 const detail::RequestHead& head) -> Task<std::optional<StringResponse>> {
@@ -971,7 +966,7 @@ struct StreamableHttpSessionManager::Impl {
                 continue;
             }
             auto& response = std::get<0>(reply);
-            // What a draining endpoint writes ends the connection, which the drain's end closes.
+            // A draining endpoint ends the connection after this answer.
             if (draining_.load(std::memory_order_acquire)) {
                 response.keep_alive(false);
             }
@@ -2439,8 +2434,8 @@ Task<void> StreamableHttpSessionManager::listen_as_run(std::shared_ptr<Impl> imp
 
 Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl) {
     for (;;) {
-        // A draining manager still accepts: a client may send what finishes a request in flight
-        // on a new connection.
+        // A draining manager still accepts: what finishes a request in flight may come on a new
+        // connection.
         if (impl->closed.load(std::memory_order_acquire)) {
             co_return;
         }

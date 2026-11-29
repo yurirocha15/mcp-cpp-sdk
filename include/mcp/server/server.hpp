@@ -850,10 +850,10 @@ class MCP_API Server {
      * @p configure the endpoint keeps its default settings, so a request carrying an Origin
      * header is answered with 403.
      *
-     * stop() ends the call as SIGINT does, and bound_port() gives the port it listens on. A
-     * shutdown is graceful: the requests being served when it begins are answered, within
-     * mcp::constants::shutdown::g_TIMEOUT_MS, before the connections close. The overload taking
-     * HttpRunOptions describes the steps and lets a program take part in them.
+     * stop() ends the call as SIGINT does, and bound_port() gives the port it listens on. The
+     * requests being served when a shutdown begins are answered, within
+     * mcp::constants::shutdown::g_TIMEOUT_MS, before the connections close. HttpRunOptions
+     * describes the steps.
      *
      * @param host  Local address to bind (e.g. "0.0.0.0" or "127.0.0.1").
      * @param port  TCP port to listen on, or 0 for one the system chooses.
@@ -867,10 +867,9 @@ class MCP_API Server {
      * @brief Run the server over HTTP as run_http() above does, with @p options, blocking until
      *        shutdown.
      *
-     * @details The options set the number of event loop threads, run code on the event loop
-     * before the server listens and while it shuts down, and bound the shutdown; see
-     * HttpRunOptions for the steps. Exceptions from listening, and from HttpRunOptions::on_start,
-     * on_drain_start and on_shutdown, are propagated to the caller once the shutdown has run.
+     * @details See HttpRunOptions for the shutdown steps. Exceptions from listening and from
+     * HttpRunOptions::on_start, on_drain_start and on_shutdown reach the caller once the shutdown
+     * has run.
      *
      * @param host  Local address to bind (e.g. "0.0.0.0" or "127.0.0.1").
      * @param port  TCP port to listen on, or 0 for one the system chooses.

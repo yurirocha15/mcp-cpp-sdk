@@ -156,14 +156,13 @@ class MCP_API HttpClientTransport final : public ITransport {
     /**
      * @brief Set the largest message the transport accepts from the server, in bytes.
      *
-     * The limit holds a JSON response body, the data of one SSE event and one SSE line, on every
-     * read. The answers to initialize and notifications/initialized are read whole, so the limit holds
-     * their whole body, an SSE answer's framing included. A larger message
-     * fails the request with a TransportError of kind eProtocol, and the transport reads no more
-     * than the limit of it. The default is 16 MiB. A server that returns larger results needs a
-     * larger limit; a smaller one protects a client from servers it does not trust. A limit of
-     * zero accepts only empty bodies. Safe to call at any time: a read already started keeps the
-     * limit it started with, and the next one uses the new value.
+     * @details The limit applies to a JSON response body, the data of one SSE event and one SSE
+     * line. The answers to initialize and notifications/initialized are read whole, so the limit
+     * counts their whole body, an SSE answer's framing included. A larger message fails the
+     * request with a TransportError of kind eProtocol. Safe to call at any time: a read already
+     * started keeps the limit it started with.
+     *
+     * @param bytes The default is 16 MiB; zero accepts only empty bodies.
      */
     void set_max_message_bytes(std::size_t bytes);
 

@@ -558,8 +558,7 @@ void Client::Impl::dispatch_message(const std::shared_ptr<Impl>& state, const st
         }
         nlohmann::json json_message;
         if (!detail::parse_json_fast(raw, json_message)) {
-            // Invalid text, and the few valid inputs the fast parser leaves to nlohmann::json,
-            // which also reports the first.
+            // nlohmann::json handles the inputs the fast parser leaves out and reports invalid text.
             json_message = nlohmann::json::parse(raw);
         }
 
