@@ -123,6 +123,7 @@ class MCP_API OAuthDiscoveryClient {
      *
      * @param resource_url Resource URL whose metadata should be resolved.
      * @return A task resolving to the discovered protected-resource metadata.
+     * @throws MetadataNotFoundError When every well-known location answered 404 or 410.
      */
     Task<ProtectedResourceMetadata> discover_protected_resource(const std::string& resource_url);
 

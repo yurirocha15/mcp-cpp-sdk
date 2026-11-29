@@ -501,20 +501,31 @@ struct OAuthAuthorizationManager::Impl {
     /// 2025-03-26 server, whose authorization server is its origin. Not when the application turned
     /// it off, when the challenge named a metadata URL, when this manager has accepted a metadata
     /// document before, or when the injected credentials belong to an issuer on another origin.
-    static bool may_use_legacy_discovery(const Impl& owner, const BearerChallenge& challenge,
-                                         const std::string& origin) {
-        if (!owner.config.legacy_discovery_fallback || challenge.resource_metadata || origin.empty()) {
-            return false;
+    /// Returns an empty optional when it may, otherwise the clause that tells the application why
+    /// a fallback it could have expected was refused, or an empty string when none applied to it.
+    static std::optional<std::string> legacy_discovery_refusal(const Impl& owner,
+                                                               const BearerChallenge& challenge,
+                                                               const std::string& origin) {
+        if (challenge.resource_metadata || origin.empty()) {
+            return std::string{};
         }
         {
             std::scoped_lock lock(owner.state_mutex);
             if (owner.resource_metadata_accepted) {
-                return false;
+                return std::string{};
             }
         }
+        if (!owner.config.legacy_discovery_fallback) {
+            return "the 2025-03-26 discovery fallback was not tried because legacy_discovery_fallback "
+                   "is false";
+        }
         const auto& injected = owner.config.client_identity.pre_registered;
-        return !injected || injected->issuer.empty() ||
-               canonical_metadata_url_origin(injected->issuer) == origin;
+        if (injected && !injected->issuer.empty() &&
+            canonical_metadata_url_origin(injected->issuer) != origin) {
+            return "the 2025-03-26 discovery fallback was not tried because the configured client "
+                   "credentials belong to an issuer on another origin";
+        }
+        return std::nullopt;
     }
 
     /// Whether @p url is the canonical @p origin itself or a location under it. The origins are
@@ -531,7 +542,7 @@ struct OAuthAuthorizationManager::Impl {
 
     /// Discovers the protected resource and its authorization server into @p operation, passing
     /// the resource's document to @p accept first. A server that publishes no protected resource
-    /// metadata is taken for a 2025-03-26 server when may_use_legacy_discovery() allows it: a
+    /// metadata is taken for a 2025-03-26 server when legacy_discovery_refusal() allows it: a
     /// document naming its origin stands in for its metadata, and the origin's own authorization
     /// server metadata, or the default endpoints when it publishes none, for that server's. Neither
     /// stand-in enters the discovery cache, so a server that publishes its metadata again is read
@@ -544,10 +555,15 @@ struct OAuthAuthorizationManager::Impl {
         try {
             operation->resource_metadata = co_await operation->discovery->discover_protected_resource(
                 owner.config.server_url, operation->challenge.resource_metadata, accept);
-        } catch (const MetadataNotFoundError&) {
+        } catch (const MetadataNotFoundError& missing) {
             operation->legacy_origin = canonical_metadata_url_origin(owner.config.server_url);
-            if (!may_use_legacy_discovery(owner, operation->challenge, operation->legacy_origin)) {
-                throw;
+            const auto refusal =
+                legacy_discovery_refusal(owner, operation->challenge, operation->legacy_origin);
+            if (refusal) {
+                if (refusal->empty()) {
+                    throw;
+                }
+                throw MetadataNotFoundError(std::string(missing.what()) + " (" + *refusal + ")");
             }
             operation->legacy_discovery = true;
         }

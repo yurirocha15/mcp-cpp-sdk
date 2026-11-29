@@ -207,7 +207,7 @@ Authorization
      - Yes
      - Includes step-up for missing scopes and token refresh.
        :doc:`concepts/oauth`
-   * - Discovery for 2025-03-26 servers without protected resource metadata
+   * - Discovery without protected resource metadata (revision 2025-03-26)
      - Core
      - n/a
      - Yes

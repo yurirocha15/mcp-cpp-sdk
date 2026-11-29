@@ -845,6 +845,53 @@ TEST(AuthAuthorizationManagerTest, NamesTheProtocolRevisionWhenReadingAnOriginsM
     EXPECT_EQ(server.protocol_versions(), expected_versions);
 }
 
+// A guard that refuses the fallback says so, so that the two 404s are not all the application reads.
+TEST(AuthAuthorizationManagerTest, SaysWhenAGuardRefusedTheFallback) {
+    struct Case {
+        const char* name;
+        bool credentials_of_another_origin;
+        bool fallback;
+        const char* clause;
+    };
+    const std::vector<Case> cases{
+        {"fallback off", false, false, "legacy_discovery_fallback is false"},
+        {"credentials of another origin", true, true, "issuer on another origin"},
+    };
+    for (const auto& entry : cases) {
+        SCOPED_TRACE(entry.name);
+        asio::io_context io_ctx;
+        LoopbackServer server(io_ctx);
+        const auto base = server.base_url();
+        server.set_handler([](const http::request<http::string_body>&) {
+            return status_response(http::status::not_found);
+        });
+        mcp_test::spawn_detached(io_ctx, server.serve(4));
+
+        auto config = legacy_config(base);
+        config.legacy_discovery_fallback = entry.fallback;
+        if (entry.credentials_of_another_origin) {
+            config.client_secret = "injected-secret";
+            config.client_issuer = "https://as.example.com";
+        }
+        ChallengeOutcome outcome;
+        mcp_test::spawn_detached(io_ctx, [&]() -> mcp::Task<void> {
+            mcp::auth::OAuthAuthorizationManager manager(
+                io_ctx.get_executor(), std::make_shared<mcp::auth::InMemoryTokenStore>(), config,
+                echoing_callback(nullptr));
+            outcome = co_await handle(manager, R"(Bearer realm="mcp")");
+            server.close();
+        });
+        io_ctx.run();
+
+        EXPECT_NE(outcome.error.find("Failed to discover protected resource metadata"),
+                  std::string::npos)
+            << outcome.error;
+        EXPECT_NE(outcome.error.find("2025-03-26 discovery fallback was not tried"), std::string::npos)
+            << outcome.error;
+        EXPECT_NE(outcome.error.find(entry.clause), std::string::npos) << outcome.error;
+    }
+}
+
 // Once this manager has accepted a protected resource metadata document, a later 404 for it is a
 // server fault, not a sign of a 2025-03-26 server. A new manager has no such record.
 TEST(AuthAuthorizationManagerTest, StopsFallingBackOnceItAcceptedResourceMetadata) {
