@@ -1446,8 +1446,10 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     /// transport closes.
     Task<void> read_session(std::shared_ptr<Session> session);
     /// A message read while @p session is at its limit: a request is refused, and anything else,
-    /// such as an answer to the server's own request, is dispatched in place.
-    Task<void> handle_past_limit(Session& session, nlohmann::json json_msg);
+    /// such as an answer to the server's own request, is dispatched in place for @p principal, the
+    /// sender the transport named.
+    Task<void> handle_past_limit(Session& session, nlohmann::json json_msg,
+                                 std::shared_ptr<const std::string> principal);
     /// Ends @p session once its read loop has: stops its work, closes its transport and waits for
     /// its dispatches.
     Task<void> end_session(std::shared_ptr<Session> session);

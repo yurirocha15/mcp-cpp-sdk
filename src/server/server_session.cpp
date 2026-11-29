@@ -361,7 +361,7 @@ Task<void> Server::Impl::read_session(std::shared_ptr<Session> session) {
             // Past the limit nothing is left running in the background, so reading stops when the
             // peer stops taking answers. Answers to the server's own requests still get through.
             if (session_is_full(*session, message_bytes)) {
-                co_await handle_past_limit(*session, std::move(json_msg));
+                co_await handle_past_limit(*session, std::move(json_msg), std::move(principal));
                 continue;
             }
             session->active_dispatches.fetch_add(1, std::memory_order_relaxed);
@@ -391,7 +391,8 @@ Task<void> Server::Impl::read_session(std::shared_ptr<Session> session) {
     }
 }
 
-Task<void> Server::Impl::handle_past_limit(Session& session, nlohmann::json json_msg) {
+Task<void> Server::Impl::handle_past_limit(Session& session, nlohmann::json json_msg,
+                                           std::shared_ptr<const std::string> principal) {
     if (is_identified_request(json_msg)) {
         co_await answer_from_read_loop(
             session, std::make_shared<const std::string>(make_error_wire(
@@ -400,7 +401,7 @@ Task<void> Server::Impl::handle_past_limit(Session& session, nlohmann::json json
         co_return;
     }
     try {
-        co_await dispatch_on_strand(std::move(json_msg));
+        co_await dispatch_on_strand(std::move(json_msg), std::move(principal));
     } catch (...) {
         // A failed message must not end the session.
     }

@@ -139,6 +139,29 @@ TEST_F(ServerLimitsTest, RequestPastTheLimitIsRefusedAndTheSessionGoesOn) {
     EXPECT_TRUE(answer_to(4)->contains("result"));
 }
 
+// A notification read at the limit reaches its callback with the principal of its sender, as one
+// read below the limit does.
+TEST_F(ServerLimitsTest, NotificationAtTheLimitKeepsItsPrincipal) {
+    std::vector<std::string> heard;
+    server_->on_roots_list_changed(
+        [&heard](std::string_view principal) { heard.emplace_back(principal); });
+    transport_->set_principal("alice");
+    const json changed = {{"jsonrpc", "2.0"}, {"method", "notifications/roots/list_changed"}};
+    run([&]() -> mcp::Task<void> {
+        co_await initialized();
+        server_->set_max_in_flight_requests(1);
+        transport_->enqueue_message(changed.dump());
+        co_await wait_until([&heard] { return heard.size() == 1; });
+        transport_->enqueue_message(call(1, "held").dump());
+        co_await wait_until([this] { return running_.load() == 1; });
+        transport_->enqueue_message(changed.dump());
+        co_await wait_until([&heard] { return heard.size() == 2; });
+        release_.store(true);
+        co_await wait_until([this] { return answer_to(1) != nullptr; });
+    });
+    EXPECT_EQ(heard, (std::vector<std::string>{"alice", "alice"}));
+}
+
 // The handler holds a place until the client answers, so the answer must still be read at the limit.
 TEST_F(ServerLimitsTest, AnswerFromTheClientIsReadAtTheLimit) {
     run([&]() -> mcp::Task<void> {
