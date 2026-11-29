@@ -1111,6 +1111,10 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     /// client_capabilities_mutex. Empty before an initialize, so a server answering 2026-07-28
     /// requests, which have none, keeps it empty.
     std::string negotiated_version;
+    /// What client_capabilities declares, and the key of the session it began; guarded by
+    /// client_capabilities_mutex. Null and 0 before an initialize.
+    std::shared_ptr<const ClientCapabilities> declared_client_capabilities;
+    std::uint64_t session_key = 0;
     [[nodiscard]] std::string negotiated_protocol_version() const {
         std::scoped_lock lock(client_capabilities_mutex);
         return negotiated_version;

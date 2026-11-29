@@ -44,6 +44,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
   to its API reference, guide and example.
 - `CONTRIBUTING.md` points to the contributing guide, and `MAINTENANCE.md`
   commits to an SDK release within 30 days of each specification release.
+- `Context::progress_token()`, `client_capabilities()` and `session_key()` give
+  a handler the progress token its client sent, the capabilities that client
+  declared and a key for its session.
 
 ### Changed
 

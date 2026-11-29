@@ -340,6 +340,15 @@ header when it holds no bearer token), or empty when there is none. It is empty 
 requests of a ``StreamableHttpSessionManager`` session of an older revision,
 which are attributed to the session.
 
+``ctx.progress_token()`` is the progress token the client sent with the request,
+in either revision, and empty when it asked for no progress, so that a handler
+that forwards the call asks for progress only when its client did.
+``ctx.client_capabilities()`` is what the client declared: the request's own
+capabilities in 2026-07-28, and those of the session's ``initialize`` request
+in earlier revisions. ``ctx.session_key()`` is a number that only the session
+the request belongs to has in the process, for state kept per session; it is 0
+for a 2026-07-28 request, which belongs to no session.
+
 Best Practices
 --------------
 

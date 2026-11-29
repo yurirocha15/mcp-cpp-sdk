@@ -135,6 +135,47 @@ class Context {
     [[nodiscard]] const RequestMetadata* request_meta() const { return request_meta_.get(); }
 
     /**
+     * @brief The progress token the client sent with this request, in either protocol revision.
+     *
+     * @details A handler that forwards the call can ask for progress only when the client did. A
+     * 2026-07-28 request whose handler asks the client a question keeps the token of the request
+     * that started the handler; its progress goes to the token of whichever later request carries
+     * it.
+     *
+     * @return The token from the request's `_meta.progressToken`, or empty when the client asked
+     *         for no progress.
+     */
+    [[nodiscard]] const std::optional<ProgressToken>& progress_token() const noexcept {
+        static const std::optional<ProgressToken> s_none;
+        return progress_token_is_placeholder_ ? s_none : progress_token_;
+    }
+
+    /**
+     * @brief The capabilities the client declared for this request.
+     *
+     * @details Those of the request's `_meta` for a 2026-07-28 request, and those of the session's
+     * initialize request for a request of an earlier revision.
+     *
+     * @return The capabilities, or null when they are unknown, as for a Context built outside a
+     *         server.
+     */
+    [[nodiscard]] const ClientCapabilities* client_capabilities() const noexcept {
+        return client_capabilities_.get();
+    }
+
+    /**
+     * @brief An opaque key of the session this request belongs to.
+     *
+     * @details Each session a server begins with an initialize request gets a key no other session
+     * of the process has, for keeping state per session. It is not the `MCP-Session-Id` and gives
+     * no access to the session.
+     *
+     * @return The key, or 0 for a 2026-07-28 request, which belongs to no session, and for a
+     *         Context built outside a server.
+     */
+    [[nodiscard]] std::uint64_t session_key() const noexcept { return session_key_; }
+
+    /**
      * @brief Who sent this request.
      *
      * @details Over HTTP with a bearer token validator, this is the principal the validator named
@@ -418,6 +459,10 @@ class Context {
     std::shared_ptr<const RequestMetadata> request_meta_;
     std::shared_ptr<const std::string> principal_;
     std::shared_ptr<const std::atomic<bool>> replaying_;
+    /// The token in progress_token_ only lets progress out; the client sent none.
+    bool progress_token_is_placeholder_{false};
+    std::shared_ptr<const ClientCapabilities> client_capabilities_;
+    std::uint64_t session_key_{0};
     ProgressSink progress_sink_;
     /// The progress and log notifications this request may still send; null for no limit.
     std::shared_ptr<detail::NotificationBudget> budget_;

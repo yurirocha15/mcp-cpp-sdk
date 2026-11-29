@@ -313,6 +313,8 @@ Task<void> Server::Impl::run_session(std::shared_ptr<Session> new_session) {
         std::scoped_lock lock(client_capabilities_mutex);
         negotiated_version.clear();
         client_capabilities = nlohmann::json::object();
+        declared_client_capabilities.reset();
+        session_key = 0;
     }
 
     co_await read_session(session);

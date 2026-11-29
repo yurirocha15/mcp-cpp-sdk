@@ -420,6 +420,18 @@ struct ContextRouting {
         context.elicitation_completer_ = std::move(completer);
     }
 
+    /// Marks @p context's progress token as one the server chose, not the client.
+    static void mark_progress_token_placeholder(Context& context) {
+        context.progress_token_is_placeholder_ = true;
+    }
+
+    /// Gives @p context what the client declared and the key of the session it belongs to.
+    static void set_client(Context& context, std::shared_ptr<const ClientCapabilities> capabilities,
+                           std::uint64_t session_key) {
+        context.client_capabilities_ = std::move(capabilities);
+        context.session_key_ = session_key;
+    }
+
     static void set_deprecation_reporter(Context& context,
                                          std::shared_ptr<DeprecationReporter> reporter) {
         context.deprecations_ = std::move(reporter);

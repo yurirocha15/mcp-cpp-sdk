@@ -17,6 +17,7 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
     auto session = session_snapshot();
     std::uint64_t epoch = 0;
     MessageSender message_sender;
+    const bool progress_requested = progress_token.has_value();
     if (task_run) {
         // A task's handler has no request to carry its notifications: log messages are dropped
         // and its progress goes to the task's status message.
@@ -95,6 +96,18 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
         };
     }
 
+    // A 2026-07-28 request declares its own capabilities and belongs to no session.
+    std::shared_ptr<const ClientCapabilities> declared;
+    std::uint64_t declared_session_key = 0;
+    if (request_meta) {
+        declared =
+            std::shared_ptr<const ClientCapabilities>(request_meta, &request_meta->clientCapabilities);
+    } else {
+        std::scoped_lock lock(client_capabilities_mutex);
+        declared = declared_client_capabilities;
+        declared_session_key = session_key;
+    }
+
     Context context{*transport,
                     std::move(request_sender),
                     std::move(cancelled),
@@ -105,6 +118,10 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
                     std::move(principal),
                     mrtr ? mrtr->replaying : nullptr};
     detail::ContextRouting::set_deprecation_reporter(context, registry->deprecations);
+    if (mrtr && !task_run && !progress_requested) {
+        detail::ContextRouting::mark_progress_token_placeholder(context);
+    }
+    detail::ContextRouting::set_client(context, std::move(declared), declared_session_key);
     if (mrtr && !task_run) {
         detail::ContextRouting::set_input_activity(context, mrtr->activity);
     }
@@ -525,6 +542,12 @@ const std::string& initialize_result_text(InitializeResult result) {
     return s_last.text;
 }
 
+/// A key no other session of the process has; never 0.
+std::uint64_t next_session_key() {
+    static std::atomic<std::uint64_t> s_next{1};
+    return s_next.fetch_add(1, std::memory_order_relaxed);
+}
+
 }  // namespace
 
 Task<std::string> Server::Impl::handle_initialize_wire(const nlohmann::json& json_msg,
@@ -548,6 +571,9 @@ Task<std::string> Server::Impl::handle_initialize_wire(const nlohmann::json& jso
                                       ? *declared
                                       : nlohmann::json::object();
             negotiated_version = init_result.protocolVersion;
+            declared_client_capabilities =
+                std::make_shared<const ClientCapabilities>(initialize_request.capabilities);
+            session_key = next_session_key();
         }
         if (auto current = session_snapshot(); current && current->http_transport != nullptr) {
             const auto epoch = session_epoch(*current);

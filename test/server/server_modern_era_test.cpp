@@ -1228,6 +1228,96 @@ TEST_F(ServerModernEraTest, NeverEmitsErrorCodes32042And32002) {
     EXPECT_EQ(seen, allowed);
 }
 
+/// A server whose `info` tool answers with what its Context knows of the request and the client.
+std::unique_ptr<mcp::Server> make_request_info_server() {
+    mcp::ServerCapabilities caps;
+    caps.tools = mcp::ServerCapabilities::ToolsCapability{};
+    auto server = std::make_unique<mcp::Server>(mcp::Implementation{"info-server", "1.0"}, caps);
+    server->add_tool<json, json>("info", "Reports what the Context knows", json{{"type", "object"}},
+                                 [](mcp::Context& ctx, json /*args*/) -> mcp::Task<json> {
+                                     json info = {{"session_key", ctx.session_key()}};
+                                     if (const auto& token = ctx.progress_token()) {
+                                         info["progress_token"] = *token;
+                                     }
+                                     if (const auto* declared = ctx.client_capabilities()) {
+                                         info["capabilities"] = *declared;
+                                     }
+                                     co_return info;
+                                 });
+    return server;
+}
+
+json structured(const json& response) {
+    EXPECT_TRUE(response.contains("result")) << response;
+    return response.contains("result") ? response["result"].value("structuredContent", json()) : json();
+}
+
+// A handler sees the progress token the client sent, in either revision, and none when the client
+// sent none, also on the multi round-trip path, which sends its progress through a token of its own.
+TEST_F(ServerModernEraTest, HandlersSeeTheProgressTokenTheClientSent) {
+    auto server = make_request_info_server();
+    auto meta = make_modern_meta();
+    meta["io.modelcontextprotocol/clientCapabilities"] = {{"roots", json::object()}};
+    meta["progressToken"] = "p1";
+    const auto with_token = structured(dispatch(
+        *server,
+        modern_with_meta(1, "tools/call", meta, {{"name", "info"}, {"arguments", json::object()}})));
+    EXPECT_EQ(with_token.value("progress_token", json()), "p1") << with_token;
+
+    meta.erase("progressToken");
+    const auto without_token = structured(dispatch(
+        *server,
+        modern_with_meta(2, "tools/call", meta, {{"name", "info"}, {"arguments", json::object()}})));
+    EXPECT_FALSE(without_token.contains("progress_token")) << without_token;
+
+    auto legacy_with_token = legacy_call_tool("t", "info");
+    legacy_with_token["params"]["_meta"] = {{"progressToken", 7}};
+    auto written = run_session(*make_request_info_server(),
+                               {make_initialize_request("i"), make_initialized_notification(),
+                                legacy_with_token, legacy_call_tool("n", "info")},
+                               3);
+    ASSERT_EQ(written.size(), 3U);
+    EXPECT_EQ(structured(written[1]).value("progress_token", json()), 7) << written[1];
+    EXPECT_FALSE(structured(written[2]).contains("progress_token")) << written[2];
+}
+
+// A 2026-07-28 request carries what the client declares and belongs to no session; a request of a
+// session has what its initialize declared and the key of that session, which the next session of
+// the same server does not share.
+TEST_F(ServerModernEraTest, HandlersSeeWhatTheClientDeclaredAndTheSessionKey) {
+    auto server = make_request_info_server();
+    auto meta = make_modern_meta();
+    meta["io.modelcontextprotocol/clientCapabilities"] = {{"roots", json::object()}};
+    const auto modern = structured(dispatch(
+        *server,
+        modern_with_meta(1, "tools/call", meta, {{"name", "info"}, {"arguments", json::object()}})));
+    EXPECT_EQ(modern.value("session_key", json()), 0) << modern;
+    EXPECT_TRUE(modern.value("capabilities", json::object()).contains("roots")) << modern;
+
+    auto initialize = make_initialize_request("i");
+    initialize["params"]["capabilities"] = {{"sampling", json::object()}};
+    const auto session_info = [&] {
+        auto written = run_session(*server,
+                                   {initialize, make_initialized_notification(),
+                                    legacy_call_tool("a", "info"), legacy_call_tool("b", "info")},
+                                   3);
+        EXPECT_EQ(written.size(), 3U);
+        return written;
+    };
+    const auto first = session_info();
+    ASSERT_EQ(first.size(), 3U);
+    const auto first_key = structured(first[1]).value("session_key", json());
+    EXPECT_TRUE(first_key.is_number_unsigned() && first_key.get<std::uint64_t>() != 0) << first[1];
+    EXPECT_EQ(structured(first[2]).value("session_key", json()), first_key);
+    const auto declared = structured(first[1]).value("capabilities", json::object());
+    EXPECT_TRUE(declared.contains("sampling")) << first[1];
+    EXPECT_FALSE(declared.contains("roots")) << first[1];
+
+    const auto second = session_info();
+    ASSERT_EQ(second.size(), 3U);
+    EXPECT_NE(structured(second[1]).value("session_key", json()), first_key) << second[1];
+}
+
 }  // namespace
 
 }  // namespace server_modern_era_test
