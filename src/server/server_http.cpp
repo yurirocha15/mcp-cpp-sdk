@@ -274,6 +274,11 @@ void Server::run_http(const std::string& host, uint16_t port, const HttpRunOptio
             ep = threads.failure();
         }
         deadline.finish();
+        // A deadline that stopped the loop before the shutdown closed the manager leaves its port
+        // bound and its connections open; closing is idempotent, and the handlers it posts run here.
+        manager->close();
+        io_ctx.restart();
+        io_ctx.poll();
         if (run->failure) {
             ep = run->failure;
         }
