@@ -57,14 +57,37 @@ def _header_text(root: str) -> str:
     return "\n".join(parts)
 
 
+def _cmake_words(text: str) -> list[str]:
+    """The whole entries of a CMake argument list."""
+    return re.sub(r"#[^\n]*", "", text).split()
+
+
 def _registered(cmake: str, example: str) -> bool:
     """Whether CMakeLists.txt builds the example file."""
     if example in cmake:
         return True
     folder, _, name = example.rpartition("/")
     stem = name.rpartition(".")[0]
-    # A loop over example names, as the sync and async programs are registered.
-    return f"{folder}/${{" in cmake and re.search(rf"\b{re.escape(stem)}\b", cmake) is not None
+    # A loop over example names, as the sync and async programs are registered: the loop variable
+    # of the target's source path must take the stem as one entry of the loop's list.
+    for source in re.finditer(rf"{re.escape(folder)}/\$\{{(\w+)\}}\.cpp", cmake):
+        variable = source.group(1)
+        for loop in re.finditer(
+            rf"foreach\(\s*{variable}\s+IN\s+(LISTS|ITEMS)\s+([^)]*)\)", cmake[: source.start()]
+        ):
+            entries = _cmake_words(loop.group(2))
+            if loop.group(1) == "LISTS":
+                entries = [
+                    word
+                    for name_of_list in entries
+                    for definition in re.finditer(
+                        rf"set\(\s*{re.escape(name_of_list)}\s+([^)]*)\)", cmake
+                    )
+                    for word in _cmake_words(definition.group(1))
+                ]
+            if stem in entries:
+                return True
+    return False
 
 
 def _check_row(row: dict, position: int, root: str, headers: str, cmake: str) -> list[str]:

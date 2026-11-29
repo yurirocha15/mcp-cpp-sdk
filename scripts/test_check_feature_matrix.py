@@ -211,6 +211,27 @@ class RowTest(unittest.TestCase):
         example = {"file": "examples/sync/demo.cpp", "marker": "docs-begin: demo"}
         self.assertEqual(self.problems(example=example), [])
 
+    def test_an_example_left_out_of_its_loop_list_fails(self) -> None:
+        self.write("examples/sync/demo.cpp", "// docs-begin: demo\n")
+        self.write(
+            "CMakeLists.txt",
+            "set(NAMES other)\nforeach(example IN LISTS NAMES)\n"
+            "  add_executable(x examples/sync/${example}.cpp)\nendforeach()\n"
+            "# demo is built elsewhere, in another list\nset(OTHERS demo)\n",
+        )
+        example = {"file": "examples/sync/demo.cpp", "marker": "docs-begin: demo"}
+        self.assertTrue(any("not registered" in p for p in self.problems(example=example)))
+
+    def test_an_example_in_an_inline_loop_list_passes(self) -> None:
+        self.write("examples/async/demo.cpp", "// docs-begin: demo\n")
+        self.write(
+            "CMakeLists.txt",
+            "foreach(example IN ITEMS other demo)\n"
+            "  add_executable(x examples/async/${example}.cpp)\nendforeach()\n",
+        )
+        example = {"file": "examples/async/demo.cpp", "marker": "docs-begin: demo"}
+        self.assertEqual(self.problems(example=example), [])
+
     def test_a_not_implemented_row_states_its_reason(self) -> None:
         row = {
             "status": "not-implemented",
