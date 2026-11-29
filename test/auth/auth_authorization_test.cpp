@@ -631,6 +631,53 @@ TEST(AuthAuthorizationManagerTest, UsesTheDefaultEndpointsWhenTheOriginPublishes
     EXPECT_EQ(server.targets(), expected);
 }
 
+// Revision 2025-03-26 names only the RFC 8414 location, so what the OpenID Connect location answers
+// does not decide whether the origin publishes metadata.
+TEST(AuthAuthorizationManagerTest, UsesTheDefaultEndpointsWhateverTheOpenIdLocationAnswers) {
+    for (const auto status : {http::status::unauthorized, http::status::method_not_allowed,
+                              http::status::internal_server_error}) {
+        SCOPED_TRACE(static_cast<int>(status));
+        asio::io_context io_ctx;
+        LoopbackServer server(io_ctx);
+        const auto base = server.base_url();
+        server.set_handler([status](const http::request<http::string_body>& request) {
+            const std::string target(request.target());
+            if (target == "/.well-known/openid-configuration") {
+                return status_response(status);
+            }
+            if (target == "/register") {
+                auto response = json_response({{"client_id", "registered-client"}});
+                response.result(http::status::created);
+                return response;
+            }
+            if (target == "/token") {
+                return json_response(token_document());
+            }
+            return status_response(http::status::not_found);
+        });
+        mcp_test::spawn_detached(io_ctx, server.serve(6));
+
+        auto config = legacy_config(base);
+        config.client_id.clear();
+        config.deprecation_handler = [](const mcp::DeprecationNotice&) {};
+        ChallengeOutcome outcome;
+        mcp_test::spawn_detached(io_ctx, [&]() -> mcp::Task<void> {
+            mcp::auth::OAuthAuthorizationManager manager(
+                io_ctx.get_executor(), std::make_shared<mcp::auth::InMemoryTokenStore>(), config,
+                echoing_callback(nullptr));
+            outcome = co_await handle(manager, R"(Bearer realm="mcp")");
+            server.close();
+        });
+        io_ctx.run();
+
+        ASSERT_EQ(outcome.error, "");
+        EXPECT_TRUE(outcome.authorized);
+        ASSERT_TRUE(outcome.record.has_value());
+        EXPECT_EQ(outcome.record->issuer, base);
+        EXPECT_EQ(outcome.record->authorization_url.rfind(base + "/authorize?", 0), 0U);
+    }
+}
+
 TEST(AuthAuthorizationManagerTest, DoesNotFallBackWhenTheFallbackIsOffOrTheMissIsNotAnAbsence) {
     struct Case {
         const char* name;

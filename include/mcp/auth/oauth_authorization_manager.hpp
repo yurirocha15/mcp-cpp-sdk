@@ -71,7 +71,9 @@ struct OAuthAuthorizationConfig {
     /// origin of `server_url` for the authorization server, as revision 2025-03-26 does. Its
     /// metadata may name an issuer under a path of the origin; without metadata the endpoints
     /// default to `/authorize`, `/token` and `/register` there. Every path on the origin then
-    /// shares that authorization server, and AuthorizationRequest::legacy_discovery is set. Not
+    /// shares that authorization server, and AuthorizationRequest::legacy_discovery is set. The
+    /// origin publishes no metadata when `/.well-known/oauth-authorization-server` answers 404 or
+    /// 410 and `/.well-known/openid-configuration` gives no document, whatever its status. Not
     /// used once this manager has accepted a protected resource metadata document, when the
     /// challenge named a `resource_metadata` URL, or when the injected credentials name an issuer
     /// on another origin. False refuses such servers.

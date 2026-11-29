@@ -108,9 +108,12 @@ revision does:
   explicit default port, differs. The request carries
   ``MCP-Protocol-Version: 2025-03-26``, as that revision recommends.
 * When the origin publishes no metadata either, the endpoints are
-  ``/authorize``, ``/token`` and ``/register`` at the origin. The authorization
-  request carries an S256 PKCE challenge, although no metadata says the server
-  supports it.
+  ``/authorize``, ``/token`` and ``/register`` at the origin. Revision
+  2025-03-26 knows only ``/.well-known/oauth-authorization-server``, so a
+  ``404`` or ``410`` there is enough, whatever
+  ``/.well-known/openid-configuration`` answers, as long as that location gives
+  no document. The authorization request carries an S256 PKCE challenge,
+  although no metadata says the server supports it.
 
 Every path on the origin then shares one authorization server:
 ``https://host.example.com/tenant-a/mcp`` and

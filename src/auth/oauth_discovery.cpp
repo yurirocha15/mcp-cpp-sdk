@@ -132,11 +132,16 @@ struct OAuthDiscoveryClient::Impl {
         bool well_known{true};
         /// Whether every URL tried so far answered 404 or 410.
         bool only_absent{true};
+        /// Whether the first URL answered 404 or 410.
+        bool first_absent{false};
         /// Sent as `MCP-Protocol-Version` when not empty.
         std::string protocol_version;
 
         /// Records why @p url gave no document: @p failure, led by the URL unless it names it.
         void miss(const std::string& url, const std::exception& failure) {
+            if (misses.empty()) {
+                first_absent = reports_absence(failure);
+            }
             only_absent = only_absent && reports_absence(failure);
             auto reason = sanitize_for_diagnostics(failure.what());
             const auto where = sanitize_for_diagnostics(url);
@@ -145,14 +150,20 @@ struct OAuthDiscoveryClient::Impl {
         }
 
         /// Throws @p summary and the misses: a MetadataNotFoundError when every well-known
-        /// location answered 404 or 410, otherwise a std::runtime_error.
+        /// location answered 404 or 410, or under 2025-03-26 the first, otherwise a
+        /// std::runtime_error.
         [[noreturn]] void fail(std::string summary) const {
             summary += " for " + sanitize_for_diagnostics(cache_key);
             for (std::size_t index = 0; index < misses.size(); ++index) {
                 summary += index == 0 ? ": " : "; ";
                 summary += misses[index];
             }
-            if (well_known && only_absent && !misses.empty()) {
+            // Revision 2025-03-26 knows only the RFC 8414 location, which is tried first.
+            const bool absent =
+                protocol_version == mcp::constants::protocol::g_PROTOCOL_VERSION_2025_03_26
+                    ? first_absent
+                    : only_absent;
+            if (well_known && absent && !misses.empty()) {
                 throw MetadataNotFoundError(summary);
             }
             throw std::runtime_error(summary);

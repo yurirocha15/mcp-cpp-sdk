@@ -183,8 +183,11 @@ class MCP_API OAuthDiscoveryClient {
      *
      * @param issuer_url Issuer URL or base URL of the authorization server.
      * @param protocol_version `MCP-Protocol-Version` header value for every metadata request.
+     *        Under 2025-03-26 the RFC 8414 location alone decides whether the server publishes
+     *        metadata, as that revision specifies.
      * @return A task resolving to the discovered authorization-server metadata.
-     * @throws MetadataNotFoundError When every well-known location answered 404 or 410.
+     * @throws MetadataNotFoundError When every well-known location answered 404 or 410, or under
+     *         2025-03-26 when the RFC 8414 location did and no location gave a document.
      */
     Task<AuthServerMetadata> discover_auth_server(const std::string& issuer_url,
                                                   const std::string& protocol_version);
