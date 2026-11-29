@@ -225,6 +225,28 @@ TEST_F(ClientTasks, ATaskThatAsksForInputIsAnsweredByTheRegisteredHandler) {
     EXPECT_EQ(elicitations_.load(), 1);
 }
 
+TEST_F(ClientTasks, ATaskThatAsksForInputIsAnsweredByTheCallsAnswerer) {
+    mcp::ClientOptions options;
+    options.tasks = mcp::ClientTaskMode::eAuto;
+    options.task_poll_interval = std::chrono::milliseconds(2);
+    connect(options);
+    auto answerer = std::make_shared<mcp::InputAnswerer>();
+    answerer->capabilities.elicitation = mcp::ClientCapabilities::ElicitationCapability{};
+    answerer->answer = [](const std::string&, const json&) -> mcp::Task<json> {
+        co_return json{{"action", "accept"}, {"content", {{"name", "Ada"}}}};
+    };
+    mcp::RequestOptions request_options;
+    request_options.input_answerer = answerer;
+    std::optional<mcp::CallToolResult> result;
+    run([&]() -> mcp::Task<void> {
+        const json arguments = json::object();
+        result = co_await client_->call_tool("ask", arguments, request_options);
+    });
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->structuredContent->at("name"), "Ada");
+    EXPECT_EQ(elicitations_.load(), 0);
+}
+
 TEST_F(ClientTasks, ALegacySessionIgnoresTheOption) {
     mcp::ClientOptions options;
     options.tasks = mcp::ClientTaskMode::eAuto;

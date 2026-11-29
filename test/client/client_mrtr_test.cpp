@@ -729,6 +729,66 @@ TEST(ClientMrtr, SamplingAndRootsAnswered) {
     EXPECT_EQ(sampling_calls, 1);
 }
 
+// RequestOptions::input_answerer answers the call's questions in place of the client's handlers,
+// and every round of the call declares the answerer's capabilities.
+TEST(ClientMrtr, AnInputAnswererAnswersItsCallsQuestions) {
+    Harness harness;
+    register_handlers(*harness.client);
+    std::vector<std::string> asked;
+    auto answerer = std::make_shared<mcp::InputAnswerer>();
+    answerer->capabilities.elicitation = mcp::ClientCapabilities::ElicitationCapability{};
+    answerer->capabilities.experimental = json{{"caller", "first"}};
+    answerer->answer = [&asked](const std::string& method, const json& params) -> mcp::Task<json> {
+        asked.push_back(method + ":" + params.value("message", ""));
+        co_return json{{"action", "decline"}};
+    };
+    harness.reply = [](const json&, std::size_t index) -> json {
+        if (index == 1) {
+            return input_required({{"who", elicit_entry("caller")}}, "s");
+        }
+        return complete_tool_result();
+    };
+    mcp::RequestOptions options;
+    options.input_answerer = answerer;
+    Failure failure;
+    harness.run([&]() -> mcp::Task<void> {
+        const json params = tool_params();
+        failure = co_await failure_of(*harness.client, "tools/call", params, options);
+    });
+    EXPECT_EQ(failure.code, 0) << failure.message;
+    EXPECT_EQ(asked, std::vector<std::string>{"elicitation/create:caller"});
+    EXPECT_TRUE(handler_calls().empty());
+    const auto calls = harness.requests("tools/call");
+    ASSERT_EQ(calls.size(), 2u);
+    EXPECT_EQ(calls[1].at("params").at("inputResponses").at("who"), (json{{"action", "decline"}}));
+    for (const auto& call : calls) {
+        EXPECT_EQ(call.at("params").at("_meta").at("io.modelcontextprotocol/clientCapabilities"),
+                  json(answerer->capabilities))
+            << call;
+    }
+}
+
+// An answerer without an answer function leaves the questions unanswered, even those a handler of
+// the client could answer.
+TEST(ClientMrtr, AnInputAnswererWithoutAnAnswerFunctionFailsTheCall) {
+    Harness harness;
+    register_handlers(*harness.client);
+    harness.reply = [](const json&, std::size_t) -> json {
+        return input_required({{"who", elicit_entry("caller")}}, "s");
+    };
+    mcp::RequestOptions options;
+    options.input_answerer = std::make_shared<mcp::InputAnswerer>();
+    Failure failure;
+    harness.run([&]() -> mcp::Task<void> {
+        const json params = tool_params();
+        failure = co_await failure_of(*harness.client, "tools/call", params, options);
+    });
+    EXPECT_EQ(failure.code, mcp::constants::jsonrpc::g_INVALID_REQUEST);
+    EXPECT_NE(failure.message.find("InputAnswerer"), std::string::npos) << failure.message;
+    EXPECT_TRUE(handler_calls().empty());
+    EXPECT_EQ(harness.requests("tools/call").size(), 1u);
+}
+
 // input_required is valid on three methods only; elsewhere it is as unusable as any other
 // unknown resultType.
 TEST(ClientMrtr, InputRequiredOnOtherMethodRejected) {

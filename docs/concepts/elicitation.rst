@@ -261,6 +261,11 @@ Client-side Handling
 --------------------
 
 Clients must register a handler to respond to elicitation requests, with ``mcp::Client::on_elicitation()``.
+A client that makes calls for several callers, such as a proxy, can instead give
+one 2026-07-28 call its own ``RequestOptions::input_answerer``: the questions
+of that call, and of the task it follows, go to the answerer's ``answer``
+function, and the call declares the answerer's ``capabilities``. A session of
+an earlier revision ignores it.
 
 .. literalinclude:: ../../examples/features/elicitation.cpp
    :language: cpp

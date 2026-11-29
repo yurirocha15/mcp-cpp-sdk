@@ -49,6 +49,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
   declared and a key for its session.
 - A handler throws `mcp::RequestError` to answer its request with a JSON-RPC
   error of the code, message and data it gives.
+- `RequestOptions::input_answerer` answers the questions of one 2026-07-28 call
+  in place of the client's handlers, and declares that call's capabilities.
 
 ### Changed
 

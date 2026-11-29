@@ -773,11 +773,13 @@ struct Client::Impl {
     /// The requests whose answer may be an input_required result.
     static bool supports_input_required(std::string_view method);
 
-    /// Answers one input_required result: runs the registered handler of each entry in
-    /// `inputRequests` and returns the `inputResponses` for the retry, keyed as the server asked.
+    /// Answers one input_required result: runs @p answerer, or without one the registered handler,
+    /// for each entry in `inputRequests` and returns the `inputResponses` for the retry, keyed as
+    /// the server asked.
     static Task<nlohmann::json> answer_input_requests(std::shared_ptr<Impl> state,
                                                       std::shared_ptr<const nlohmann::json> requests,
-                                                      std::size_t limit);
+                                                      std::size_t limit,
+                                                      std::shared_ptr<const InputAnswerer> answerer);
 
     /// What answer_input_requests() left for the call that stopped waiting or goes on.
     struct InputAnswers {
@@ -794,7 +796,8 @@ struct Client::Impl {
     static Task<nlohmann::json> answers_by(std::shared_ptr<Impl> state,
                                            std::shared_ptr<const nlohmann::json> requests,
                                            std::size_t limit,
-                                           std::chrono::steady_clock::time_point deadline);
+                                           std::chrono::steady_clock::time_point deadline,
+                                           std::shared_ptr<const InputAnswerer> answerer);
 
     /// Sends a request that may be answered with an input_required result and resumes it: each
     /// round answers the server's questions with the registered handlers, then sends the original
@@ -1086,11 +1089,13 @@ struct Client::Impl {
     /// `_meta` entries (progressToken, traceparent, ...) stay as they are; the four protocol keys
     /// are the client's to set.
     /// @p declare_tasks adds the tasks extension to the declared capabilities, which the client does
-    /// for every request when ClientOptions::tasks is set.
+    /// for every request when ClientOptions::tasks is set. A request with an @p answerer declares
+    /// its capabilities instead of the client's.
     std::optional<nlohmann::json> with_request_meta(const std::string& version,
                                                     const std::optional<nlohmann::json>& params,
                                                     const std::optional<LoggingLevel>& level,
-                                                    bool declare_tasks = false) const;
+                                                    bool declare_tasks = false,
+                                                    const InputAnswerer* answerer = nullptr) const;
 
     /// What the client knows of a listed tool's schemas. The serialized schemas let a later
     /// listing reuse the compiled output schema when nothing changed.

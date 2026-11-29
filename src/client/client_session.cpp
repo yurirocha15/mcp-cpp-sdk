@@ -29,8 +29,8 @@ Task<nlohmann::json> Client::Impl::request(std::shared_ptr<Impl> state, std::str
                                      std::make_shared<const std::string>(*modern_version),
                                      declare_tasks, std::move(answered_input));
     }
-    auto modern_params =
-        state->with_request_meta(*modern_version, params, request_options.log_level, declare_tasks);
+    auto modern_params = state->with_request_meta(*modern_version, params, request_options.log_level,
+                                                  declare_tasks, request_options.input_answerer.get());
     return checked_result(
         request_wire(std::move(state), method, modern_params, request_options, false));
 }
@@ -892,7 +892,7 @@ void Client::Impl::fail_pending_requests(const std::shared_ptr<Impl>& state, con
 
 std::optional<nlohmann::json> Client::Impl::with_request_meta(
     const std::string& version, const std::optional<nlohmann::json>& params,
-    const std::optional<LoggingLevel>& level, bool declare_tasks) const {
+    const std::optional<LoggingLevel>& level, bool declare_tasks, const InputAnswerer* answerer) const {
     nlohmann::json merged = params ? *params : nlohmann::json::object();
     if (merged.is_null()) {
         merged = nlohmann::json::object();
@@ -909,7 +909,8 @@ std::optional<nlohmann::json> Client::Impl::with_request_meta(
         meta = *found;
     }
     meta[std::string(mcp::constants::meta::g_META_PROTOCOL_VERSION)] = version;
-    meta[std::string(mcp::constants::meta::g_META_CLIENT_CAPABILITIES)] = effective_capabilities();
+    meta[std::string(mcp::constants::meta::g_META_CLIENT_CAPABILITIES)] =
+        answerer != nullptr ? answerer->capabilities : effective_capabilities();
     if (declare_tasks || options.tasks == ClientTaskMode::eAuto) {
         auto& extensions =
             meta[std::string(mcp::constants::meta::g_META_CLIENT_CAPABILITIES)]["extensions"];

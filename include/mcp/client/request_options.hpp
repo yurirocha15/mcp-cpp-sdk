@@ -2,14 +2,38 @@
 
 #include <mcp/client/cancellation_token.hpp>
 #include <mcp/client/client_options.hpp>
+#include <mcp/core/async_fwd.hpp>
 #include <mcp/core/constants.hpp>
+#include <mcp/protocol/capabilities.hpp>
 #include <mcp/protocol/notification.hpp>
+
+#include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <string>
 
 namespace mcp {
+
+/**
+ * @brief What one 2026-07-28 request declares to its server, and how it answers the server's
+ *        questions; see RequestOptions::input_answerer.
+ */
+struct InputAnswerer {
+    /// The capabilities the request declares in its `_meta`, in place of those the client's
+    /// handlers declare.
+    ClientCapabilities capabilities;
+    /**
+     * @brief Answers one question of an `input_required` result.
+     *
+     * @details It receives the question's method (`elicitation/create`, `sampling/createMessage`
+     * or `roots/list`) and params, and returns the result the server reads as the answer. An
+     * exception it throws fails the call, as one from a registered handler does.
+     */
+    std::function<Task<nlohmann::json>(const std::string& method, const nlohmann::json& params)> answer;
+};
 
 /** @brief Overrides for one outgoing request. */
 struct RequestOptions {
@@ -70,6 +94,18 @@ struct RequestOptions {
      * on. Other calls ignore it.
      */
     CacheMode cache_mode{CacheMode::eUse};
+    /**
+     * @brief Declares this request's own capabilities and answers its server's questions.
+     *
+     * @details When set, a request of protocol revision 2026-07-28 declares
+     * InputAnswerer::capabilities, with the tasks extension added as ClientOptions::tasks says, and
+     * the questions of every `input_required` result it gets, for its retries and for the task the
+     * client follows when ClientOptions::tasks is ClientTaskMode::eAuto, go to InputAnswerer::answer
+     * instead of the client's elicitation, sampling and roots handlers. A client shared by several
+     * callers can so ask each one its own questions. A session of an earlier revision declares its
+     * capabilities once, at initialize, and ignores it.
+     */
+    std::shared_ptr<const InputAnswerer> input_answerer;
 };
 
 }  // namespace mcp
