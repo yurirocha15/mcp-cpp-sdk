@@ -124,7 +124,7 @@ for set in "${REQUIREMENT_SETS[@]}"; do
     if [[ "$set" == "2026-07-28" ]]; then
         skills=1
     fi
-    start_server "$set_dir" "$skills" || exit 1
+    start_server "$set_dir" "$skills" || exit 2
 
     set +e
     timeout --signal=INT --kill-after=10s "$SERVER_TIMEOUT" "$RUNNER" server \
