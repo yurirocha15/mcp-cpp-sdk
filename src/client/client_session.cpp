@@ -29,8 +29,8 @@ Task<nlohmann::json> Client::Impl::request(std::shared_ptr<Impl> state, std::str
                                      std::make_shared<const std::string>(*modern_version),
                                      declare_tasks, std::move(answered_input));
     }
-    auto modern_params =
-        state->with_request_meta(*modern_version, params, request_options.log_level, declare_tasks);
+    auto modern_params = state->with_request_meta(*modern_version, params, request_options.log_level,
+                                                  declare_tasks, request_options.input_answerer.get());
     return checked_result(
         request_wire(std::move(state), method, modern_params, request_options, false));
 }
@@ -363,13 +363,12 @@ Task<nlohmann::json> Client::Impl::send_request_wire(std::shared_ptr<Impl> state
     // The wait ends when the timer fires, when a response or failure signals it, and when the
     // deadline is paused or resumed, which moves the timer. Only the last goes back to waiting.
     do {
-        try {
-            co_await pending_request->timer.async_wait(boost::asio::use_awaitable);
-        } catch (const boost::system::system_error& error) {
-            if (error.code() != boost::asio::error::operation_aborted) {
-                erase_pending_request(state, request_correlation_key(id));
-                throw;
-            }
+        boost::system::error_code wait_error;
+        co_await pending_request->timer.async_wait(
+            boost::asio::redirect_error(boost::asio::use_awaitable, wait_error));
+        if (wait_error && wait_error != boost::asio::error::operation_aborted) {
+            erase_pending_request(state, request_correlation_key(id));
+            throw boost::system::system_error(wait_error);
         }
     } while (deadline_moved(state, id));
 
@@ -412,6 +411,7 @@ Task<nlohmann::json> Client::Impl::send_request_wire(std::shared_ptr<Impl> state
     }
 
     if (error) {
+        state->remember_required_url_elicitations(*error);
         throw McpError(std::move(*error));
     }
     if (write_error) {
@@ -756,6 +756,9 @@ Task<void> Client::Impl::dispatch_incoming_request(std::shared_ptr<Impl> state,
     if (request_handler) {
         auto params = detail::has_json_value(json_message, "params") ? json_message.at("params")
                                                                      : nlohmann::json::object();
+        if (method == methods::g_ELICITATION_CREATE) {
+            state->remember_url_elicitation(params);
+        }
         nlohmann::json error_payload;
         nlohmann::json result;
         try {
@@ -888,7 +891,7 @@ void Client::Impl::fail_pending_requests(const std::shared_ptr<Impl>& state, con
 
 std::optional<nlohmann::json> Client::Impl::with_request_meta(
     const std::string& version, const std::optional<nlohmann::json>& params,
-    const std::optional<LoggingLevel>& level, bool declare_tasks) const {
+    const std::optional<LoggingLevel>& level, bool declare_tasks, const InputAnswerer* answerer) const {
     nlohmann::json merged = params ? *params : nlohmann::json::object();
     if (merged.is_null()) {
         merged = nlohmann::json::object();
@@ -905,7 +908,8 @@ std::optional<nlohmann::json> Client::Impl::with_request_meta(
         meta = *found;
     }
     meta[std::string(mcp::constants::meta::g_META_PROTOCOL_VERSION)] = version;
-    meta[std::string(mcp::constants::meta::g_META_CLIENT_CAPABILITIES)] = effective_capabilities();
+    meta[std::string(mcp::constants::meta::g_META_CLIENT_CAPABILITIES)] =
+        answerer != nullptr ? answerer->capabilities : effective_capabilities();
     if (declare_tasks || options.tasks == ClientTaskMode::eAuto) {
         auto& extensions =
             meta[std::string(mcp::constants::meta::g_META_CLIENT_CAPABILITIES)]["extensions"];
@@ -921,6 +925,7 @@ std::optional<nlohmann::json> Client::Impl::with_request_meta(
         meta[std::string(mcp::constants::meta::g_META_CLIENT_INFO)] = client_info;
     }
     if (level) {
+        deprecations.report(DeprecatedFeature::eLogging);
         meta[std::string(mcp::constants::meta::g_META_LOG_LEVEL)] = *level;
     }
     merged["_meta"] = std::move(meta);

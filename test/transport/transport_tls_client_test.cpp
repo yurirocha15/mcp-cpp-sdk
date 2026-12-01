@@ -507,6 +507,26 @@ TEST(TlsClientTest, RequestsShareTheConnectionsOfEarlierOnes) {
     }
 }
 
+// A client told to keep no connections makes one for each exchange instead.
+TEST(TlsClientTest, AClientThatKeepsNoConnectionsConnectsForEachExchange) {
+    const PlainServer server;
+    const TlsFront front(front_for(certs().server), server.port());
+    mcp::HttpEndpointOptions endpoint_options;
+    endpoint_options.configure =
+        [tls = with_tls(trusting(certs().ca))](mcp::HttpClientTransport& transport) {
+            tls(transport);
+            transport.set_max_idle_connections(0);
+        };
+    mcp::Client client(mcp::Endpoint::http(https_url(front.port()), std::move(endpoint_options)));
+    client.sync().connect("tls-test", "1.0");
+    for (int call = 0; call < 3; ++call) {
+        const auto before = front.handshakes();
+        EXPECT_FALSE(
+            client.sync().call_tool("greet", nlohmann::json::object()).isError.value_or(false));
+        EXPECT_EQ(front.handshakes(), before + 1);
+    }
+}
+
 // The client checks a kept connection before it sends on it: one the server has closed is not used.
 TEST(TlsClientTest, AConnectionTheServerClosedIsNotUsedAgain) {
     const PlainServer server;

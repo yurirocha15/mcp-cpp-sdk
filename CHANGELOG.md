@@ -14,6 +14,47 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `Server::run_http()` takes `HttpRunOptions` (loop threads, `on_start`,
   `on_drain_start`, `on_shutdown`, drain and shutdown timeouts), and the session
   manager gains `drain()` and `get_executor()`.
+- `Server::set_deprecation_handler()`, `ClientOptions::deprecation_handler` and
+  `OAuthAuthorizationConfig::deprecation_handler` receive a notice when the
+  object first uses a deprecated feature.
+- `mcp::constants::include_context` names the values of `includeContext`;
+  `g_THIS_SERVER` and `g_ALL_SERVERS` are deprecated.
+- `Server::notify_elicitation_complete()` and
+  `Context::notify_elicitation_complete()` tell the session that sent a URL
+  elicitation that it completed; `Client::on_elicitation_complete()` reports it.
+- A handler throws `UrlElicitationRequired` to answer a 2025-11-25 request with
+  the -32042 error, which `url_elicitations_required()` reads on the client.
+- `Client::subscribe_resource()`, `unsubscribe_resource()` and the deprecated
+  `set_log_level()` send `resources/subscribe`, `resources/unsubscribe` and
+  `logging/setLevel`.
+- `Server::notify()` sends a notification of another method to sessions of
+  2025-11-25 and earlier, and `Server::on_listen()` reports each listen stream
+  that opens or closes.
+- `OAuthAuthorizationManager` authorizes at a 2025-03-26 server that publishes
+  no protected resource metadata, unless `legacy_discovery_fallback` is false.
+- `Endpoint::legacy_sse()` and `StreamableHttpSessionManager::set_legacy_sse()`
+  speak the deprecated HTTP+SSE transport of 2024-11-05 as client and server.
+- `Server::on_roots_list_changed()`, deprecated with Roots, reports each
+  `notifications/roots/list_changed` that a client of 2025-11-25 or earlier
+  sends.
+- `examples/features/` shows image, audio and embedded-resource content, binary
+  resources, URL-mode elicitation, the HTTP+SSE transport, resource-template
+  completion and roots changes.
+- The documentation has a feature matrix that links each tier-assessment feature
+  to its API reference, guide and example.
+- `CONTRIBUTING.md` points to the contributing guide, and `MAINTENANCE.md`
+  commits to an SDK release within 30 days of each specification release.
+- `Context::progress_token()`, `client_capabilities()` and `session_key()` give
+  a handler the progress token its client sent, the capabilities that client
+  declared and a key for its session.
+- A handler throws `mcp::RequestError` to answer its request with a JSON-RPC
+  error of the code, message and data it gives.
+- `RequestOptions::input_answerer` answers the questions of one 2026-07-28 call
+  in place of the client's handlers, and declares that call's capabilities.
+- `HttpClientTransport::set_max_idle_connections()` sets how many connections
+  the client keeps open for later exchanges, 4 by default.
+- `HttpRunOptions::event_store_capacity` and `event_store_max_bytes` limit the
+  events each session of 2025-11-25 or earlier keeps for `Last-Event-ID`.
 
 ### Changed
 
@@ -22,6 +63,32 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - The client parses each message it receives once, with the fast JSON parser
   the servers use, and hands each response's result to the caller without
   copying it.
+- Without a handler, the first use of a deprecated protocol feature prints one
+  line on standard error; setting `MCP_SILENCE_DEPRECATION_NOTICES` stops it.
+- `Context::elicit()` throws `std::invalid_argument` for an `elicitationId` that
+  another session has in progress.
+- In a 2025-11-25 session, a POST answered as an SSE stream starts with a priming
+  event; `set_legacy_stream_options()` turns it off or adds a `retry` field.
+- `mcp::constants::event_store::g_MAX_BYTES` is renamed `g_DEFAULT_MAX_BYTES`,
+  the default of `HttpRunOptions::event_store_max_bytes`.
+- Over Streamable HTTP, a message that belongs to no request and that no stream
+  can carry waits for its 2025-11-25 or earlier session's first GET stream, up
+  to the queue and byte limits.
+- An open GET event stream gives back its `HttpConnectionLimits::max_requests`
+  place once its response head is written; `max_connections` and the session
+  limit bound open streams.
+- For the requests of a `StreamableHttpSessionManager` session,
+  `Context::principal()` names the principal of the request that created the
+  session, instead of an empty string.
+
+### Deprecated
+
+- The APIs of Roots, Sampling, Logging, dynamic client registration and
+  `includeContext` other than `"none"` carry `[[deprecated]]`, citing the
+  proposal and earliest removal.
+- The HTTP+SSE transport (`LegacySseClientTransport`, `Endpoint::legacy_sse()`
+  and `set_legacy_sse()`) carries `[[deprecated]]`; the specification deprecates
+  it.
 
 ### Fixed
 
@@ -31,6 +98,15 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `HttpClientTransport` retries a 2026-07-28 call after the header-mismatch error
   (-32020) only when it comes with status 400; with another status, the error
   reaches the caller.
+- Questions a 2026-07-28 handler asks at the same time share one
+  `input_required` result, on the request strand and on the handler executor
+  alike.
+
+### Migrating from 0.4.0
+
+- A build that treats warnings as errors and uses a deprecated feature defines
+  `MCP_DISABLE_DEPRECATION_ATTRIBUTES`, or moves to the migration path the
+  warning names.
 
 ## [0.4.0] - 2026-11-26
 

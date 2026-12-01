@@ -1,5 +1,6 @@
 #include "mcp/detail/transport/session_pipe.hpp"
 
+#include <mcp/detail/json/jsonrpc_envelope.hpp>
 #include <mcp/detail/json_dump.hpp>
 
 #include <boost/asio/post.hpp>
@@ -12,8 +13,14 @@
 namespace mcp::detail {
 
 SessionPipe::SessionPipe(const boost::asio::any_io_executor& strand, Router router,
-                         CloseHandler on_close)
-    : strand_(strand), signal_(strand), router_(std::move(router)), on_close_(std::move(on_close)) {}
+                         CloseHandler on_close, WriteGate gate, std::string principal)
+    : strand_(strand),
+      signal_(strand),
+      router_(std::move(router)),
+      on_close_(std::move(on_close)),
+      gate_(std::move(gate)),
+      principal_(principal.empty() ? nullptr
+                                   : std::make_shared<const std::string>(std::move(principal))) {}
 
 void SessionPipe::deliver(nlohmann::json message) {
     std::scoped_lock lock(mutex_);
@@ -66,6 +73,13 @@ Task<void> SessionPipe::write_message(std::string_view message) {
     if (closed_.load(std::memory_order_acquire)) {
         throw TransportError(TransportError::Kind::eClosed, "transport closed");
     }
+    // An answer keeps the gate; a message of no request does not wait for one that is behind.
+    if (gate_ && answered_request(message)) {
+        co_await gate_();
+        if (closed_.load(std::memory_order_acquire)) {
+            throw TransportError(TransportError::Kind::eClosed, "transport closed");
+        }
+    }
     router_(std::string(message), nullptr);
     co_return;
 }
@@ -75,9 +89,30 @@ Task<void> SessionPipe::write_related_message(std::string_view message,
     if (closed_.load(std::memory_order_acquire)) {
         throw TransportError(TransportError::Kind::eClosed, "transport closed");
     }
+    if (gate_) {
+        co_await gate_();
+        if (closed_.load(std::memory_order_acquire)) {
+            throw TransportError(TransportError::Kind::eClosed, "transport closed");
+        }
+    }
     const std::string related(related_request);
     router_(std::string(message), &related);
     co_return;
+}
+
+std::optional<std::string> SessionPipe::answered_request(std::string_view message) {
+    if (const auto envelope = scan_jsonrpc_envelope(message)) {
+        if (envelope->id.empty() || !envelope->has_result_or_error) {
+            return std::nullopt;
+        }
+        return std::string(envelope->id);
+    }
+    const auto parsed = nlohmann::json::parse(message, nullptr, false);
+    if (!parsed.is_object() || !parsed.contains("id") ||
+        !(parsed.contains("result") || parsed.contains("error"))) {
+        return std::nullopt;
+    }
+    return mcp::detail::dump_json(parsed.at("id"));
 }
 
 void SessionPipe::close() {

@@ -3,15 +3,19 @@
 #include "mcp/core/runtime.hpp"
 #include "mcp/detail/signal.hpp"
 #include "mcp/server/server.hpp"
+#include "mcp/server/url_elicitation.hpp"
 #include "mcp/transport/http_client.hpp"
+#include "mcp/transport/http_server.hpp"
 #include "mcp/transport/http_session_manager.hpp"
 
 #include <gtest/gtest.h>
 
 #include "support/hang_guard.hpp"
+#include "support/spawn.hpp"
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/redirect_error.hpp>
@@ -24,12 +28,14 @@
 #include <boost/beast/http.hpp>
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <future>
 #include <mcp/core/constants.hpp>
 #include <memory>
@@ -163,6 +169,43 @@ unsigned status_with_origin(uint16_t port, const std::string& origin) {
     beast::error_code ec;
     stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ec);
     return resp.result_int();
+}
+
+/// Opens the GET stream of @p session_id and reads it until @p until arrives, calling @p once_open
+/// when the stream has opened. The stream is still open when the call returns; the guard ends a read
+/// whose text never comes.
+std::string read_get_stream(uint16_t port, const std::string& session_id,
+                            const std::function<void()>& once_open, const std::string& until) {
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    http::request<http::empty_body> get{http::verb::get, "/mcp", 11};
+    get.set(http::field::host, "127.0.0.1");
+    get.set(http::field::accept, "text/event-stream");
+    get.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+    get.set("MCP-Session-Id", session_id);
+    http::write(stream, get);
+    std::string received;
+    std::array<char, 4096> chunk{};
+    bool opened = false;
+    stream.expires_after(g_hang_guard);
+    std::function<void()> read_more = [&] {
+        stream.async_read_some(asio::buffer(chunk), [&](beast::error_code error, std::size_t count) {
+            received.append(chunk.data(), count);
+            if (!opened && received.find("\r\n\r\n") != std::string::npos) {
+                opened = true;
+                once_open();
+            }
+            if (!error && received.find(until) == std::string::npos) {
+                read_more();
+            }
+        });
+    };
+    read_more();
+    client_ctx.run();
+    beast::error_code ignored;
+    stream.socket().close(ignored);
+    return received;
 }
 
 // Stops the server with stop() and joins its thread when a test ends before its own join. stop()
@@ -621,6 +664,831 @@ TEST_F(ServerHttpTest, SyncNotifiesTheSessionsOfRunHttpFromAnotherThread) {
     server_thread.join();
 }
 
+// server.sync().notify() reaches every session of run_http() that began with initialize.
+TEST_F(ServerHttpTest, NotifyReachesEachLegacySession) {
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0);
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    mcp::ClientOptions options;
+    options.protocol = mcp::ClientProtocol::legacy();
+    const auto endpoint = mcp::Endpoint::http("http://127.0.0.1:" + std::to_string(port) + "/mcp");
+    mcp::Client first(endpoint, options);
+    mcp::Client second(endpoint, options);
+    std::atomic<int> first_seen{0};
+    std::atomic<int> second_seen{0};
+    first.on_notification("notifications/example/changed",
+                          [&](const nlohmann::json& params) { first_seen += params.value("n", 0); });
+    second.on_notification("notifications/example/changed",
+                           [&](const nlohmann::json& params) { second_seen += params.value("n", 0); });
+    first.sync().connect("first", "1.0");
+    second.sync().connect("second", "1.0");
+    EXPECT_TRUE(eventually(
+        [&] {
+            if (first_seen.load() != 0 && second_seen.load() != 0) {
+                return true;
+            }
+            server_->sync().notify("notifications/example/changed", nlohmann::json{{"n", 1}});
+            return false;
+        },
+        g_hang_guard, std::chrono::milliseconds(20)));
+
+    first.close();
+    second.close();
+    server_->stop();
+    server_thread.join();
+}
+
+// notifications/elicitation/complete goes to the session that sent the elicitation: two clients of
+// run_http() share the server's records, and each sees only its own completion. An id that is in
+// progress in one session cannot be used by another.
+TEST_F(ServerHttpTest, ElicitationCompleteReachesOnlyTheSessionThatAsked) {
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "open_with_id", "Asks a URL with a given id", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& ctx, nlohmann::json args) -> mcp::Task<nlohmann::json> {
+            mcp::ElicitRequestURLParams params;
+            params.message = "Please sign in";
+            params.url = "https://example.com/sign-in";
+            params.elicitationId = args.at("id").get<std::string>();
+            nlohmann::json outcome;
+            try {
+                const auto answer = co_await ctx.elicit(params);
+                outcome = {{"action", nlohmann::json(answer.action)}};
+            } catch (const std::invalid_argument&) {
+                outcome = {{"error", "in use"}};
+            }
+            co_return outcome;
+        });
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "require_id", "Needs a URL elicitation with a given id", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& /*ctx*/, nlohmann::json args) -> mcp::Task<nlohmann::json> {
+            mcp::ElicitRequestURLParams params;
+            params.message = "Please sign in";
+            params.url = "https://example.com/sign-in";
+            params.elicitationId = args.at("id").get<std::string>();
+            throw mcp::UrlElicitationRequired({params});
+        });
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0);
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    mcp::ClientOptions options;
+    options.protocol = mcp::ClientProtocol::legacy();
+    const auto endpoint = mcp::Endpoint::http("http://127.0.0.1:" + std::to_string(port) + "/mcp");
+    mcp::Client first(endpoint, options);
+    mcp::Client second(endpoint, options);
+    std::mutex mutex;
+    std::vector<std::string> first_completed;
+    std::vector<std::string> second_received;
+    std::atomic<int> first_listed{0};
+    std::atomic<int> second_listed{0};
+    for (auto* client : {&first, &second}) {
+        client->on_elicitation([](const mcp::ElicitRequestParams&) -> mcp::Task<mcp::ElicitResult> {
+            mcp::ElicitResult answer;
+            answer.action = mcp::ElicitAction::eAccept;
+            co_return answer;
+        });
+    }
+    first.on_elicitation_complete([&](const mcp::ElicitationCompleteNotificationParams& params) {
+        const std::scoped_lock lock(mutex);
+        first_completed.push_back(params.elicitationId);
+    });
+    // The second client sees every completion notification that reaches it, unfiltered.
+    second.on_notification("notifications/elicitation/complete", [&](const nlohmann::json& params) {
+        const std::scoped_lock lock(mutex);
+        second_received.push_back(params.value("elicitationId", ""));
+    });
+    first.on_notification("notifications/tools/list_changed",
+                          [&](const nlohmann::json&) { ++first_listed; });
+    second.on_notification("notifications/tools/list_changed",
+                           [&](const nlohmann::json&) { ++second_listed; });
+    mcp::ClientCapabilities capabilities;
+    capabilities.elicitation = mcp::ClientCapabilities::ElicitationCapability{
+        .form = nlohmann::json::object(), .url = nlohmann::json::object()};
+    first.sync().connect(mcp::Implementation{"first", "1.0"}, capabilities);
+    second.sync().connect(mcp::Implementation{"second", "1.0"}, capabilities);
+    // Each client opens the stream that carries notifications outside a request after
+    // connecting, so the test waits until both have one.
+    eventually(
+        [&] {
+            if (first_listed.load() != 0 && second_listed.load() != 0) {
+                return true;
+            }
+            server_->sync().notify_tools_list_changed();
+            return false;
+        },
+        g_hang_guard, std::chrono::milliseconds(20));
+
+    const auto structured = [](const mcp::CallToolResult& result) {
+        return result.structuredContent.value_or(nlohmann::json());
+    };
+    EXPECT_EQ(structured(first.sync().call_tool("open_with_id", {{"id", "a-flow"}})),
+              (nlohmann::json{{"action", "accept"}}));
+    EXPECT_EQ(structured(second.sync().call_tool("open_with_id", {{"id", "a-flow"}})),
+              (nlohmann::json{{"error", "in use"}}));
+    const auto error_code = [](mcp::Client& client, const char* id) {
+        try {
+            static_cast<void>(client.sync().call_tool("require_id", {{"id", id}}));
+        } catch (const mcp::McpError& error) {
+            return error.code();
+        }
+        return 0;
+    };
+    // The same id in a URL elicitation error is refused as well.
+    EXPECT_EQ(error_code(second, "a-flow"), mcp::constants::jsonrpc::g_INTERNAL_ERROR);
+    EXPECT_EQ(error_code(second, "c-flow"), mcp::constants::jsonrpc::g_URL_ELICITATION_REQUIRED);
+    EXPECT_EQ(structured(second.sync().call_tool("open_with_id", {{"id", "b-flow"}})),
+              (nlohmann::json{{"action", "accept"}}));
+
+    EXPECT_TRUE(server_->sync().notify_elicitation_complete("a-flow"));
+    EXPECT_FALSE(server_->sync().notify_elicitation_complete("a-flow"));
+    EXPECT_FALSE(server_->sync().notify_elicitation_complete("never-sent"));
+    EXPECT_TRUE(eventually(
+        [&] {
+            const std::scoped_lock lock(mutex);
+            return !first_completed.empty();
+        },
+        g_hang_guard, std::chrono::milliseconds(5)));
+    EXPECT_TRUE(server_->sync().notify_elicitation_complete("b-flow"));
+    EXPECT_TRUE(eventually(
+        [&] {
+            const std::scoped_lock lock(mutex);
+            return !second_received.empty();
+        },
+        g_hang_guard, std::chrono::milliseconds(5)));
+    {
+        const std::scoped_lock lock(mutex);
+        EXPECT_EQ(first_completed, std::vector<std::string>{"a-flow"});
+        EXPECT_EQ(second_received, std::vector<std::string>{"b-flow"});
+    }
+
+    first.close();
+    second.close();
+    server_->stop();
+    server_thread.join();
+}
+
+// HttpServerTransport serves successive sessions on one session object, so an elicitation a session
+// left in progress ends with that session: the client that follows reuses the ids.
+TEST_F(ServerHttpTest, UrlElicitationRecordsEndWithTheSessionOfAnHttpServerTransport) {
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "open_with_id", "Asks a URL with a given id", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& ctx, nlohmann::json args) -> mcp::Task<nlohmann::json> {
+            mcp::ElicitRequestURLParams params;
+            params.message = "Please sign in";
+            params.url = "https://example.com/sign-in";
+            params.elicitationId = args.at("id").get<std::string>();
+            nlohmann::json outcome;
+            try {
+                const auto answer = co_await ctx.elicit(params);
+                outcome = {{"action", nlohmann::json(answer.action)}};
+            } catch (const std::invalid_argument&) {
+                outcome = {{"error", "in use"}};
+            }
+            co_return outcome;
+        });
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "require_id", "Needs a URL elicitation with a given id", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& /*ctx*/, nlohmann::json args) -> mcp::Task<nlohmann::json> {
+            mcp::ElicitRequestURLParams params;
+            params.message = "Please sign in";
+            params.url = "https://example.com/sign-in";
+            params.elicitationId = args.at("id").get<std::string>();
+            throw mcp::UrlElicitationRequired({params});
+        });
+    asio::io_context io;
+    auto work = asio::make_work_guard(io);
+    auto transport = std::make_shared<mcp::HttpServerTransport>(io.get_executor(), "127.0.0.1", 0);
+    mcp_test::spawn_detached(io, transport->listen());
+    mcp_test::spawn_detached(
+        io, [&]() -> mcp::Task<void> { co_await server_->run(transport, io.get_executor()); });
+    std::thread loop([&] { io.run(); });
+    ASSERT_TRUE(eventually([&] { return transport->port() != 0; }));
+    const std::string url = "http://127.0.0.1:" + std::to_string(transport->port()) + "/mcp";
+
+    // Each client declines, so the server keeps the record of the elicitation it asked.
+    const auto one_session = [&url](const char* name) {
+        mcp::ClientOptions options;
+        options.protocol = mcp::ClientProtocol::legacy();
+        mcp::Client client(mcp::Endpoint::http(url), options);
+        client.on_elicitation([](const mcp::ElicitRequestParams&) -> mcp::Task<mcp::ElicitResult> {
+            mcp::ElicitResult answer;
+            answer.action = mcp::ElicitAction::eDecline;
+            co_return answer;
+        });
+        mcp::ClientCapabilities capabilities;
+        capabilities.elicitation = mcp::ClientCapabilities::ElicitationCapability{
+            .form = nlohmann::json::object(), .url = nlohmann::json::object()};
+        client.sync().connect(mcp::Implementation{name, "1.0"}, capabilities);
+        const auto opened = client.sync().call_tool("open_with_id", {{"id", "flow"}});
+        int code = 0;
+        try {
+            static_cast<void>(client.sync().call_tool("require_id", {{"id", "sign-in"}}));
+        } catch (const mcp::McpError& error) {
+            code = error.code();
+        }
+        client.close();
+        return std::pair{opened.structuredContent.value_or(nlohmann::json()), code};
+    };
+    const auto first = one_session("first");
+    const auto second = one_session("second");
+    EXPECT_EQ(first.first, (nlohmann::json{{"action", "decline"}}));
+    EXPECT_EQ(first.second, mcp::constants::jsonrpc::g_URL_ELICITATION_REQUIRED);
+    EXPECT_EQ(second.first, (nlohmann::json{{"action", "decline"}}));
+    EXPECT_EQ(second.second, mcp::constants::jsonrpc::g_URL_ELICITATION_REQUIRED);
+
+    asio::post(io, [&] { transport->close(); });
+    work.reset();
+    loop.join();
+}
+
+// A completion sent while the client has no GET stream open waits for the stream the client opens
+// next, and the call reports that it was sent.
+TEST_F(ServerHttpTest, ElicitationCompleteWaitsForTheGetStreamOfASessionWithoutOne) {
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "require", "Needs a sign-in", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& /*ctx*/, nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            mcp::ElicitRequestURLParams params;
+            params.message = "Please sign in";
+            params.url = "https://example.com/sign-in";
+            params.elicitationId = "sign-in";
+            throw mcp::UrlElicitationRequired({params});
+        });
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0);
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    auto initialize = make_initialize_request("1");
+    initialize["params"]["capabilities"] = {{"elicitation", {{"url", nlohmann::json::object()}}}};
+    const auto initialized = send_json_rpc(stream, initialize);
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+    const auto called = send_json_rpc(
+        stream, make_tool_call_request("2", "require", nlohmann::json::object()), session_id);
+    EXPECT_NE(called.body().find("-32042"), std::string::npos) << called.body();
+
+    EXPECT_TRUE(server_->sync().notify_elicitation_complete("sign-in"));
+
+    http::request<http::empty_body> get{http::verb::get, "/mcp", 11};
+    get.set(http::field::host, "127.0.0.1");
+    get.set(http::field::accept, "text/event-stream");
+    get.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+    get.set("MCP-Session-Id", session_id);
+    beast::tcp_stream get_stream(client_ctx);
+    connect_when_listening(get_stream, port);
+    http::write(get_stream, get);
+    // The stream stays open, so reading ends with the notification, or with the guard when the
+    // notification never comes.
+    std::string received;
+    std::array<char, 1024> chunk{};
+    get_stream.expires_after(g_hang_guard);
+    std::function<void()> read_more = [&] {
+        get_stream.async_read_some(asio::buffer(chunk), [&](beast::error_code error,
+                                                            std::size_t count) {
+            received.append(chunk.data(), count);
+            if (!error && received.find("notifications/elicitation/complete") == std::string::npos) {
+                read_more();
+            }
+        });
+    };
+    read_more();
+    client_ctx.run();
+    EXPECT_NE(received.find("notifications/elicitation/complete"), std::string::npos) << received;
+    EXPECT_NE(received.find("sign-in"), std::string::npos) << received;
+
+    beast::error_code ignored;
+    get_stream.socket().close(ignored);
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    server_->stop();
+    server_thread.join();
+}
+
+// Messages held for a session's first GET stream are limited by max_queued_bytes, as the other
+// queued notifications are: what does not fit is dropped.
+TEST_F(ServerHttpTest, MessagesHeldForTheFirstGetStreamAreLimitedInBytes) {
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0, [](mcp::StreamableHttpSessionManager& http) {
+            mcp::StreamOptions options;
+            options.max_queued_bytes = 4096;
+            http.set_stream_options(options);
+        });
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+
+    const std::string payload(1000, 'x');
+    for (int i = 0; i < 8; ++i) {
+        server_->sync().notify("custom/blob", nlohmann::json{{"i", i}, {"blob", payload}});
+    }
+    // The stream carries what was held first, then the marker sent once it is open.
+    const auto received = read_get_stream(
+        port, session_id, [&] { server_->sync().notify("custom/done"); }, "custom/done");
+    std::size_t held = 0;
+    for (auto at = received.find("custom/blob"); at != std::string::npos;
+         at = received.find("custom/blob", at + 1)) {
+        ++held;
+    }
+    EXPECT_NE(received.find("custom/done"), std::string::npos) << received;
+    EXPECT_GE(held, 1U);
+    EXPECT_LE(held * payload.size(), 4096U);
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    server_->stop();
+    server_thread.join();
+}
+
+namespace {
+
+/// The count of @p needle in @p text.
+std::size_t count_of(const std::string& text, const std::string& needle) {
+    std::size_t count = 0;
+    for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
+        ++count;
+    }
+    return count;
+}
+
+/// The GET stream of a session, kept open for the test to read from.
+class OpenGetStream {
+   public:
+    OpenGetStream(uint16_t port, const std::string& session_id) : stream_(ctx_) {
+        connect_when_listening(stream_, port);
+        http::request<http::empty_body> get{http::verb::get, "/mcp", 11};
+        get.set(http::field::host, "127.0.0.1");
+        get.set(http::field::accept, "text/event-stream");
+        get.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+        get.set("MCP-Session-Id", session_id);
+        http::write(stream_, get);
+    }
+
+    /// Reads until @p until has arrived, or the guard ends the read; returns all that arrived.
+    std::string read_until(const std::string& until) {
+        std::array<char, 65536> chunk{};
+        stream_.expires_after(g_hang_guard);
+        std::function<void()> read_more = [&] {
+            stream_.async_read_some(asio::buffer(chunk),
+                                    [&](beast::error_code error, std::size_t count) {
+                                        received_.append(chunk.data(), count);
+                                        if (!error && received_.find(until) == std::string::npos) {
+                                            read_more();
+                                        }
+                                    });
+        };
+        ctx_.restart();
+        read_more();
+        ctx_.run();
+        return received_;
+    }
+
+   private:
+    asio::io_context ctx_;
+    beast::tcp_stream stream_;
+    std::string received_;
+};
+
+}  // namespace
+
+// Messages held for a session's first GET stream count against the connection budget, which the
+// GET then takes over: the GET opens whenever what was held fits.
+TEST_F(ServerHttpTest, TheFirstGetStreamOpensWithMessagesHeldWithinTheBudget) {
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0, [](mcp::StreamableHttpSessionManager& http) {
+            mcp::HttpConnectionLimits limits;
+            limits.max_request_bytes = std::size_t{1024} * 1024;
+            http.set_connection_limits(limits);
+        });
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+
+    const std::string payload(100 * 1000, 'x');
+    for (int i = 0; i < 6; ++i) {
+        server_->sync().notify("custom/blob", nlohmann::json{{"i", i}, {"blob", payload}});
+    }
+    const auto received = read_get_stream(
+        port, session_id, [&] { server_->sync().notify("custom/done"); }, "custom/done");
+    EXPECT_EQ(received.rfind("HTTP/1.1 200", 0), 0U) << received.substr(0, 200);
+    EXPECT_EQ(count_of(received, "custom/blob"), 6U);
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    server_->stop();
+    server_thread.join();
+}
+
+// The bytes of messages held for the first GET stream are given back once the stream has written
+// them, so an open GET stream does not keep a request from fitting the budget.
+TEST_F(ServerHttpTest, AnOpenGetStreamDoesNotKeepTheBytesItReplayedCharged) {
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0, [](mcp::StreamableHttpSessionManager& http) {
+            mcp::HttpConnectionLimits limits;
+            limits.max_request_bytes = std::size_t{3} * 1024 * 1024;
+            http.set_connection_limits(limits);
+        });
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+    const nlohmann::json big_ping = {{"jsonrpc", "2.0"},
+                                     {"id", "p"},
+                                     {"method", "ping"},
+                                     {"params", {{"pad", std::string(1100 * 1000, 'y')}}}};
+    ASSERT_EQ(send_json_rpc(stream, big_ping, session_id).result_int(), 200U);
+
+    const std::string payload(100 * 1000, 'x');
+    for (int i = 0; i < 10; ++i) {
+        server_->sync().notify("custom/blob", nlohmann::json{{"i", i}, {"blob", payload}});
+    }
+    OpenGetStream get_stream(port, session_id);
+    server_->sync().notify("custom/done");
+    const auto received = get_stream.read_until("custom/done");
+    EXPECT_EQ(received.rfind("HTTP/1.1 200", 0), 0U) << received.substr(0, 200);
+    EXPECT_EQ(count_of(received, "custom/blob"), 10U);
+    // The stream is still open.
+    EXPECT_EQ(send_json_rpc(stream, big_ping, session_id).result_int(), 200U);
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    server_->stop();
+    server_thread.join();
+}
+
+// A message the connection budget cannot hold is dropped as it is sent, not held, so the first GET
+// stream still opens with what was held.
+TEST_F(ServerHttpTest, MessagesHeldForTheFirstGetStreamAreDroppedWhenTheBudgetCannotHoldThem) {
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0, [](mcp::StreamableHttpSessionManager& http) {
+            mcp::HttpConnectionLimits limits;
+            limits.max_request_bytes = std::size_t{300} * 1024;
+            http.set_connection_limits(limits);
+        });
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+
+    const std::string payload(100 * 1000, 'x');
+    for (int i = 0; i < 6; ++i) {
+        server_->sync().notify("custom/blob", nlohmann::json{{"i", i}, {"blob", payload}});
+    }
+    const auto received = read_get_stream(
+        port, session_id, [&] { server_->sync().notify("custom/done"); }, "custom/done");
+    EXPECT_EQ(received.rfind("HTTP/1.1 200", 0), 0U) << received.substr(0, 200);
+    const auto held = count_of(received, "custom/blob");
+    EXPECT_GE(held, 1U);
+    EXPECT_LE(held * payload.size(), std::size_t{300} * 1024);
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    server_->stop();
+    server_thread.join();
+}
+
+// A message related to a request that does not stream is not the GET stream's to carry: the
+// specification asks the GET stream for messages unrelated to a running request.
+TEST_F(ServerHttpTest, RelatedMessageOfARequestThatDoesNotStreamIsNotHeldForTheGetStream) {
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "report", "Reports progress", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& ctx, nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            co_await ctx.report_progress(1, 2);
+            co_return nlohmann::json{{"done", true}};
+        });
+    asio::io_context io;
+    auto work = asio::make_work_guard(io);
+    auto transport = std::make_shared<mcp::HttpServerTransport>(io.get_executor(), "127.0.0.1", 0);
+    mcp_test::spawn_detached(io, transport->listen());
+    mcp_test::spawn_detached(
+        io, [&]() -> mcp::Task<void> { co_await server_->run(transport, io.get_executor()); });
+    std::thread loop([&] { io.run(); });
+    ASSERT_TRUE(eventually([&] { return transport->port() != 0; }));
+    const auto port = transport->port();
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+    // The request names a progress token and does not accept an event stream, so its answer is plain
+    // JSON and its progress has no stream of its own.
+    auto call = make_tool_call_request("2", "report", nlohmann::json::object());
+    call["params"]["_meta"] = {{"progressToken", "p1"}};
+    const auto answered = send_json_rpc(stream, call, session_id);
+    EXPECT_NE(answered.body().find("\"done\""), std::string::npos) << answered.body();
+
+    const auto received = read_get_stream(
+        port, session_id,
+        [&] { asio::post(io, [&] { mcp_test::spawn_detached(io, server_->notify("custom/done")); }); },
+        "custom/done");
+    EXPECT_NE(received.find("custom/done"), std::string::npos) << received;
+    EXPECT_EQ(received.find("notifications/progress"), std::string::npos) << received;
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    asio::post(io, [&] { transport->close(); });
+    work.reset();
+    loop.join();
+}
+
+// A message that relates to no request waits for the session's first GET stream while several POSTs
+// stream, as it does with none: the call that sent it reports it sent.
+TEST_F(ServerHttpTest, UnrelatedMessageSentWhileSeveralPostsStreamWaitsForTheGetStream) {
+    const auto running = std::make_shared<std::atomic<int>>(0);
+    const auto release = std::make_shared<std::atomic<bool>>(false);
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "wait", "Runs until released", nlohmann::json{{"type", "object"}},
+        [running, release](mcp::Context& /*ctx*/,
+                           nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            ++*running;
+            const auto executor = co_await asio::this_coro::executor;
+            while (!release->load()) {
+                asio::steady_timer timer(executor, std::chrono::milliseconds(5));
+                boost::system::error_code ignored;
+                co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+            }
+            co_return nlohmann::json{{"done", true}};
+        });
+    asio::io_context io;
+    auto work = asio::make_work_guard(io);
+    auto transport = std::make_shared<mcp::HttpServerTransport>(io.get_executor(), "127.0.0.1", 0);
+    mcp_test::spawn_detached(io, transport->listen());
+    mcp_test::spawn_detached(
+        io, [&]() -> mcp::Task<void> { co_await server_->run(transport, io.get_executor()); });
+    std::thread loop([&] { io.run(); });
+    ASSERT_TRUE(eventually([&] { return transport->port() != 0; }));
+    const auto port = transport->port();
+
+    asio::io_context client_ctx;
+    beast::tcp_stream stream(client_ctx);
+    connect_when_listening(stream, port);
+    const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+    const std::string session_id(initialized["Mcp-Session-Id"]);
+    ASSERT_FALSE(session_id.empty());
+    send_json_rpc(stream, make_initialized_notification(), session_id);
+
+    // Two calls that stream their answers and keep running.
+    std::array<beast::tcp_stream, 2> calls{beast::tcp_stream(client_ctx),
+                                           beast::tcp_stream(client_ctx)};
+    int next_id = 2;
+    for (auto& call_stream : calls) {
+        connect_when_listening(call_stream, port);
+        http::request<http::string_body> request{http::verb::post, "/mcp", 11};
+        request.set(http::field::host, "127.0.0.1");
+        request.set(http::field::content_type, "application/json");
+        request.set(http::field::accept, "application/json, text/event-stream");
+        request.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+        request.set("MCP-Session-Id", session_id);
+        request.body() =
+            make_tool_call_request(std::to_string(next_id++), "wait", nlohmann::json::object()).dump();
+        request.prepare_payload();
+        http::write(call_stream, request);
+    }
+    ASSERT_TRUE(eventually([&] { return running->load() == 2; }));
+    asio::co_spawn(io, server_->notify("custom/marker"), asio::use_future).get();
+    release->store(true);
+    std::string seen;
+    for (auto& call_stream : calls) {
+        beast::flat_buffer buffer;
+        http::response<http::string_body> response;
+        http::read(call_stream, buffer, response);
+        seen += response.body();
+    }
+    // The marker is on a stream of the calls, or waits for the GET stream; the second message ends
+    // the read of the GET stream whether or not the marker came first.
+    if (seen.find("custom/marker") == std::string::npos) {
+        seen = read_get_stream(
+            port, session_id,
+            [&] { asio::co_spawn(io, server_->notify("custom/done"), asio::use_future).get(); },
+            "custom/done");
+    }
+    EXPECT_NE(seen.find("custom/marker"), std::string::npos) << seen;
+
+    beast::error_code ignored;
+    stream.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    asio::post(io, [&] { transport->close(); });
+    work.reset();
+    loop.join();
+}
+
+// A request of a session the client has ended can throw UrlElicitationRequired after the next
+// session began: the id it names is recorded for no session, so a completion for it goes to nobody.
+TEST_F(ServerHttpTest, UrlElicitationRequiredAfterTheSessionEndedRecordsNoId) {
+    const auto running = std::make_shared<std::atomic<bool>>(false);
+    const auto release = std::make_shared<std::atomic<bool>>(false);
+    const auto threw = std::make_shared<std::atomic<bool>>(false);
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "require_late", "Needs a sign-in, later", nlohmann::json{{"type", "object"}},
+        [running, release, threw](mcp::Context& /*ctx*/,
+                                  nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            *running = true;
+            const auto executor = co_await asio::this_coro::executor;
+            while (!release->load()) {
+                asio::steady_timer timer(executor, std::chrono::milliseconds(5));
+                boost::system::error_code ignored;
+                co_await timer.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+            }
+            mcp::ElicitRequestURLParams params;
+            params.message = "Please sign in";
+            params.url = "https://example.com/sign-in";
+            params.elicitationId = "late";
+            *threw = true;
+            throw mcp::UrlElicitationRequired({params});
+        });
+    asio::io_context io;
+    auto work = asio::make_work_guard(io);
+    auto transport = std::make_shared<mcp::HttpServerTransport>(io.get_executor(), "127.0.0.1", 0);
+    mcp_test::spawn_detached(io, transport->listen());
+    mcp_test::spawn_detached(
+        io, [&]() -> mcp::Task<void> { co_await server_->run(transport, io.get_executor()); });
+    std::thread loop([&] { io.run(); });
+    ASSERT_TRUE(eventually([&] { return transport->port() != 0; }));
+    const auto port = transport->port();
+
+    asio::io_context client_ctx;
+    const auto open_session = [&](beast::tcp_stream& stream) {
+        auto initialize = make_initialize_request("1");
+        initialize["params"]["capabilities"] = {{"elicitation", {{"url", nlohmann::json::object()}}}};
+        const auto initialized = send_json_rpc(stream, initialize);
+        std::string session_id(initialized["Mcp-Session-Id"]);
+        send_json_rpc(stream, make_initialized_notification(), session_id);
+        return session_id;
+    };
+    beast::tcp_stream first_stream(client_ctx);
+    connect_when_listening(first_stream, port);
+    const auto first = open_session(first_stream);
+    ASSERT_FALSE(first.empty());
+    beast::tcp_stream call_stream(client_ctx);
+    connect_when_listening(call_stream, port);
+    {
+        http::request<http::string_body> call{http::verb::post, "/mcp", 11};
+        call.set(http::field::host, "127.0.0.1");
+        call.set(http::field::content_type, "application/json");
+        call.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+        call.set("MCP-Session-Id", first);
+        call.body() = make_tool_call_request("2", "require_late", nlohmann::json::object()).dump();
+        call.prepare_payload();
+        http::write(call_stream, call);
+    }
+    ASSERT_TRUE(eventually([&] { return running->load(); }));
+
+    http::request<http::empty_body> end{http::verb::delete_, "/mcp", 11};
+    end.set(http::field::host, "127.0.0.1");
+    end.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+    end.set("MCP-Session-Id", first);
+    http::write(first_stream, end);
+    {
+        beast::flat_buffer buffer;
+        http::response<http::string_body> response;
+        http::read(first_stream, buffer, response);
+        ASSERT_EQ(response.result_int(), 200U);
+    }
+    beast::tcp_stream second_stream(client_ctx);
+    connect_when_listening(second_stream, port);
+    const auto second = open_session(second_stream);
+    ASSERT_FALSE(second.empty());
+
+    release->store(true);
+    ASSERT_TRUE(eventually([&] { return threw->load(); }));
+    // The loop thread runs the handler's throw and what follows it before it takes up work queued
+    // after the throw.
+    for (int round = 0; round < 3; ++round) {
+        std::promise<void> reached;
+        asio::post(io, [&reached] { reached.set_value(); });
+        reached.get_future().get();
+    }
+    // The stream carries what was sent to it, then the marker that ends the read.
+    const bool sent =
+        asio::co_spawn(io, server_->notify_elicitation_complete("late"), asio::use_future).get();
+    EXPECT_FALSE(sent);
+    const auto received = read_get_stream(
+        port, second,
+        [&] { asio::co_spawn(io, server_->notify("custom/done"), asio::use_future).get(); },
+        "custom/done");
+    EXPECT_EQ(received.find("notifications/elicitation/complete"), std::string::npos) << received;
+
+    beast::error_code ignored;
+    call_stream.socket().close(ignored);
+    asio::post(io, [&] { transport->close(); });
+    work.reset();
+    loop.join();
+}
+
+// A UrlElicitationRequired that names an id another session has in progress fails the request and
+// records none of its ids: a completion for another of them reaches nobody.
+TEST_F(ServerHttpTest, UrlElicitationRequiredRecordsNoIdWhenOneIsInUse) {
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "require_ids", "Needs URL elicitations with given ids", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& /*ctx*/, nlohmann::json args) -> mcp::Task<nlohmann::json> {
+            std::vector<mcp::ElicitRequestURLParams> list;
+            for (const auto& id : args.at("ids")) {
+                mcp::ElicitRequestURLParams params;
+                params.message = "Please sign in";
+                params.url = "https://example.com/sign-in";
+                params.elicitationId = id.get<std::string>();
+                list.push_back(params);
+            }
+            throw mcp::UrlElicitationRequired(list);
+        });
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0);
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    asio::io_context client_ctx;
+    const auto open_session = [&](beast::tcp_stream& stream) {
+        connect_when_listening(stream, port);
+        auto initialize = make_initialize_request("1");
+        initialize["params"]["capabilities"] = {{"elicitation", {{"url", nlohmann::json::object()}}}};
+        const auto initialized = send_json_rpc(stream, initialize);
+        std::string id(initialized["Mcp-Session-Id"]);
+        send_json_rpc(stream, make_initialized_notification(), id);
+        return id;
+    };
+    const auto require = [&](beast::tcp_stream& stream, const std::string& session_id,
+                             nlohmann::json ids) {
+        return nlohmann::json::parse(
+            send_json_rpc(stream, make_tool_call_request("2", "require_ids", {{"ids", std::move(ids)}}),
+                          session_id)
+                .body());
+    };
+    beast::tcp_stream first(client_ctx);
+    beast::tcp_stream second(client_ctx);
+    const auto first_session = open_session(first);
+    const auto second_session = open_session(second);
+    EXPECT_EQ(require(first, first_session, {"taken"})["error"]["code"],
+              mcp::constants::jsonrpc::g_URL_ELICITATION_REQUIRED);
+    EXPECT_EQ(require(second, second_session, {"fresh", "taken"})["error"]["code"],
+              mcp::constants::jsonrpc::g_INTERNAL_ERROR);
+
+    EXPECT_FALSE(server_->sync().notify_elicitation_complete("fresh"));
+    EXPECT_TRUE(server_->sync().notify_elicitation_complete("taken"));
+
+    beast::error_code ignored;
+    first.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    second.socket().shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+    server_->stop();
+    server_thread.join();
+}
+
 // A manager constructed with a server serves it on the application's loop as run_http() does: the
 // server answers 2026-07-28 requests, and each legacy session gets a server with its registrations.
 TEST_F(ServerHttpTest, ManagerServesTheServerItIsGiven) {
@@ -1007,6 +1875,50 @@ class ServerHttpDrainTest : public ServerHttpTest {
     std::vector<std::string> events() {
         const std::scoped_lock lock(events_mutex_);
         return events_;
+    }
+
+    /// A GET that resumes a legacy session from its first notification, after a second one, is
+    /// answered 410 by a run with @p options.
+    void expect_first_event_gone(const mcp::HttpRunOptions& options) {
+        const auto port = start(options);
+
+        asio::io_context client_ctx;
+        beast::tcp_stream stream(client_ctx);
+        connect_when_listening(stream, port);
+        const auto initialized = send_json_rpc(stream, make_initialize_request("1"));
+        const std::string session_id(initialized["Mcp-Session-Id"]);
+        ASSERT_FALSE(session_id.empty());
+        send_json_rpc(stream, make_initialized_notification(), session_id);
+
+        OpenGetStream get(port, session_id);
+        server_->sync().notify("custom/one");
+        const auto received = get.read_until("custom/one");
+        const auto event_at = received.find("custom/one");
+        ASSERT_NE(event_at, std::string::npos) << received;
+        const auto id_at = received.rfind("id: ", event_at);
+        ASSERT_NE(id_at, std::string::npos) << received;
+        const auto first_id = received.substr(id_at + 4, received.find('\n', id_at) - id_at - 4);
+        server_->sync().notify("custom/two");
+        EXPECT_NE(get.read_until("custom/two").find("custom/two"), std::string::npos);
+
+        beast::tcp_stream resume(client_ctx);
+        connect_when_listening(resume, port);
+        http::request<http::empty_body> request{http::verb::get, "/mcp", 11};
+        request.set(http::field::host, "127.0.0.1");
+        request.set(http::field::accept, "text/event-stream");
+        request.set("MCP-Protocol-Version", std::string(protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+        request.set("MCP-Session-Id", session_id);
+        request.set("Last-Event-ID", first_id);
+        http::write(resume, request);
+        beast::flat_buffer buffer;
+        http::response<http::string_body> response;
+        resume.expires_after(g_hang_guard);
+        http::read(resume, buffer, response);
+        EXPECT_EQ(response.result_int(), 410U) << first_id;
+
+        server_->stop();
+        join();
+        EXPECT_FALSE(run_error_);
     }
 
     /// An in-flight request is answered when the run is ended by @p end.
@@ -1837,6 +2749,20 @@ TEST_F(ServerHttpDrainTest, TwoLoopThreadsServeModernAndLegacySessionsAndRefuseS
     EXPECT_EQ(events(), (std::vector<std::string>{"drain"}));
 }
 
+// run_http() gives each session the event store its options ask for: a GET that resumes from an
+// event a store of one event no longer holds is answered 410.
+TEST_F(ServerHttpDrainTest, SessionsKeepAsManyEventsAsTheOptionsSay) {
+    mcp::HttpRunOptions options;
+    options.event_store_capacity = 1;
+    expect_first_event_gone(options);
+}
+
+TEST_F(ServerHttpDrainTest, SessionsKeepAsManyEventBytesAsTheOptionsSay) {
+    mcp::HttpRunOptions options;
+    options.event_store_max_bytes = 1;
+    expect_first_event_gone(options);
+}
+
 TEST_F(ServerHttpDrainTest, OptionsThatCannotWorkAreRefusedBeforeAnythingRuns) {
     const auto refused = [this](const std::function<void(mcp::HttpRunOptions&)>& change) {
         mcp::HttpRunOptions options;
@@ -1847,6 +2773,8 @@ TEST_F(ServerHttpDrainTest, OptionsThatCannotWorkAreRefusedBeforeAnythingRuns) {
         EXPECT_FALSE(configured.load());
     };
     refused([](mcp::HttpRunOptions& options) { options.io_threads = 0; });
+    refused([](mcp::HttpRunOptions& options) { options.event_store_capacity = 0; });
+    refused([](mcp::HttpRunOptions& options) { options.event_store_max_bytes = 0; });
     refused(
         [](mcp::HttpRunOptions& options) { options.shutdown_timeout = std::chrono::milliseconds(-1); });
     refused(

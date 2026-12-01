@@ -3,6 +3,7 @@
 #include <mcp/core/constants.hpp>
 #include <mcp/core/export.hpp>
 #include <mcp/transport/http_server.hpp>
+#include <mcp/transport/sse_legacy.hpp>
 #include <mcp/transport/transport.hpp>
 
 #include <mcp/core/executor.hpp>
@@ -100,10 +101,12 @@ class MCP_API StreamableHttpSessionManager {
      * @param port Local bind port.
      * @param factory Callback that creates a configured Server for each new session.
      * @param event_store_capacity Per-session event store capacity.
+     * @param event_store_max_bytes Most bytes of events each session's store keeps.
      */
     StreamableHttpSessionManager(
         const Executor& executor, std::string host, unsigned short port, ServerFactory factory,
-        std::size_t event_store_capacity = mcp::constants::event_store::g_DEFAULT_CAPACITY);
+        std::size_t event_store_capacity = mcp::constants::event_store::g_DEFAULT_CAPACITY,
+        std::size_t event_store_max_bytes = mcp::constants::event_store::g_DEFAULT_MAX_BYTES);
 
     /**
      * @brief Construct a multi-session HTTP endpoint that serves @p server, as Server::run_http()
@@ -122,10 +125,12 @@ class MCP_API StreamableHttpSessionManager {
      * @param port Local bind port, or 0 for one the system chooses (see port()).
      * @param server The server to serve.
      * @param event_store_capacity Per-session event store capacity.
+     * @param event_store_max_bytes Most bytes of events each session's store keeps.
      */
     StreamableHttpSessionManager(
         const Executor& executor, std::string host, unsigned short port, Server& server,
-        std::size_t event_store_capacity = mcp::constants::event_store::g_DEFAULT_CAPACITY);
+        std::size_t event_store_capacity = mcp::constants::event_store::g_DEFAULT_CAPACITY,
+        std::size_t event_store_max_bytes = mcp::constants::event_store::g_DEFAULT_MAX_BYTES);
 
     ~StreamableHttpSessionManager();
 
@@ -195,11 +200,11 @@ class MCP_API StreamableHttpSessionManager {
      * A request whose token the validator refuses is answered 401 with the bearer challenge. A
      * validator that throws is answered 500, without a challenge, so a failing introspection
      * endpoint does not send clients into re-authorization. A validator that accepts a token may
-     * name the principal it stands for (TokenValidation); handlers of requests served without a
-     * session see it as Context::principal(). A session belongs to the principal that created it:
-     * another principal gets 404. Without a named principal a token counts as one by itself, so a
-     * client that refreshes its token starts a new session; naming the principal avoids that.
-     * Without a validator, a session is not bound to the Authorization header.
+     * name the principal it stands for (TokenValidation); handlers see it as
+     * Context::principal(), also for the requests of a session. A session belongs to the principal
+     * that created it: another principal gets 404. Without a named principal a token counts as one by
+     * itself, so a client that refreshes its token starts a new session; naming the principal avoids
+     * that. Without a validator, a session is not bound to the Authorization header.
      *
      * @throws std::logic_error If listen() has already been called or the manager is closed.
      */
@@ -217,11 +222,11 @@ class MCP_API StreamableHttpSessionManager {
      * A request whose token the validator refuses is answered 401 with the bearer challenge. A
      * validator that throws is answered 500, without a challenge, so a failing introspection
      * endpoint does not send clients into re-authorization. A validator that accepts a token may
-     * name the principal it stands for (TokenValidation); handlers of requests served without a
-     * session see it as Context::principal(). A session belongs to the principal that created it:
-     * another principal gets 404. Without a named principal a token counts as one by itself, so a
-     * client that refreshes its token starts a new session; naming the principal avoids that.
-     * Without a validator, a session is not bound to the Authorization header.
+     * name the principal it stands for (TokenValidation); handlers see it as
+     * Context::principal(), also for the requests of a session. A session belongs to the principal
+     * that created it: another principal gets 404. Without a named principal a token counts as one by
+     * itself, so a client that refreshes its token starts a new session; naming the principal avoids
+     * that. Without a validator, a session is not bound to the Authorization header.
      *
      * @throws std::logic_error If a synchronous validator is already installed, or if listen() has
      *         already been called or the manager is closed.
@@ -439,6 +444,57 @@ class MCP_API StreamableHttpSessionManager {
      */
     void set_stream_options(StreamOptions options);
 
+    /**
+     * @brief Set how the SSE streams of sessions of 2025-11-25 and earlier are written.
+     *
+     * @throws std::invalid_argument If LegacyStreamOptions::sse_retry is not positive.
+     * @throws std::logic_error If listen() has already been called or the manager is closed.
+     */
+    void set_legacy_stream_options(LegacyStreamOptions options);
+
+    /**
+     * @brief Also serve the HTTP+SSE transport of protocol revision 2024-11-05, which the
+     *        specification deprecates in favour of Streamable HTTP.
+     *
+     * @details A GET on LegacySseOptions::sse_path opens a session and answers with an event
+     * stream. Its first event is `endpoint`, whose data is LegacySseOptions::message_path with the
+     * session's opaque `sessionId` as a query parameter; the server's messages follow as `message`
+     * events. A POST of a message to that URL is delivered to the session's Server and answered
+     * 202. The session lasts as long as its stream, and ends when the client closes it or the
+     * manager is closed.
+     *
+     * The endpoint applies the checks of the Streamable HTTP endpoint: the Host and Origin
+     * allowlists, the bearer token validator and scope requirements, the limits of
+     * set_connection_limits(), and SessionLimits::max_sessions, which also counts these sessions.
+     * A session serves only the principal that opened it, and a POST naming another session, or
+     * none, is answered 404 without saying which. Only the revisions before 2026-07-28 are served:
+     * initialize negotiates at most 2025-11-25, and a request of 2026-07-28 is answered 400.
+     * Every answer goes through the one stream. A session whose stream is behind by
+     * StreamOptions::max_queued_notifications messages, or StreamOptions::max_queued_bytes bytes
+     * (counting the write in progress), holds back its Server's next answer to a request, or
+     * message related to one, until the stream catches up; a message is always taken while none is
+     * held, however large. Meanwhile a POST of a request to that session is answered 503, while
+     * its answers and notifications are taken. A message that belongs to no request, such as a
+     * Server::notify(), does not wait: the stream queues it within the same limits and drops it,
+     * counted in StreamStats::dropped_notifications, past them, as a Streamable HTTP session does
+     * with the messages of its GET stream. A client that does not read its stream stalls only the
+     * answers of its own session, until it disconnects or the manager is closed. A client that
+     * closes its stream ends its session. The first session a Server serves reports
+     * DeprecatedFeature::eHttpSse to that Server's deprecation handler.
+     *
+     * @throws std::invalid_argument If a path does not start with `/`, holds `?`, `#` or a space,
+     *         or both paths are the same.
+     * @throws std::logic_error If listen() has already been called or the manager is closed.
+     *
+     * @deprecated The specification deprecates the HTTP+SSE transport (SEP-2596) since protocol
+     * revision 2025-03-26; it may remove it three months after SEP-2596 reaches Final. See the
+     * Deprecations guide.
+     */
+    MCP_DEPRECATED(
+        "SEP-2596: The HTTP+SSE transport is deprecated since protocol revision 2025-03-26; "
+        "earliest removal: three months after SEP-2596 reaches Final; use Streamable HTTP")
+    void set_legacy_sse(LegacySseOptions options);
+
     /// What the 2026-07-28 streams have done so far.
     [[nodiscard]] StreamStats stream_stats() const;
 
@@ -454,7 +510,8 @@ class MCP_API StreamableHttpSessionManager {
      *
      * @details The first call starts the drain, which every call then waits for. A request that
      * begins afterwards is answered `503` with `Connection: close`, and the `subscriptions/listen`
-     * streams of 2026-07-28 and the standalone GET streams of legacy sessions end. The manager
+     * streams of 2026-07-28 and the standalone GET streams of legacy sessions end, as does the
+     * stream of an HTTP+SSE session once its requests are answered. The manager
      * still serves what finishes a request in flight: a legacy client's answers to the server's
      * questions, its notifications such as `notifications/cancelled`, a DELETE that ends its
      * session, and the next round of a 2026-07-28 request, which carries its `requestState`.
@@ -462,7 +519,8 @@ class MCP_API StreamableHttpSessionManager {
      * began carries `Connection: close`.
      *
      * The task completes when no request remains, or after @p timeout. A request counts until its
-     * answer is completely written; the streams the drain ends do not count. A 2026-07-28 handler
+     * answer is completely written, which for an HTTP+SSE session means written to its stream; the
+     * streams the drain ends do not count. A 2026-07-28 handler
      * the server parks while its client answers a question counts, but state the server seals into
      * the `requestState` does not, so the wait can end before the client's next round arrives.
      *

@@ -21,6 +21,9 @@ The SDK includes these transport types:
    it is not the standard Streamable HTTP transport.
 4. **MemoryTransport**: An in-memory transport for unit testing and in-process
    communication.
+5. **LegacySseClientTransport**: The deprecated HTTP+SSE transport of protocol
+   revision 2024-11-05, for a peer that offers nothing newer. The server side is
+   ``StreamableHttpSessionManager::set_legacy_sse()``.
 
 Stdio Transport (Local)
 -----------------------
@@ -247,10 +250,28 @@ anything else was sent gets that response alone. A GET opens the session's
 stream for what the server sends outside any request, one per session, for a
 client whose ``Accept`` lists ``text/event-stream`` (any other GET is answered
 406); the transport sends a request's messages on its own stream, and anything else on
-the GET stream, or on the stream of the only POST waiting when no GET is open.
+the GET stream, or on the stream of the only POST waiting when no GET is open. With
+no GET open and no POST waiting, a message that belongs to no request waits for
+the session's first GET stream, up to the queue limits and the
+``max_request_bytes`` budget; what does not fit is dropped. Once a GET stream has
+existed, its messages wait in the event store, where a GET with ``Last-Event-ID``
+resumes them; a GET without it starts with what is sent from then on.
 Every event is kept in a bounded store, and a GET with ``Last-Event-ID``
 resumes a stream from there: one still going on continues live, and one that
 ended is replayed. A client leaving a stream does not cancel its request.
+Each session's store keeps ``HttpRunOptions::event_store_capacity`` events and
+``event_store_max_bytes`` bytes of them at most, dropping the oldest first; the
+session manager's constructor takes the same two limits. A ``Last-Event-ID``
+the store no longer holds is answered ``410 Gone``.
+In a session of 2025-11-25, every stream starts with a priming event, an event
+id with no data, which a client can name in ``Last-Event-ID`` to resume the
+stream from its start. The GET stream opens with it; a POST's stream carries it
+ahead of its first message, so a POST answered at once is still one body.
+``set_legacy_stream_options()`` takes a ``LegacyStreamOptions``:
+``prime_post_streams = false`` leaves the POST streams unprimed, and
+``sse_retry`` adds a ``retry`` field to a primed stream's first event, the time
+the client should wait before it reconnects. Without it, no ``retry`` field is
+sent and the client chooses.
 Managed sessions also support session IDs and DELETE teardown.
 
 ``HttpClientTransport`` reaches an ``https://`` URL over TLS, directly or through
@@ -264,6 +285,9 @@ with a GET naming its last event. After initialization the transport carries
 the server-selected protocol version on subsequent session requests and
 best-effort DELETE teardown, including when the initialize response arrived in
 an SSE event.
+
+An exchange goes on a connection an earlier one left open; the transport keeps
+four such connections, or as many as ``set_max_idle_connections()`` says.
 
 ``HttpClientTransport`` accepts a JSON response body, an SSE line and the data of an SSE event
 of up to 16 MiB; a larger one fails the request. ``set_max_message_bytes()`` changes
@@ -347,6 +371,78 @@ with Boost.Beast), manage the `HttpServerTransport` lifecycle yourself.
    :start-after: using namespace mcp;
    :end-before: // ========== CONVENIENCE SETUP (this example) ==========
    :dedent: 8
+
+.. _transport-http-sse:
+
+HTTP+SSE Transport (Deprecated)
+-------------------------------
+
+The HTTP+SSE transport is the network transport of protocol revision
+2024-11-05. The specification deprecates it since revision 2025-03-26 in favour
+of Streamable HTTP and asks new implementations not to adopt it, so use it only
+to reach a peer that offers nothing newer (see :doc:`/guides/deprecations`).
+
+A client opens an event stream with a GET. The server's first event is
+``endpoint``, whose data is the URL the client POSTs its messages to, and the
+server's messages follow as ``message`` events; each POST is answered 202.
+Nothing resumes a stream, so when it ends the session is over. The transport
+carries the revisions before 2026-07-28 only: ``initialize`` negotiates at most
+2025-11-25, and a request of 2026-07-28 is refused.
+
+``StreamableHttpSessionManager::set_legacy_sse()`` serves the transport next to
+Streamable HTTP, before ``listen()``. A GET on ``LegacySseOptions::sse_path``
+(``/sse``) opens a session whose endpoint is ``LegacySseOptions::message_path``
+(``/messages``) with the session's opaque ``sessionId``. The Host and Origin
+allowlists, the bearer token validator and the connection limits of the HTTP
+endpoint above apply, and a session serves only the principal that opened it.
+``SessionLimits::max_sessions`` also bounds these sessions, which last as long
+as their streams, and a client that closes its stream ends its session. Every
+answer goes through the one stream. A session whose stream is behind by
+``StreamOptions::max_queued_notifications`` messages or
+``StreamOptions::max_queued_bytes`` bytes holds back its server's next answer,
+and the messages related to a request, until the stream catches up, and answers
+a POST of a request with ``503`` meanwhile. A message that belongs to no
+request, such as ``Server::notify()``, does not wait: the stream queues it
+within the same limits and drops it past them, counted in
+``StreamStats::dropped_notifications``, so a client that does not read holds
+back no other session. A drain waits for the requests of these sessions that
+are not answered yet, and ends their streams. The server side in sync and
+async mode:
+
+.. literalinclude:: ../../examples/features/legacy_sse.cpp
+   :language: cpp
+   :caption: Sync mode
+   :start-after: docs-begin: legacy-sse-server
+   :end-before: docs-end: legacy-sse-server
+   :dedent: 4
+
+.. literalinclude:: ../../examples/features/legacy_sse.cpp
+   :language: cpp
+   :caption: Async mode
+   :start-after: docs-begin: legacy-sse-async-server
+   :end-before: docs-end: legacy-sse-async-server
+   :dedent: 4
+
+``Endpoint::legacy_sse(url)`` connects a ``Client`` in sync mode; in async mode
+the application gives the ``Client`` a ``LegacySseClientTransport`` on its own
+event loop. The transport takes the endpoint the server names, resolved against
+the stream's URL, and refuses one on another scheme, host or port. Its TLS,
+proxy and bearer token settings are those of ``HttpClientTransport``
+(:doc:`/guides/tls`).
+
+.. literalinclude:: ../../examples/features/legacy_sse.cpp
+   :language: cpp
+   :caption: Sync mode
+   :start-after: docs-begin: legacy-sse-client
+   :end-before: docs-end: legacy-sse-client
+   :dedent: 8
+
+.. literalinclude:: ../../examples/features/legacy_sse.cpp
+   :language: cpp
+   :caption: Async mode
+   :start-after: docs-begin: legacy-sse-async-client
+   :end-before: docs-end: legacy-sse-async-client
+   :dedent: 4
 
 WebSocket Transport
 -------------------
@@ -448,6 +544,9 @@ Choosing the Right Transport
 | **HTTP**             | MCP remote endpoints     | - Standard Streamable HTTP request model       |
 |                      |                          | - Managed sessions and bounded event replay    |
 |                      |                          | - TLS of its own or from a reverse proxy       |
++----------------------+--------------------------+------------------------------------------------+
+| **HTTP+SSE**         | Peers of 2024-11-05      | - Deprecated; Streamable HTTP replaces it      |
+|                      |                          | - Revisions before 2026-07-28 only             |
 +----------------------+--------------------------+------------------------------------------------+
 | **WebSocket**        | Agreed custom integration| - Full-duplex persistent channel               |
 |                      |                          | - Separate client and server transport types   |

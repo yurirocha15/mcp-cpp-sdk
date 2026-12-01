@@ -17,6 +17,7 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
     auto session = session_snapshot();
     std::uint64_t epoch = 0;
     MessageSender message_sender;
+    const bool progress_requested = progress_token.has_value();
     if (task_run) {
         // A task's handler has no request to carry its notifications: log messages are dropped
         // and its progress goes to the task's status message.
@@ -37,6 +38,9 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
     }
 
     RequestSender request_sender;
+    // A URL-mode elicitation of a legacy request in a session of 2025-11-25 or later is recorded,
+    // so that its completion goes to this session only.
+    std::optional<ElicitationTarget> elicitation_target;
     if (task_run) {
         request_sender = [task_run](std::string method, std::optional<nlohmann::json> params,
                                     std::optional<std::string> key) -> Task<nlohmann::json> {
@@ -71,6 +75,10 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
                 "server-to-client requests are unavailable for a 2026-07-28 request");
         };
     } else {
+        if (session && negotiated_at_least(mcp::constants::protocol::g_PROTOCOL_VERSION_2025_11_25)) {
+            elicitation_target =
+                ElicitationTarget{.server = weak_from_this(), .session = session, .epoch = epoch};
+        }
         request_sender = [impl = shared_from_this(), session, epoch, cancelled, related_request](
                              const std::string& method, const std::optional<nlohmann::json>& params,
                              const std::optional<std::string>&) -> Task<nlohmann::json> {
@@ -88,6 +96,18 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
         };
     }
 
+    // A 2026-07-28 request declares its own capabilities and belongs to no session.
+    std::shared_ptr<const ClientCapabilities> declared;
+    std::uint64_t declared_session_key = 0;
+    if (request_meta) {
+        declared =
+            std::shared_ptr<const ClientCapabilities>(request_meta, &request_meta->clientCapabilities);
+    } else {
+        std::scoped_lock lock(client_capabilities_mutex);
+        declared = declared_client_capabilities;
+        declared_session_key = session_key;
+    }
+
     Context context{*transport,
                     std::move(request_sender),
                     std::move(cancelled),
@@ -97,6 +117,25 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
                     std::move(request_meta),
                     std::move(principal),
                     mrtr ? mrtr->replaying : nullptr};
+    detail::ContextRouting::set_deprecation_reporter(context, registry->deprecations);
+    if (mrtr && !task_run && !progress_requested) {
+        detail::ContextRouting::mark_progress_token_placeholder(context);
+    }
+    detail::ContextRouting::set_client(context, std::move(declared), declared_session_key);
+    if (mrtr && !task_run) {
+        detail::ContextRouting::set_input_activity(context, mrtr->activity);
+    }
+    if (elicitation_target) {
+        detail::ContextRouting::set_elicitation_routes(
+            context,
+            [registry = registry, target = *elicitation_target](const std::string& id) {
+                registry->elicitations.record(id, target, ElicitationRecords::Clock::now());
+            },
+            [registry = registry, target = *elicitation_target](const std::string& id) {
+                return Impl::complete_own_elicitation(registry, target,
+                                                      std::make_shared<const std::string>(id));
+            });
+    }
     if (notification_rate_limit.burst > 0) {
         detail::ContextRouting::set_notification_budget(
             context, std::make_shared<detail::NotificationBudget>(notification_rate_limit,
@@ -249,11 +288,20 @@ Task<std::string> Server::Impl::dispatch_request_wire(
     // [gcc11-sso: scope-before-await] DO NOT use optional<string> for error state.
     nlohmann::json error_payload;
     int error_code = mcp::constants::jsonrpc::g_INTERNAL_ERROR;
+    // The `data` of a g_URL_ELICITATION_REQUIRED answer; null for any other.
+    nlohmann::json error_data;
+    bool modern_request = false;
+    // Read at the start, since another session may be current by the time the handler throws.
+    const auto request_session = session_snapshot();
+    const std::uint64_t request_epoch = request_session ? session_epoch(*request_session) : 0;
+    const bool request_session_emits_url_errors =
+        negotiated_at_least(mcp::constants::protocol::g_PROTOCOL_VERSION_2025_11_25);
 
     try {
         // A request naming its protocol version in _meta is served on its own, without
         // initialize, and leaves the lifecycle and log level of a session untouched.
         if (checked_modern ? *checked_modern : detail::is_modern_request(json_msg, method)) {
+            modern_request = true;
             // [gcc11-sso: named-aggregate-arg] DO NOT pass RequestScope{...} inside the co_await.
             RequestScope scope{
                 .meta = nullptr,
@@ -360,6 +408,25 @@ Task<std::string> Server::Impl::dispatch_request_wire(
                                       mcp::constants::jsonrpc::g_METHOD_NOT_FOUND,
                                       "Method not found: " + std::string(method));
         }
+    } catch (const UrlElicitationRequired& required) {
+        if (json_msg.contains("id")) {
+            error_payload = detail::sanitize_for_diagnostics(required.what());
+            if (!modern_request && request_session_emits_url_errors) {
+                try {
+                    error_data = url_elicitation_error_data(required, request_session, request_epoch);
+                    error_code = mcp::constants::jsonrpc::g_URL_ELICITATION_REQUIRED;
+                } catch (const std::invalid_argument&) {
+                    // An id another session uses fails the request as any other exception does,
+                    // without telling this client about that session.
+                }
+            }
+        }
+    } catch (const RequestError& error) {
+        if (json_msg.contains("id")) {
+            error_code = error.code();
+            error_payload = detail::sanitize_for_diagnostics(error.what());
+            error_data = error.data();
+        }
     } catch (const InvalidParamsError& error) {
         error_code = mcp::constants::jsonrpc::g_INVALID_PARAMS;
         error_payload = error.what();
@@ -382,6 +449,10 @@ Task<std::string> Server::Impl::dispatch_request_wire(
         }
     }
 
+    if (!error_data.is_null()) {
+        co_return make_error_wire(json_msg.at("id").get<RequestId>(), error_code,
+                                  error_payload.get<std::string>(), std::move(error_data));
+    }
     if (!error_payload.is_null()) {
         co_return make_error_wire(json_msg.at("id").get<RequestId>(), error_code,
                                   error_payload.get<std::string>());
@@ -477,6 +548,12 @@ const std::string& initialize_result_text(InitializeResult result) {
     return s_last.text;
 }
 
+/// A key no other session of the process has; never 0.
+std::uint64_t next_session_key() {
+    static std::atomic<std::uint64_t> s_next{1};
+    return s_next.fetch_add(1, std::memory_order_relaxed);
+}
+
 }  // namespace
 
 Task<std::string> Server::Impl::handle_initialize_wire(const nlohmann::json& json_msg,
@@ -499,6 +576,10 @@ Task<std::string> Server::Impl::handle_initialize_wire(const nlohmann::json& jso
             client_capabilities = declared != params.end() && declared->is_object()
                                       ? *declared
                                       : nlohmann::json::object();
+            negotiated_version = init_result.protocolVersion;
+            declared_client_capabilities =
+                std::make_shared<const ClientCapabilities>(initialize_request.capabilities);
+            session_key = next_session_key();
         }
         if (auto current = session_snapshot(); current && current->http_transport != nullptr) {
             const auto epoch = session_epoch(*current);
@@ -579,10 +660,21 @@ Task<nlohmann::json> Server::Impl::call_on_handler_strand(const TypeErasedHandle
     if (handler_executor) {
         const auto loop = co_await boost::asio::this_coro::executor;
         detail::ContextRouting::through_loop(ctx, loop);
-        co_return co_await detail::run_on_pool(*handler_executor,
-                                               call_handler(handler, ctx, arguments));
+        // A handler that can ask the client runs counted, so that its request parks only once
+        // every part of it waits.
+        co_return co_await detail::run_on_pool(*handler_executor, call_handler(handler, ctx, arguments),
+                                               detail::ContextRouting::input_activity(ctx));
     }
     auto executor = co_await boost::asio::this_coro::executor;
+    auto activity = detail::ContextRouting::input_activity(ctx);
+    if (activity) {
+        // Runs counted, as on the handler executor.
+        auto strand =
+            detail::is_strand_executor(executor) ? executor : detail::make_strand_executor(executor);
+        const boost::asio::any_io_executor counted =
+            detail::CountingExecutor(std::move(strand), std::move(activity));
+        co_return co_await detail::spawn_awaitable(counted, call_handler(handler, ctx, arguments));
+    }
     if (detail::is_strand_executor(executor)) {
         co_return co_await handler(ctx, arguments);
     }
@@ -610,7 +702,14 @@ Task<nlohmann::json> Server::Impl::call_tool_handler(const ToolRegistration& too
             }
         }
         co_return co_await call_on_handler_strand(tool.handler, ctx, arguments);
+    } catch (const RequestError&) {
+        throw;
     } catch (const std::exception& error) {
+        // A session of 2025-11-25 answers this one with a JSON-RPC error instead of a tool error.
+        if (dynamic_cast<const UrlElicitationRequired*>(&error) != nullptr &&
+            emits_url_elicitation_error(ctx.request_meta() != nullptr)) {
+            throw;
+        }
         co_return nlohmann::json(
             make_tool_error_result(detail::sanitize_for_diagnostics(error.what())));
     } catch (...) {
@@ -736,7 +835,11 @@ Task<nlohmann::json> Server::Impl::call_task_preparation(const ToolRegistration&
     };
     try {
         co_return co_await call_on_handler_strand(run, ctx, arguments);
+    } catch (const RequestError&) {
+        throw;
     } catch (const std::exception& error) {
+        // A preparation runs only for a 2026-07-28 request, which has no URL elicitation error, so
+        // UrlElicitationRequired gets an error result here as any other exception does.
         co_return nlohmann::json(
             make_tool_error_result(detail::sanitize_for_diagnostics(error.what())));
     } catch (...) {

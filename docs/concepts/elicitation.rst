@@ -172,24 +172,100 @@ URL-based Elicitation
 
 URL-based elicitation (``ElicitRequestURLParams``) is used when the user needs to perform an action on an external website, such as completing an OAuth flow or verifying their identity.
 
-.. code-block:: cpp
-
-   ElicitRequestURLParams url_params;
-   url_params.mode = "url";
-   url_params.message = "Please sign in to continue";
-   url_params.url = "https://auth.example.com/login?id=123";
-   url_params.elicitationId = "login-flow-456";
-
-   auto result = co_await ctx.elicit(url_params);
+.. literalinclude:: ../../examples/features/url_elicitation.cpp
+   :language: cpp
+   :start-after: docs-begin: url-tool
+   :end-before: docs-end: url-tool
+   :dedent: 4
 
 ``elicitationId`` is optional. For a session of an earlier revision,
 ``ctx.elicit()`` generates one when you leave it unset. A 2026-07-28 question
 carries none: the server removes it from the question it sends.
 
+Completing a URL elicitation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In a session of protocol revision 2025-11-25 whose client declares URL mode
+(``ClientCapabilities::ElicitationCapability::url``), the server can tell the
+client that the user has finished the step on the other site, with
+``notifications/elicitation/complete``. Earlier revisions do not have the
+notification, and a 2026-07-28 question has no id to complete.
+
+- ``ctx.notify_elicitation_complete(id)`` completes an elicitation that the
+  handler's own session sent.
+- ``Server::notify_elicitation_complete(id)``, or
+  ``server.sync().notify_elicitation_complete(id)`` from a thread of the
+  application, completes it after the handler has returned, for instance from
+  the code that receives the other site's callback.
+
+Both return whether the notification was sent, and an id completes once. Over
+HTTP, a client with no GET stream open receives it on its first one, and a
+client that had one reads it with a GET that names ``Last-Event-ID``. The
+notification goes only to the session that sent the elicitation. The server
+remembers the ids its sessions sent for 24 hours, at most 4096 of them and 256
+per session, the oldest going first, and forgets those of a session that ends.
+An ``elicitationId`` that another session has in progress is refused:
+``ctx.elicit()`` throws ``std::invalid_argument``.
+
+A client receives the notifications with ``Client::on_elicitation_complete()``,
+once for each URL elicitation it was sent. It ignores a notification that names
+an id it did not receive or was already told of, as the specification asks.
+
+.. literalinclude:: ../../examples/features/url_elicitation.cpp
+   :language: cpp
+   :start-after: docs-begin: url-client
+   :end-before: docs-end: url-client
+   :dedent: 4
+
+.. literalinclude:: ../../examples/features/url_elicitation.cpp
+   :language: cpp
+   :start-after: docs-begin: url-server-complete
+   :end-before: docs-end: url-server-complete
+   :dedent: 4
+
+Requiring a URL elicitation first
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A handler that cannot answer until the user completes a URL elicitation, such as
+a sign-in on a third-party site, throws ``UrlElicitationRequired`` with the
+elicitations. A 2025-11-25 session gets the JSON-RPC error
+``g_URL_ELICITATION_REQUIRED`` (-32042) with the elicitations in its ``data``,
+for a ``tools/call`` as for any other request, and the server records their ids
+as ``ctx.elicit()`` does, so ``Server::notify_elicitation_complete()`` completes
+them. A session of an earlier revision and a 2026-07-28 request get what any
+other exception gives, and so does an ``elicitationId`` that another session
+has in progress.
+
+A handler throws it like this:
+
+.. literalinclude:: ../../examples/features/url_elicitation.cpp
+   :language: cpp
+   :start-after: docs-begin: url-required
+   :end-before: docs-end: url-required
+   :dedent: 4
+
+On the client the request throws ``McpError``. ``url_elicitations_required()``
+returns the elicitations it lists, and ``on_elicitation_complete()`` reports
+each completion, after which the request can be sent again.
+
+.. literalinclude:: ../../examples/features/url_elicitation.cpp
+   :language: cpp
+   :start-after: docs-begin: url-required-client
+   :end-before: docs-end: url-required-client
+   :dedent: 4
+
+In sync mode the calls go through ``client.sync()``; the handler of
+``on_elicitation()`` is a coroutine in both modes.
+
 Client-side Handling
 --------------------
 
 Clients must register a handler to respond to elicitation requests, with ``mcp::Client::on_elicitation()``.
+A client that makes calls for several callers, such as a proxy, can instead give
+one 2026-07-28 call its own ``RequestOptions::input_answerer``: the questions
+of that call, and of the task it follows, go to the answerer's ``answer``
+function, and the call declares the answerer's ``capabilities``. A session of
+an earlier revision ignores it.
 
 .. literalinclude:: ../../examples/features/elicitation.cpp
    :language: cpp

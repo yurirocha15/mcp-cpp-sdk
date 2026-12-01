@@ -117,7 +117,7 @@ which sends a progress token with the request and is called for each report
 until the answer arrives. ``RequestOptions::log_level`` asks the server for the
 log messages of that call at that level and above; a session of protocol
 revision 2025-11-25 or earlier sets one level for all its requests with a
-``logging/setLevel`` request instead.
+``logging/setLevel`` request instead, which ``Client::set_log_level()`` sends.
 
 .. literalinclude:: ../../examples/sync/client.cpp
    :language: cpp
@@ -339,6 +339,15 @@ followed by the hex SHA-256 of the bearer token (of the whole ``Authorization``
 header when it holds no bearer token), or empty when there is none. It is empty for stdio, WebSocket and memory transports, and for the
 requests of a ``StreamableHttpSessionManager`` session of an older revision,
 which are attributed to the session.
+
+``ctx.progress_token()`` is the progress token the client sent with the request,
+in either revision, and empty when it asked for no progress, so that a handler
+that forwards the call asks for progress only when its client did.
+``ctx.client_capabilities()`` is what the client declared: the request's own
+capabilities in 2026-07-28, and those of the session's ``initialize`` request
+in earlier revisions. ``ctx.session_key()`` is a number that only the session
+the request belongs to has in the process, for state kept per session; it is 0
+for a 2026-07-28 request, which belongs to no session.
 
 Best Practices
 --------------

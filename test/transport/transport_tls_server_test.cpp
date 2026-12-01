@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -180,6 +181,20 @@ std::string request_bytes(http::request<http::string_body> request) {
     std::ostringstream bytes;
     bytes << request;
     return bytes.str();
+}
+
+/// Opens the HTTP+SSE stream of a new session with @p client and reads until its endpoint event.
+void open_sse_stream(RawTlsClient& client) {
+    ASSERT_FALSE(client.handshake());
+    http::request<http::string_body> request{http::verb::get, "/sse", 11};
+    request.set(http::field::accept, "text/event-stream");
+    asio::write(client.stream(), asio::buffer(request_bytes(std::move(request))));
+    std::string received;
+    while (received.find("event: endpoint") == std::string::npos) {
+        std::array<char, 512> chunk{};
+        const auto bytes = client.stream().read_some(asio::buffer(chunk));
+        received.append(chunk.data(), bytes);
+    }
 }
 
 }  // namespace
@@ -399,6 +414,39 @@ TEST(TlsServerTest, AStreamedRequestEndsWhenItsClientResets) {
     socket.close();
     eventually([&] { return host.manager().stream_stats().disconnect_cancels != 0; });
     EXPECT_EQ(host.manager().stream_stats().disconnect_cancels, 1U);
+}
+
+// An HTTP+SSE stream watches its client through TLS: a client that closes its connection ends its
+// session, and a stream the drain ends closes its connection.
+TEST(TlsServerTest, AnHttpSseStreamWatchesItsClientOverTls) {
+    const ManagerHost host([](mcp::StreamableHttpSessionManager& manager) {
+        manager.set_tls(server_options());
+        manager.set_legacy_sse({});
+        // Only the watch, not a keepalive that fails, can end a session the test closes.
+        mcp::StreamOptions options;
+        options.keepalive_interval = std::chrono::hours(1);
+        manager.set_stream_options(options);
+    });
+    {
+        RawTlsClient client(host.port());
+        open_sse_stream(client);
+        EXPECT_EQ(host.manager().session_count(), 1U);
+        client.stream().next_layer().close();
+    }
+    EXPECT_TRUE(eventually([&] { return host.manager().session_count() == 0; }));
+
+    RawTlsClient client(host.port());
+    open_sse_stream(client);
+    auto drained = mcp_test::spawn_future(host.manager().get_executor().get(),
+                                          host.manager().drain(std::chrono::minutes(10)));
+    ASSERT_EQ(drained.wait_for(g_hang_guard), std::future_status::ready);
+    drained.get();
+    boost::system::error_code error;
+    while (!error) {
+        std::array<char, 512> chunk{};
+        (void)client.stream().read_some(asio::buffer(chunk), error);
+    }
+    EXPECT_EQ(host.manager().session_count(), 0U);
 }
 
 }  // namespace transport_tls_server_test

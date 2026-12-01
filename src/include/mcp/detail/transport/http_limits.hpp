@@ -59,6 +59,8 @@ struct HttpListenerBudget {
     std::atomic<std::size_t> connections{0};
     std::atomic<std::size_t> requests{0};
     std::atomic<std::size_t> bytes{0};
+    /// What `bytes` may reach, for a holder that cannot read the configuration.
+    std::atomic<std::size_t> bytes_limit{0};
 };
 
 /// A share of a budget kept in an atomic counter, given back when the lease ends.
@@ -89,6 +91,15 @@ class BudgetLease {
         held_ = amount;
         return true;
     }
+
+    /// Holds @p amount more that the budget already counts, and so checks no limit.
+    void adopt(std::size_t amount) noexcept { held_ += amount; }
+
+    /// Gives back @p amount of what is held, at most all of it.
+    void give_back(std::size_t amount) noexcept { shrink_to(amount < held_ ? held_ - amount : 0); }
+
+    /// Stops tracking what is held, which stays counted in the budget; returns it.
+    [[nodiscard]] std::size_t keep() noexcept { return std::exchange(held_, 0); }
 
     /// Holds @p amount in all, giving back what is above it.
     void shrink_to(std::size_t amount) noexcept {

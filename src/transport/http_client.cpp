@@ -10,6 +10,7 @@
 #include "mcp/detail/protocol/request_meta.hpp"
 #include "mcp/detail/text/diagnostic_text.hpp"
 #include "mcp/detail/transport/http_request_metadata.hpp"
+#include "mcp/detail/transport/sse_decoder.hpp"
 
 #include <mcp/core/async.hpp>
 #include <mcp/core/constants.hpp>
@@ -57,132 +58,23 @@ namespace net = boost::asio;
 
 namespace {
 
-/// Reads a text/event-stream body in the pieces the network delivers it and returns the data of each
-/// event as soon as its terminating blank line arrives. It keeps the last event id and the
-/// reconnection time the server asked for, which a resume needs; comment lines and other fields are
-/// skipped. As the SSE standard has it, CRLF, LF and CR each end a line, an `id` counts once its
-/// event has arrived whole, and an event the stream ends inside of is dropped.
-class SseDecoder {
-   public:
-    SseDecoder() = default;
-    /// A decoder that refuses a line or the data of an event longer than @p max_bytes, for a stream
-    /// resumed after the event @p last_id when one is given.
-    explicit SseDecoder(std::size_t max_bytes, std::string last_id = {})
-        : max_bytes_(max_bytes), last_id_(last_id), id_buffer_(std::move(last_id)) {}
-
-    /// The id of the last whole event that named one, which a resume sends as Last-Event-ID.
-    [[nodiscard]] const std::string& last_id() const { return last_id_; }
-
-    /// The reconnection time a `retry` field asked for, if one did.
-    [[nodiscard]] std::optional<std::chrono::milliseconds> retry() const { return retry_; }
-
-    /// Whether the stream carried an event or an event id.
-    [[nodiscard]] bool carried_anything() const { return carried_anything_; }
-
-    std::vector<std::string> feed(std::string_view chunk) {
-        std::vector<std::string> events;
-        for (const char symbol : chunk) {
-            // The LF of a CRLF, which may come in the next chunk, ends no line of its own.
-            const bool second_of_crlf = symbol == '\n' && after_carriage_return_;
-            after_carriage_return_ = symbol == '\r';
-            if (second_of_crlf) {
-                continue;
-            }
-            if (symbol != '\n' && symbol != '\r') {
-                line_.push_back(symbol);
-                // A data line also holds the field name; consume_line() limits the other lines.
-                const auto slack = mcp::detail::constants::http_client::g_SSE_FIELD_NAME_SLACK_BYTES;
-                if (line_.size() > (max_bytes_ > std::numeric_limits<std::size_t>::max() - slack
-                                        ? std::numeric_limits<std::size_t>::max()
-                                        : max_bytes_ + slack)) {
-                    throw TransportError(TransportError::Kind::eProtocol,
-                                         "An SSE line from the server is too long");
-                }
-                continue;
-            }
-            consume_line(events);
-        }
-        return events;
-    }
-
-   private:
-    void consume_line(std::vector<std::string>& events) {
-        if (line_.empty()) {
-            // The blank line ends the event: its id, or the one before, becomes the stream's.
-            if (id_named_) {
-                last_id_ = id_buffer_;
-                id_named_ = false;
-                carried_anything_ = true;
-            }
-            if (!payload_.empty()) {
-                events.push_back(std::move(payload_));
-                payload_.clear();
-                carried_anything_ = true;
-            }
-        } else if (!line_.starts_with("data:") && line_.size() > max_bytes_) {
-            throw TransportError(TransportError::Kind::eProtocol,
-                                 "An SSE line from the server is too long");
-        } else if (const auto id = field_value("id:")) {
-            const std::string_view value = *id;
-            // An id holding NUL is ignored, as the SSE standard has it.
-            if (value.find('\0') == std::string_view::npos) {
-                id_buffer_.assign(value.data(), value.size());
-                id_named_ = true;
-            }
-        } else if (const auto retry = field_value("retry:")) {
-            const std::string_view value = *retry;
-            if (!value.empty() && value.size() <= g_max_retry_digits &&
-                value.find_first_not_of("0123456789") == std::string_view::npos) {
-                retry_ = std::chrono::milliseconds(std::stoll(std::string(value)));
-            }
-        } else if (const auto data = field_value("data:")) {
-            const std::string_view value = *data;
-            if (payload_.size() + (payload_.empty() ? 0 : 1) + value.size() > max_bytes_) {
-                throw TransportError(TransportError::Kind::eProtocol,
-                                     "An SSE event from the server is too long");
-            }
-            if (!payload_.empty()) {
-                payload_.push_back('\n');
-            }
-            payload_.append(value.data(), value.size());
-        }
-        line_.clear();
-    }
-
-    /// The value of the line when it is the field @p name, which ends with its colon: the rest of
-    /// the line, less one leading space.
-    [[nodiscard]] std::optional<std::string_view> field_value(std::string_view name) const {
-        std::string_view line = line_;
-        if (!line.starts_with(name)) {
-            return std::nullopt;
-        }
-        line.remove_prefix(name.size());
-        if (!line.empty() && line.front() == ' ') {
-            line.remove_prefix(1);
-        }
-        return line;
-    }
-
-    /// Longest `retry` value read, in digits: past this the field is ignored.
-    static constexpr std::size_t g_max_retry_digits = 9;
-
-    std::size_t max_bytes_ = mcp::detail::constants::http_client::g_DEFAULT_MAX_MESSAGE_BYTES;
-    std::string line_;
-    std::string payload_;
-    std::string last_id_;
-    /// The id named since the last blank line, which counts once that event ends.
-    std::string id_buffer_;
-    bool id_named_ = false;
-    bool after_carriage_return_ = false;
-    bool carried_anything_ = false;
-    std::optional<std::chrono::milliseconds> retry_;
-};
+using detail::SseDecoder;
 
 /// The call cannot be sent as it stands, which is its caller's error rather than a failed write.
 class UnsendableCall : public std::runtime_error {
    public:
     using std::runtime_error::runtime_error;
 };
+
+/// A message the client wrote, parsed as nlohmann::json::parse() parses it, and discarded when it is
+/// not JSON. It is the client's own text, so no depth limit applies.
+nlohmann::json parse_own_message(std::string_view message) {
+    nlohmann::json parsed;
+    if (detail::parse_json_fast(message, parsed)) {
+        return parsed;
+    }
+    return nlohmann::json::parse(message, nullptr, false);
+}
 
 /// One request or notification sent the way protocol revision 2026-07-28 sends it: its own HTTP
 /// POST on its own connection, with the headers that mirror the body.
@@ -237,12 +129,7 @@ struct ModernCall {
 }  // namespace
 
 struct HttpClientTransport::Impl {
-    struct ParsedUrl {
-        std::string host;  ///< An IPv6 literal without its brackets.
-        std::string port;
-        std::string path;  ///< The request target: the path and query, never empty.
-        bool https{false};
-    };
+    using ParsedUrl = detail::HttpUrl;
 
     struct SharedState {
         explicit SharedState(net::strand<net::any_io_executor>& strand)
@@ -297,8 +184,11 @@ struct HttpClientTransport::Impl {
             std::shared_ptr<const detail::ConnectPlan> plan;
             std::chrono::steady_clock::time_point since;
         };
-        /// The kept connections, the most recently used last. Touched on the strand only.
+        /// The kept connections, the most recently used last, and how many are kept. Touched on
+        /// the strand only.
         std::deque<IdleConnection> idle_connections;
+        std::size_t max_idle_connections =
+            mcp::detail::constants::http_client::g_DEFAULT_MAX_IDLE_CONNECTIONS;
 
         /// Keeps @p stream for a later request made the way @p plan says, closing the oldest kept
         /// connection when there are as many as are kept.
@@ -311,13 +201,21 @@ struct HttpClientTransport::Impl {
                 detail::close_connection(*idle_connections.front().stream);
                 idle_connections.pop_front();
             }
-            if (idle_connections.size() >=
-                mcp::detail::constants::http_client::g_MAX_IDLE_CONNECTIONS) {
+            if (max_idle_connections == 0) {
+                detail::close_connection(*stream);
+                return;
+            }
+            close_idle_connections_over(max_idle_connections - 1);
+            idle_connections.push_back(
+                IdleConnection{.stream = std::move(stream), .plan = std::move(plan), .since = now});
+        }
+
+        /// Closes the oldest kept connections until at most @p count are left.
+        void close_idle_connections_over(std::size_t count) {
+            while (idle_connections.size() > count) {
                 detail::close_connection(*idle_connections.front().stream);
                 idle_connections.pop_front();
             }
-            idle_connections.push_back(
-                IdleConnection{.stream = std::move(stream), .plan = std::move(plan), .since = now});
         }
 
         /// The most recently used kept connection made the way @p plan says that the server has
@@ -397,62 +295,7 @@ struct HttpClientTransport::Impl {
     }
 
     static ParsedUrl parse_url(const std::string& url) {
-        ParsedUrl parsed;
-        const auto scheme = detail::http_url_scheme(url);
-        if (!scheme) {
-            throw std::invalid_argument("HttpClientTransport URL must start with http:// or https://");
-        }
-        parsed.https = scheme->https;
-
-        // The authority ends where the path, query or fragment begins. The fragment is never
-        // sent, and a query needs the root path.
-        const auto rest = url.substr(scheme->prefix_length);
-        const auto authority_end = rest.find_first_of("/?#");
-        auto authority = rest.substr(0, authority_end);
-        parsed.path = authority_end == std::string::npos ? "" : rest.substr(authority_end);
-        if (const auto fragment = parsed.path.find('#'); fragment != std::string::npos) {
-            parsed.path.erase(fragment);
-        }
-        if (parsed.path.empty() || parsed.path.front() != '/') {
-            parsed.path.insert(0, "/");
-        }
-        if (authority.find('@') != std::string::npos) {
-            throw std::invalid_argument(
-                "HttpClientTransport URL must not carry credentials; use "
-                "set_bearer_token_provider()");
-        }
-
-        parsed.port = parsed.https ? "443" : "80";
-        if (!authority.empty() && authority.front() == '[') {
-            const auto closing = authority.find(']');
-            if (closing == std::string::npos ||
-                (closing + 1 < authority.size() && authority[closing + 1] != ':')) {
-                throw std::invalid_argument("HttpClientTransport URL has a malformed IPv6 host");
-            }
-            parsed.host = authority.substr(1, closing - 1);
-            if (closing + 1 < authority.size()) {
-                parsed.port = authority.substr(closing + 2);
-                if (parsed.port.empty()) {
-                    throw std::invalid_argument("HttpClientTransport URL contains empty port");
-                }
-            }
-        } else {
-            const std::size_t colon_position = authority.find(':');
-            if (colon_position == std::string::npos) {
-                parsed.host = std::move(authority);
-            } else {
-                parsed.host = authority.substr(0, colon_position);
-                parsed.port = authority.substr(colon_position + 1);
-                if (parsed.port.empty()) {
-                    throw std::invalid_argument("HttpClientTransport URL contains empty port");
-                }
-            }
-        }
-
-        if (parsed.host.empty()) {
-            throw std::invalid_argument("HttpClientTransport URL is missing host");
-        }
-        return parsed;
+        return detail::parse_http_url(url, "HttpClientTransport");
     }
 
     /// Builds how the next connections are made from the current settings. Callers hold
@@ -787,13 +630,11 @@ struct HttpClientTransport::Impl {
                 }
 
                 state.timer.expires_at(std::chrono::steady_clock::time_point::max());
-                try {
-                    co_await state.timer.async_wait(net::use_awaitable);
-                } catch (const boost::system::system_error& error) {
-                    if (error.code() != net::error::operation_aborted) {
-                        throw detail::network_failure(error.code(), TransportError::Kind::eIo,
-                                                      "HttpClientTransport");
-                    }
+                boost::system::error_code wait_error;
+                co_await state.timer.async_wait(net::redirect_error(net::use_awaitable, wait_error));
+                if (wait_error && wait_error != net::error::operation_aborted) {
+                    throw detail::network_failure(wait_error, TransportError::Kind::eIo,
+                                                  "HttpClientTransport");
                 }
             }
         } catch (...) {
@@ -829,30 +670,39 @@ struct HttpClientTransport::Impl {
         }
 
         bool handled = false;
-        auto modern_call = impl->route_modern(message, bearer_token_provider, handled);
+        bool session_message = false;
+        std::shared_ptr<ModernCall> call;
+        {
+            auto parsed = parse_own_message(message);
+            call = impl->route_modern(parsed, bearer_token_provider, handled);
+            if (!call && !handled && !is_initialize(parsed)) {
+                // initialize starts the session, so it goes alone; every other message of the
+                // session goes on an exchange of its own.
+                call = legacy_call(parsed);
+                session_message = true;
+            }
+        }
         if (handled) {
             co_return;
         }
-        if (modern_call) {
-            co_await run_modern(impl, std::move(modern_call));
-            co_return;
-        }
-        // initialize starts the session, so it goes alone; every other message of the session
-        // goes on an exchange of its own.
-        if (!is_initialize(message)) {
-            co_await run_legacy(impl,
-                                legacy_call(std::move(message), std::move(bearer_token_provider)));
+        if (call) {
+            call->body = std::move(message);
+            if (session_message) {
+                call->bearer_token_provider = std::move(bearer_token_provider);
+                co_await run_legacy(impl, std::move(call));
+            } else {
+                co_await run_modern(impl, std::move(call));
+            }
             co_return;
         }
 
         while (state.operation_active) {
-            try {
-                co_await state.operation_timer.async_wait(net::use_awaitable);
-            } catch (const boost::system::system_error& error) {
-                if (error.code() != net::error::operation_aborted) {
-                    throw detail::network_failure(error.code(), TransportError::Kind::eIo,
-                                                  "HttpClientTransport");
-                }
+            boost::system::error_code wait_error;
+            co_await state.operation_timer.async_wait(
+                net::redirect_error(net::use_awaitable, wait_error));
+            if (wait_error && wait_error != net::error::operation_aborted) {
+                throw detail::network_failure(wait_error, TransportError::Kind::eIo,
+                                              "HttpClientTransport");
             }
             if (state.closed.load(std::memory_order_acquire)) {
                 throw TransportError(TransportError::Kind::eClosed, "HttpClientTransport is closed");
@@ -942,21 +792,22 @@ struct HttpClientTransport::Impl {
         state.session_lost = false;
     }
 
-    static bool is_initialize(std::string_view message) {
-        const auto parsed = nlohmann::json::parse(message, nullptr, false);
-        return parsed.is_object() && parsed.contains("id") &&
-               parsed.value("method", "") == methods::g_INITIALIZE;
+    static bool is_initialize(const nlohmann::json& parsed) {
+        if (!parsed.is_object() || !parsed.contains("id")) {
+            return false;
+        }
+        const auto method = parsed.find("method");
+        return method != parsed.end() && method->is_string() &&
+               method->get_ref<const std::string&>() == methods::g_INITIALIZE;
     }
 
     /// A message of the legacy session as a call: a request, which waits for its response, or a
     /// notification or response of the client's, which waits for nothing.
-    static std::shared_ptr<ModernCall> legacy_call(std::string message,
-                                                   std::function<std::string()> bearer_token_provider) {
+    /// The caller sets its body and bearer token provider.
+    static std::shared_ptr<ModernCall> legacy_call(const nlohmann::json& parsed) {
         auto call = std::make_shared<ModernCall>();
         call->legacy = true;
         call->expects_response = false;
-        call->bearer_token_provider = std::move(bearer_token_provider);
-        const auto parsed = nlohmann::json::parse(message, nullptr, false);
         if (parsed.is_object()) {
             const auto method = parsed.find("method");
             const auto id = parsed.find("id");
@@ -969,7 +820,6 @@ struct HttpClientTransport::Impl {
                 }
             }
         }
-        call->body = std::move(message);
         return call;
     }
 
@@ -977,13 +827,12 @@ struct HttpClientTransport::Impl {
     static Task<void> wait_for_operation(std::shared_ptr<Impl> impl) {
         auto& state = *impl->state;
         while (state.operation_active) {
-            try {
-                co_await state.operation_timer.async_wait(net::use_awaitable);
-            } catch (const boost::system::system_error& error) {
-                if (error.code() != net::error::operation_aborted) {
-                    throw detail::network_failure(error.code(), TransportError::Kind::eIo,
-                                                  "HttpClientTransport");
-                }
+            boost::system::error_code wait_error;
+            co_await state.operation_timer.async_wait(
+                net::redirect_error(net::use_awaitable, wait_error));
+            if (wait_error && wait_error != net::error::operation_aborted) {
+                throw detail::network_failure(wait_error, TransportError::Kind::eIo,
+                                              "HttpClientTransport");
             }
             if (state.closed.load(std::memory_order_acquire)) {
                 throw TransportError(TransportError::Kind::eClosed, "HttpClientTransport is closed");
@@ -1343,14 +1192,14 @@ struct HttpClientTransport::Impl {
         }
     }
 
-    /// Decides how @p message is sent. A request whose `_meta` names a protocol version is built
-    /// into the call that is returned. A notification travels as one as well once a 2026-07-28
-    /// request has been answered, except notifications/cancelled, which ends the response stream
-    /// of the request it names instead (@p handled is then set).
-    std::shared_ptr<ModernCall> route_modern(const std::string& message,
+    /// Decides how the message @p parsed is sent. A request whose `_meta` names a protocol version
+    /// is built into the call that is returned, which takes @p parsed and leaves its body to the
+    /// caller. A notification travels as one as well once a 2026-07-28 request has been answered,
+    /// except notifications/cancelled, which ends the response stream of the request it names
+    /// instead (@p handled is then set).
+    std::shared_ptr<ModernCall> route_modern(nlohmann::json& parsed,
                                              const std::function<std::string()>& bearer_provider,
                                              bool& handled) {
-        auto parsed = nlohmann::json::parse(message, nullptr, false);
         if (!parsed.is_object()) {
             return nullptr;
         }
@@ -1399,7 +1248,6 @@ struct HttpClientTransport::Impl {
             call->version = state->modern_version;
             call->expects_response = false;
         }
-        call->body = message;
         call->message = std::move(parsed);
         return call;
     }
@@ -2069,6 +1917,14 @@ void HttpClientTransport::set_max_message_bytes(std::size_t bytes) {
     impl_->max_message_bytes.store(bytes, std::memory_order_relaxed);
 }
 
+void HttpClientTransport::set_max_idle_connections(std::size_t count) {
+    auto state = impl_->state;
+    net::post(impl_->strand, [state, count] {
+        state->max_idle_connections = count;
+        state->close_idle_connections_over(count);
+    });
+}
+
 void HttpClientTransport::set_reinitialize_on_expired_session(bool enabled) {
     auto state = impl_->state;
     net::post(impl_->strand, [state, enabled] { state->reinitialize_on_expired_session = enabled; });
@@ -2167,12 +2023,11 @@ void HttpClientTransport::close() {
                     shared_state->stream->socket().close(ignored);
                 }
                 while (shared_state->operation_active) {
-                    try {
-                        co_await shared_state->operation_timer.async_wait(net::use_awaitable);
-                    } catch (const boost::system::system_error& error) {
-                        if (error.code() != net::error::operation_aborted) {
-                            co_return;
-                        }
+                    boost::system::error_code wait_error;
+                    co_await shared_state->operation_timer.async_wait(
+                        net::redirect_error(net::use_awaitable, wait_error));
+                    if (wait_error && wait_error != net::error::operation_aborted) {
+                        co_return;
                     }
                 }
                 // A write that had already finished keeps its stream, now with a closed socket.

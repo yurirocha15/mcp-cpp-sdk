@@ -11,14 +11,17 @@
 #include <mcp/server/cache_hint.hpp>
 #include <mcp/server/handler.hpp>
 #include <mcp/server/http_run_options.hpp>
+#include <mcp/server/listen_event.hpp>
 #include <mcp/server/middleware.hpp>
 #include <mcp/server/mrtr_options.hpp>
 #include <mcp/server/protocol_policy.hpp>
+#include <mcp/server/request_error.hpp>
 #include <mcp/server/sync_server.hpp>
 #include <mcp/server/task_options.hpp>
 #include <mcp/server/task_store.hpp>
 #include <mcp/server/tool_params.hpp>
 #include <mcp/server/tool_validation.hpp>
+#include <mcp/server/url_elicitation.hpp>
 #include <mcp/transport/request_context.hpp>
 #include <mcp/transport/transport.hpp>
 
@@ -445,6 +448,17 @@ class MCP_API Server {
     /// Progress and log notifications dropped by set_notification_rate_limit() since this server
     /// was created.
     [[nodiscard]] std::uint64_t dropped_notifications() const;
+
+    /**
+     * @brief Receive the notice of each deprecated feature this server's handlers use.
+     *
+     * @details The first call to Context::log(), Context::log_info(), Context::sample_llm(),
+     * Context::request_roots() or get_log_level() reports its feature once, for this server and
+     * the servers built for its other sessions. Must be called before run().
+     *
+     * @param handler Receives each notice; an empty handler restores standard error.
+     */
+    void set_deprecation_handler(DeprecationHandler handler);
 
     /**
      * @brief Run tool, resource, prompt and extension method handlers on @p executor instead of
@@ -1012,6 +1026,51 @@ class MCP_API Server {
     Task<void> notify_resource_updated(const std::string& uri);
 
     /**
+     * @brief Send the notification @p method to every session of protocol revision 2025-11-25 or
+     *        earlier.
+     *
+     * @details Reaches the sessions that began with initialize: the session of run() or run_stdio(),
+     * or each session of run_http(). A 2026-07-28 client receives only the notification types its
+     * subscriptions/listen stream asked for, so it gets none of these. Those types go through
+     * notify_tools_list_changed(), notify_prompts_list_changed(), notify_resources_list_changed()
+     * and notify_resource_updated(), which reach both kinds of client, and so do the other
+     * notifications this server addresses itself; notify() refuses them all. A session whose
+     * transport cannot take the message ends through that transport.
+     *
+     * @param method The method, such as one that an extension defines.
+     * @param params The params, an object; none when absent.
+     * @throws std::invalid_argument If @p params is not an object, or @p method is
+     *         notifications/tools/list_changed, notifications/prompts/list_changed,
+     *         notifications/resources/list_changed, notifications/resources/updated,
+     *         notifications/tasks, notifications/elicitation/complete, notifications/progress,
+     *         notifications/message, notifications/cancelled, notifications/initialized or
+     *         notifications/subscriptions/acknowledged.
+     */
+    Task<void> notify(std::string method, std::optional<nlohmann::json> params = std::nullopt);
+
+    /**
+     * @brief Tell a client that a URL-mode elicitation has completed, after the handler that
+     *        sent it has returned.
+     *
+     * @details Sends `notifications/elicitation/complete` naming @p elicitation_id to the session
+     * that sent the elicitation through Context::elicit() or UrlElicitationRequired, and to no
+     * other session of this server or of run_http(). It is sent when that session still runs,
+     * negotiated 2025-11-25 and its client declared URL-mode elicitation. The notification goes
+     * once: the record of the id ends whether or not it is sent. Over HTTP, a client with no GET
+     * stream open gets it on its first one, and a client that had one reads it from the event store
+     * with a GET that names `Last-Event-ID`. A record also ends when its session ends, after 24 hours,
+     * and when the sessions hold too many: 256 for one session, whose oldest goes first, and 4096 for
+     * the server. An id no record holds, as for a session of an earlier revision or a 2026-07-28
+     * request, sends nothing.
+     *
+     * The Server object must outlive the returned task.
+     *
+     * @param elicitation_id The `elicitationId` of the elicitation.
+     * @return A task that resolves to whether the notification was sent.
+     */
+    Task<bool> notify_elicitation_complete(const std::string& elicitation_id);
+
+    /**
      * @brief Ends every open subscriptions/listen stream gracefully.
      *
      * Each stream's request is answered with its empty `resultType: "complete"` result carrying
@@ -1042,12 +1101,57 @@ class MCP_API Server {
      */
     void on_unsubscribe(const SubscriptionHandler& handler);
 
+    /// @brief Callback invoked when a subscriptions/listen stream opens or closes.
+    using ListenHandler = std::function<void(const ListenEvent&)>;
+
+    /**
+     * @brief Register a callback for the 2026-07-28 subscriptions/listen streams of this server.
+     *
+     * @details The callback receives a ListenEvent of kind ListenEventKind::eOpened once the server
+     * has decided what a stream receives, before it sends the acknowledgment, and one of kind
+     * ListenEventKind::eClosed when that stream ends. It runs on the thread that serves the request.
+     * An exception it throws when a stream opens answers the request as a handler's exception does,
+     * and no stream opens; one it throws when a stream closes is ignored. on_subscribe() and
+     * on_unsubscribe() concern the resources/subscribe requests of earlier revisions only.
+     *
+     * @param handler The callback; an empty one removes it.
+     */
+    void on_listen(ListenHandler handler);
+
+    /**
+     * @brief Register a callback for the notifications/roots/list_changed that clients send.
+     *
+     * @deprecated Protocol revision 2026-07-28 deprecates roots (SEP-2577); the specification may
+     * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
+     *
+     * @details A client that declared `roots.listChanged` sends the notification when its roots
+     * change, in a session of 2025-11-25 or earlier; revision 2026-07-28 has no such notification.
+     * The callback receives the principal of the session that sent it, as Context::principal()
+     * gives it, once for each notification after the session is initialized. An exception it
+     * throws is ignored. A handler that needs the new roots asks for them with
+     * Context::request_roots().
+     *
+     * @param handler The callback; an empty one removes it.
+     */
+    MCP_DEPRECATED(
+        "SEP-2577: Roots is deprecated since protocol revision 2026-07-28; earliest "
+        "removal: first revision released on or after 2027-07-28; pass directories or files "
+        "through tool parameters, resource URIs or server configuration")
+    void on_roots_list_changed(std::function<void(std::string_view principal)> handler);
+
     /**
      * @brief Get the currently active server log level.
+     *
+     * @deprecated Protocol revision 2026-07-28 deprecates logging (SEP-2577). See the Deprecations
+     * guide.
      *
      * @return The log level used when filtering context log messages of requests of 2025-11-25
      * and earlier. A 2026-07-28 request is filtered by its own io.modelcontextprotocol/logLevel.
      */
+    MCP_DEPRECATED(
+        "SEP-2577: Logging is deprecated since protocol revision 2026-07-28; earliest "
+        "removal: first revision released on or after 2027-07-28; log to stderr on stdio "
+        "and use OpenTelemetry for observability")
     [[nodiscard]] LoggingLevel get_log_level() const;
 
    private:
@@ -1128,6 +1232,10 @@ class MCP_API Server {
 
     friend class SyncServer;
     friend class StreamableHttpSessionManager;
+
+    /// Reports @p feature to this server's deprecation handler, once for the servers sharing its
+    /// registry.
+    void report_deprecated(DeprecatedFeature feature) const;
 
     /// The runs of this server in progress, which the run forms register with.
     [[nodiscard]] std::shared_ptr<detail::RunControl> run_control() const;

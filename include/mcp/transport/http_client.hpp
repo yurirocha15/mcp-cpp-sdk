@@ -63,8 +63,8 @@ class MCP_API HttpStatusError : public std::runtime_error {
  * GET that names its last event.
  *
  * An exchange goes on a connection that an earlier one read to the end, when the server left it
- * open. Up to four such connections are kept; one that sat idle for 90 seconds, or that the server
- * has closed, is not used again.
+ * open. Up to four such connections are kept, or as many as set_max_idle_connections() says; one
+ * that sat idle for 90 seconds, or that the server has closed, is not used again.
  */
 class MCP_API HttpClientTransport final : public ITransport {
    public:
@@ -165,6 +165,18 @@ class MCP_API HttpClientTransport final : public ITransport {
      * @param bytes The default is 16 MiB; zero accepts only empty bodies.
      */
     void set_max_message_bytes(std::size_t bytes);
+
+    /**
+     * @brief Set how many connections the transport keeps open for later exchanges.
+     *
+     * @details A connection an exchange read to the end, which the server left open, waits for
+     * the next exchange; past this many the oldest one is closed. A client with more requests in
+     * flight at once than it keeps connections opens a new one for each request over the count.
+     * Safe to call at any time; connections over a lower count are closed at once.
+     *
+     * @param count The default is 4; zero keeps none.
+     */
+    void set_max_idle_connections(std::size_t count);
 
     /**
      * @brief Use these TLS settings for the connections opened from now on.

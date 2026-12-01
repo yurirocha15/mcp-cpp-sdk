@@ -63,6 +63,14 @@ class ScriptedTransport final : public mcp::ITransport {
         }
     }
 
+    mcp::Task<mcp::IncomingMessage> read_incoming() override {
+        auto message = co_await read_message();
+        co_return mcp::IncomingMessage{.message = std::move(message), .principal = principal_};
+    }
+
+    /// The principal every message read afterwards is tagged with.
+    void set_principal(std::string principal) { principal_ = std::move(principal); }
+
     mcp::Task<void> write_message(std::string_view message) override {
         // Copied first: the caller's view need not outlive a held write.
         std::string text(message);
@@ -109,6 +117,7 @@ class ScriptedTransport final : public mcp::ITransport {
     boost::asio::strand<boost::asio::any_io_executor> strand_;
     boost::asio::steady_timer timer_;
     std::queue<std::string> incoming_;
+    std::string principal_;
     std::vector<std::string> written_;
     std::function<void(std::string_view)> on_write_;
     bool closed_ = false;

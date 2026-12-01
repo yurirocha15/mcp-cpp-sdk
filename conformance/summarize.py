@@ -11,6 +11,12 @@ from pathlib import Path
 
 TIMESTAMP_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$")
 
+# The suites whose scenarios are the scored set of the pinned runner at the tested revision.
+SCORED_SUITES = ("server", "client")
+# The suites the runner holds apart from that set. They are reported next to it and never mixed
+# into its rows.
+REPORTED_SUITES = ("server-pending", "client-backcompat")
+
 EXPECTED_SCENARIOS = {
     "server": {
         "completion-complete",
@@ -44,6 +50,11 @@ EXPECTED_SCENARIOS = {
         "tools-call-with-progress",
         "tools-list",
     },
+    # The pending suite: scenarios the runner runs but does not count towards a tier.
+    "server-pending": {
+        "json-schema-2020-12",
+        "server-sse-polling",
+    },
     "client": {
         "auth/basic-cimd",
         "auth/metadata-default",
@@ -64,13 +75,17 @@ EXPECTED_SCENARIOS = {
         "sse-retry",
         "tools_call",
     },
+    "client-backcompat": {
+        "auth/2025-03-26-oauth-endpoint-fallback",
+        "auth/2025-03-26-oauth-metadata-backcompat",
+    },
 }
 
 
 def scenario_name(suite: str, root: Path, checks_file: Path) -> str:
     name = checks_file.parent.relative_to(root).as_posix()
     name = TIMESTAMP_SUFFIX.sub("", name)
-    if suite == "server" and name.startswith("server-"):
+    if suite.startswith("server") and name.startswith("server-"):
         name = name.removeprefix("server-")
     return name
 
@@ -138,24 +153,36 @@ def read_metadata(output_dir: Path) -> dict[str, str]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--server-results", type=Path, required=True)
+    parser.add_argument("--server-pending-results", type=Path, required=True)
     parser.add_argument("--client-results", type=Path, required=True)
+    parser.add_argument("--client-backcompat-results", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--server-status", type=int, required=True)
+    parser.add_argument("--server-pending-status", type=int, required=True)
     parser.add_argument("--client-status", type=int, required=True)
+    parser.add_argument("--client-backcompat-status", type=int, required=True)
     args = parser.parse_args()
 
     metadata = read_metadata(args.output_dir)
     suites = {
         "server": summarize_suite("server", args.server_results),
+        "server-pending": summarize_suite("server-pending", args.server_pending_results),
         "client": summarize_suite("client", args.client_results),
+        "client-backcompat": summarize_suite(
+            "client-backcompat", args.client_backcompat_results
+        ),
     }
     summary = {
         "runner": metadata["runner"],
         "protocol_version": metadata["protocol_version"],
         "runner_exit_status": {
             "server": args.server_status,
+            "server-pending": args.server_pending_status,
             "client": args.client_status,
+            "client-backcompat": args.client_backcompat_status,
         },
+        "scored_suites": list(SCORED_SUITES),
+        "reported_suites": list(REPORTED_SUITES),
         "suites": suites,
     }
 
@@ -164,6 +191,17 @@ def main() -> None:
         json.dumps(summary, indent=2) + "\n", encoding="utf-8"
     )
 
+    def row(suite: str) -> str:
+        result = suites[suite]
+        return (
+            f"| {suite} | {result['passed']} | {result['total']} | "
+            f"{result['pass_rate_percent']}% | {summary['runner_exit_status'][suite]} |"
+        )
+
+    table_header = [
+        "| Suite | Passed scenarios | Total scenarios | Pass rate | Runner status |",
+        "|---|---:|---:|---:|---:|",
+    ]
     markdown = [
         "# MCP conformance regression baseline",
         "",
@@ -173,16 +211,22 @@ def main() -> None:
         "The runner status comes from the runner's baseline check, which also fails a scenario",
         "on a warning.",
         "",
-        "| Suite | Passed scenarios | Total scenarios | Pass rate | Runner status |",
-        "|---|---:|---:|---:|---:|",
+        "## Scored scenarios (server active suite and client core suite, "
+        f"protocol {metadata['protocol_version']})",
+        "",
+        *table_header,
+        *(row(suite) for suite in SCORED_SUITES),
+        "",
+        "## Reported scenarios (not part of the scored set above)",
+        "",
+        "The server-pending row is the runner's pending suite, which no tier counts; its",
+        "status also covers check_pending_sse.py. The client-backcompat row is the 2025-03-26",
+        "authorization scenarios, which run without a --spec-version filter.",
+        "",
+        *table_header,
+        *(row(suite) for suite in REPORTED_SUITES),
+        "",
     ]
-    for suite in ("server", "client"):
-        result = suites[suite]
-        markdown.append(
-            f"| {suite} | {result['passed']} | {result['total']} | "
-            f"{result['pass_rate_percent']}% | {summary['runner_exit_status'][suite]} |"
-        )
-    markdown.append("")
     (args.output_dir / "summary.md").write_text("\n".join(markdown), encoding="utf-8")
 
 

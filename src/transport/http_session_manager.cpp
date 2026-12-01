@@ -17,6 +17,7 @@
 #include "mcp/detail/transport/session_pipe.hpp"
 #include "modern_exchange.hpp"
 #include "scope_challenge.hpp"
+#include "sse_legacy_server.hpp"
 #include "tls_accept.hpp"
 
 #include <mcp/core/async.hpp>
@@ -105,20 +106,20 @@ struct LegacyStream {
     std::uint64_t generation{0};
     /// Woken, on the connection's strand, when the stream has something new.
     std::shared_ptr<boost::asio::steady_timer> signal;
-    /// Events to write before any other: those a resumed stream missed, or the priming event.
+    /// Events to write before any other: those a resumed stream missed, or the priming event of
+    /// the GET stream.
     SseEventList replay;
+    /// The priming event of a POST's stream, written ahead of the first event the stream carries,
+    /// so that a POST answered at once still gets one complete response.
+    SseEventList priming;
+    /// The `retry` field of the stream's first event, LegacyStreamOptions::sse_retry for a primed
+    /// stream.
+    std::optional<std::chrono::milliseconds> retry;
     /// Opens the stream at once rather than at its first event, as a GET does.
     bool open_at_once{false};
+    /// The bytes of `replay` that the request's budget lease holds, given back once written.
+    std::size_t replay_charge{0};
 };
-
-/// Appends one SSE event carrying @p data, a JSON-RPC message or nothing, to @p out.
-inline void append_sse_event(std::string& out, const std::string& id, const std::string& data) {
-    out += "id: ";
-    out += id;
-    out += "\ndata: ";
-    out += data;
-    out += "\n\n";
-}
 
 struct SessionRuntime {
     std::string session_id;
@@ -151,6 +152,11 @@ struct SessionRuntime {
     std::shared_ptr<boost::asio::steady_timer> get_timer;
     SseEventList get_events;
     std::uint64_t get_generation{0};
+    /// Messages sent while no GET stream was open and no request waited, for the stream the first
+    /// GET opens, and the bytes they hold, which are counted in `budget`.
+    std::vector<std::string> held_get_messages;
+    std::size_t held_get_bytes{0};
+    std::shared_ptr<detail::HttpListenerBudget> budget;
     /// The session is over, and so are its streams.
     bool ended{false};
 
@@ -174,9 +180,16 @@ struct SessionRuntime {
         return pending_responses.empty();
     }
 
-    explicit SessionRuntime(std::string id, std::size_t event_store_capacity =
-                                                mcp::constants::event_store::g_DEFAULT_CAPACITY)
-        : session_id(std::move(id)), event_store(event_store_capacity) {}
+    SessionRuntime(std::string id, std::size_t event_store_capacity, std::size_t event_store_max_bytes)
+        : session_id(std::move(id)), event_store(event_store_capacity, event_store_max_bytes) {}
+
+    SessionRuntime(const SessionRuntime&) = delete;
+    SessionRuntime& operator=(const SessionRuntime&) = delete;
+    ~SessionRuntime() {
+        if (budget && held_get_bytes != 0) {
+            budget->bytes.fetch_sub(held_get_bytes, std::memory_order_relaxed);
+        }
+    }
 
     [[nodiscard]] std::string protocol_version() const {
         std::scoped_lock lock(protocol_mutex);
@@ -195,6 +208,20 @@ inline std::string generate_session_id() { return detail::generate_secure_sessio
 /// to a request of the server, or a notification such as notifications/cancelled.
 inline bool is_reply_or_notification(const nlohmann::json& message) {
     return message.is_object() && (!message.contains("method") || !message.contains("id"));
+}
+
+/// Whether @p message is a notifications/cancelled that names a request.
+inline bool is_cancellation(const nlohmann::json& message) {
+    if (!message.is_object() || message.contains("id") || !message.contains("params")) {
+        return false;
+    }
+    const auto method = message.find("method");
+    if (method == message.end() || !method->is_string() ||
+        method->get_ref<const std::string&>() != methods::g_NOTIFICATIONS_CANCELLED) {
+        return false;
+    }
+    const auto& params = message.at("params");
+    return params.is_object() && params.contains("requestId");
 }
 
 /// Whether @p message is a 2026-07-28 request that resumes an earlier round: its params carry the
@@ -310,10 +337,11 @@ inline StringResponse make_empty_json_response(const detail::IncomingRequest& re
 }
 
 inline StringResponse make_sse_response(const detail::IncomingRequest& request,
-                                        const SseEventList& events) {
+                                        const SseEventList& events,
+                                        std::optional<std::chrono::milliseconds> retry = std::nullopt) {
     std::string sse_body;
     for (const auto& [id, data] : events) {
-        append_sse_event(sse_body, id, data);
+        detail::append_sse_event(sse_body, id, data, std::exchange(retry, std::nullopt));
     }
     StringResponse response{http::status::ok, request.version()};
     response.set(http::field::server, "mcp-cpp-sdk");
@@ -343,6 +371,7 @@ struct StreamableHttpSessionManager::Impl {
     StreamableHttpSessionManager::ServerFactory factory;
     CustomRequestHandler custom_handler;
     std::size_t event_store_capacity;
+    std::size_t event_store_max_bytes;
     std::shared_ptr<std::atomic<bool>> json_only_mode_ = std::make_shared<std::atomic<bool>>(false);
     bool stateless_json_mode_{false};
     bool allow_all_origins_{false};
@@ -391,7 +420,8 @@ struct StreamableHttpSessionManager::Impl {
     SessionLimits session_limits;
     /// Guarded by configuration_mutex_.
     HttpConnectionLimits connection_limits_;
-    detail::HttpListenerBudget budget_;
+    std::shared_ptr<detail::HttpListenerBudget> budget_ =
+        std::make_shared<detail::HttpListenerBudget>();
     // Answers every 2026-07-28 request, which belongs to no session. Built from the factory on the
     // first one unless set_modern_server() supplied it, so a peer that needs no session cannot make
     // the factory run per request.
@@ -407,6 +437,9 @@ struct StreamableHttpSessionManager::Impl {
     std::shared_ptr<detail::RunControl> served_run_control_;
     std::atomic<std::uint64_t> header_mismatch_rejections_{0};
     StreamOptions stream_options_;
+    LegacyStreamOptions legacy_stream_options_;
+    /// Null when the HTTP+SSE transport is not served. Set before listen().
+    std::unique_ptr<detail::LegacySseSessions> legacy_sse_;
     std::shared_ptr<detail::StreamCounters> stream_counters_ =
         std::make_shared<detail::StreamCounters>();
 
@@ -414,17 +447,21 @@ struct StreamableHttpSessionManager::Impl {
     /// request that serve_modern_exchange writes as it is produced, or a stream of a legacy session
     /// that serve_legacy_stream writes as its events come.
     using Reply = std::variant<StringResponse, std::shared_ptr<detail::ModernExchange>,
-                               std::shared_ptr<detail_session_mgr::LegacyStream>>;
+                               std::shared_ptr<detail_session_mgr::LegacyStream>,
+                               std::shared_ptr<detail::LegacySseSession>>;
 
     Impl(const boost::asio::any_io_executor& exec, std::string host_arg, unsigned short port_arg,
-         StreamableHttpSessionManager::ServerFactory factory_arg, std::size_t capacity)
+         StreamableHttpSessionManager::ServerFactory factory_arg, std::size_t capacity,
+         std::size_t max_bytes)
         : host(std::move(host_arg)),
           port(port_arg),
           executor(exec),
           listener_strand(boost::asio::make_strand(exec)),
           acceptor(listener_strand),
           factory(std::move(factory_arg)),
-          event_store_capacity(capacity) {
+          event_store_capacity(capacity),
+          event_store_max_bytes(max_bytes) {
+        budget_->bytes_limit.store(connection_limits_.max_request_bytes, std::memory_order_relaxed);
         detail::open_http_acceptor(acceptor, host, port);
 
         boost::system::error_code ec;
@@ -616,10 +653,15 @@ struct StreamableHttpSessionManager::Impl {
         for (const auto& timer : timers) {
             signal_timer(timer);
         }
+        // An HTTP+SSE stream ends once its session has no request left to answer.
+        if (legacy_sse_) {
+            legacy_sse_->end_idle();
+        }
     }
 
     /// The requests whose answer is not completely written, except the streams of begin_stream(),
-    /// and the 2026-07-28 handlers parked while their client answers a question.
+    /// the 2026-07-28 handlers parked while their client answers a question, and the HTTP+SSE
+    /// sessions that owe their client an answer or a write.
     std::size_t requests_in_flight() const {
         std::size_t parked = 0;
         {
@@ -628,8 +670,9 @@ struct StreamableHttpSessionManager::Impl {
                 parked = modern_server_->mrtr_stats().parked;
             }
         }
+        const std::size_t legacy_working = legacy_sse_ ? legacy_sse_->working() : 0;
         std::scoped_lock lock(connections_mutex_);
-        return busy_connections_ + parked;
+        return busy_connections_ + parked + legacy_working;
     }
 
     /// Whether a connection holds a stream that begin_drain() ends.
@@ -680,9 +723,10 @@ struct StreamableHttpSessionManager::Impl {
         auto session_strand = detail::make_strand_executor(executor);
         auto server = build_server(executor);
 
-        auto runtime =
-            std::make_shared<detail_session_mgr::SessionRuntime>(session_id, event_store_capacity);
+        auto runtime = std::make_shared<detail_session_mgr::SessionRuntime>(
+            session_id, event_store_capacity, event_store_max_bytes);
         runtime->principal = std::move(principal);
+        runtime->budget = budget_;
         // What the server writes is routed as it is written; the pipe holds the session weakly,
         // so a session the client ended routes nothing more.
         const std::weak_ptr<detail_session_mgr::SessionRuntime> weak_runtime = runtime;
@@ -690,18 +734,20 @@ struct StreamableHttpSessionManager::Impl {
             session_strand,
             [weak_runtime, json_only = json_only_mode_,
              max_queued = stream_options_.max_queued_notifications,
+             max_queued_bytes = stream_options_.max_queued_bytes,
              counters = stream_counters_](std::string message, const std::string* related_request) {
                 if (auto session = weak_runtime.lock()) {
-                    dispatch_response_to_pending(session.get(), std::move(message),
-                                                 json_only->load(std::memory_order_acquire),
-                                                 related_request, max_queued, *counters);
+                    dispatch_response_to_pending(
+                        session.get(), std::move(message), json_only->load(std::memory_order_acquire),
+                        related_request, max_queued, max_queued_bytes, *counters);
                 }
             },
             [weak_runtime] {
                 if (auto session = weak_runtime.lock()) {
                     end_streams(*session);
                 }
-            });
+            },
+            detail::SessionPipe::WriteGate{}, runtime->principal);
 
         std::size_t max_sessions = 0;
         {
@@ -716,7 +762,7 @@ struct StreamableHttpSessionManager::Impl {
             }
             // at_session_limit() checked before the session was built, without this lock, so
             // initializes that arrive together on several threads can all pass it.
-            if (sessions.size() >= max_sessions) {
+            if (sessions.size() + legacy_session_count() >= max_sessions) {
                 runtime->pipe->close();
                 return nullptr;
             }
@@ -750,7 +796,13 @@ struct StreamableHttpSessionManager::Impl {
             limits = session_limits;
         }
         std::shared_lock lock(sessions_mutex_);
-        return sessions.size() >= limits.max_sessions;
+        return sessions.size() + legacy_session_count() >= limits.max_sessions;
+    }
+
+    /// Counts against SessionLimits::max_sessions with the Streamable HTTP sessions. Call with
+    /// sessions_mutex_ held; the HTTP+SSE table's lock is only ever taken inside it.
+    [[nodiscard]] std::size_t legacy_session_count() const {
+        return legacy_sse_ ? legacy_sse_->size() : 0;
     }
 
     /// Ends the sessions nobody has used for the idle timeout, as a client may leave without a
@@ -892,7 +944,7 @@ struct StreamableHttpSessionManager::Impl {
             token_scopes.reset();
             auto parser = detail::make_request_parser(header_arena);
             parser.body_limit(max_request_body_bytes_);
-            detail::BudgetLease bytes(budget_.bytes, limits.max_request_bytes);
+            detail::BudgetLease bytes(budget_->bytes, limits.max_request_bytes);
             if (client_finished_sending) {
                 if (!co_await detail::read_buffered_request(stream, request_buffer, parser, bytes,
                                                             refuse)) {
@@ -917,7 +969,7 @@ struct StreamableHttpSessionManager::Impl {
                 break;
             }
 
-            detail::BudgetLease slot(budget_.requests, limits.max_requests);
+            detail::BudgetLease slot(budget_->requests, limits.max_requests);
             if (!slot.grow_to(1)) {
                 auto busy = detail_session_mgr::make_error_response(
                     request, http::status::service_unavailable, "Too many requests");
@@ -960,10 +1012,17 @@ struct StreamableHttpSessionManager::Impl {
                 if ((*legacy)->request_key.empty()) {
                     begin_stream(connection);
                 }
-                if (!co_await serve_legacy_stream(stream, request, *legacy)) {
+                if (!co_await serve_legacy_stream(stream, request, *legacy, bytes, slot)) {
                     break;
                 }
                 continue;
+            }
+            if (auto* sse_session = std::get_if<3>(&reply)) {
+                // The stream is not a request in flight; the session's own requests are.
+                begin_stream(connection);
+                co_await legacy_sse_->serve(stream, request, *sse_session,
+                                            stream_options_.keepalive_interval, closed, slot);
+                break;
             }
             auto& response = std::get<0>(reply);
             // A draining endpoint ends the connection after this answer.
@@ -1134,6 +1193,20 @@ struct StreamableHttpSessionManager::Impl {
                                                               "Not found");
         }
 
+        if (legacy_sse_) {
+            const auto path = http_request_path(detail::to_std_string_view(request.target()));
+            if (path == legacy_sse_->options().sse_path) {
+                co_return handle_legacy_sse_get(
+                    request, detail::request_principal(principal_id, request_authorization(request)),
+                    conn_strand);
+            }
+            if (path == legacy_sse_->options().message_path) {
+                co_return handle_legacy_sse_post(
+                    request, detail::request_principal(principal_id, request_authorization(request)),
+                    bytes, token_scopes);
+            }
+        }
+
         if (request.method() == http::verb::post) {
             co_return co_await handle_post(request, conn_strand, stateless_server, bytes,
                                            std::move(principal_id), token_scopes);
@@ -1196,6 +1269,135 @@ struct StreamableHttpSessionManager::Impl {
         }
         return detail_session_mgr::make_json_response(request, http::status::not_found,
                                                       mcp::detail::dump_json(error_body));
+    }
+
+    /// Opens a session for a GET of the event stream's path; the stream answers the GET.
+    Reply handle_legacy_sse_get(const detail::IncomingRequest& request, std::string principal,
+                                const boost::asio::any_io_executor& conn_strand) {
+        if (request.method() != http::verb::get) {
+            auto response = detail_session_mgr::make_error_response(
+                request, http::status::method_not_allowed, "Method not allowed");
+            response.set(http::field::allow, "GET");
+            return response;
+        }
+        if (protocol_policy_ && !protocol_policy_->serve_legacy) {
+            return detail_session_mgr::make_error_response(request, http::status::not_found,
+                                                           "Not found");
+        }
+        if (closed.load(std::memory_order_acquire)) {
+            return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
+                                                           "Transport closed");
+        }
+        auto server = build_server(executor);
+        if (!server) {
+            return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
+                                                           "Server unavailable");
+        }
+        std::size_t max_sessions = 0;
+        detail::LegacySseSessions::Limits limits;
+        {
+            std::scoped_lock lock(configuration_mutex_);
+            max_sessions = session_limits.max_sessions;
+        }
+        limits.max_bytes = stream_options_.max_queued_bytes;
+        limits.max_messages = stream_options_.max_queued_notifications;
+        limits.counters = stream_counters_;
+        std::shared_ptr<detail::LegacySseSession> session;
+        {
+            // Under the lock Streamable HTTP sessions are added under, so the two kinds share
+            // SessionLimits::max_sessions.
+            std::unique_lock lock(sessions_mutex_);
+            limits.max_sessions = max_sessions > sessions.size() ? max_sessions - sessions.size() : 0;
+            session = legacy_sse_->open(executor, conn_strand, std::move(principal), limits);
+        }
+        if (!session) {
+            return detail_session_mgr::make_error_response(
+                request, http::status::service_unavailable,
+                closed.load(std::memory_order_acquire) ? "Transport closed" : "Too many sessions");
+        }
+        server->report_deprecated(DeprecatedFeature::eHttpSse);
+        detail::LegacySseSessions::start(session, std::move(server));
+        return session;
+    }
+
+    Reply handle_legacy_sse_post(const detail::IncomingRequest& request, const std::string& principal,
+                                 detail::BudgetLease& bytes,
+                                 const std::optional<std::vector<std::string>>& token_scopes) const {
+        if (request.method() != http::verb::post) {
+            auto response = detail_session_mgr::make_error_response(
+                request, http::status::method_not_allowed, "Method not allowed");
+            response.set(http::field::allow, "POST");
+            return response;
+        }
+        if (closed.load(std::memory_order_acquire)) {
+            return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
+                                                           "Transport closed");
+        }
+        const auto session_id =
+            detail::LegacySseSessions::session_id_of(detail::to_std_string_view(request.target()));
+        if (!session_id) {
+            return detail_session_mgr::make_error_response(request, http::status::bad_request,
+                                                           "sessionId is required");
+        }
+        // The same answer for an unknown id and another principal's, so ids cannot be probed.
+        const auto session = legacy_sse_->find(*session_id);
+        if (!session || ((bearer_token_validator_ || async_bearer_token_validator_) &&
+                         session->principal != principal)) {
+            return detail_session_mgr::make_error_response(request, http::status::not_found,
+                                                           "Session not found");
+        }
+
+        auto request_json = detail::parse_peer_json(request.body());
+        if (request_json.is_discarded() || !request_json.is_object()) {
+            return detail_session_mgr::make_error_response(request, http::status::bad_request,
+                                                           "Invalid JSON-RPC payload");
+        }
+        if (!bytes.grow_to(request.body().size() + detail::json_memory_cost(request_json))) {
+            return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
+                                                           "Server busy");
+        }
+        if (auto refusal = check_request_scopes(request, request_json, token_scopes)) {
+            return std::move(*refusal);
+        }
+        // initialize is a request of the earlier revisions whatever version it asks for.
+        if (detail::is_modern_http_request(request_json,
+                                           detail::http_header(request, "MCP-Protocol-Version"))) {
+            return detail_session_mgr::make_jsonrpc_error_response(
+                request, http::status::bad_request,
+                mcp::constants::jsonrpc::g_UNSUPPORTED_PROTOCOL_VERSION,
+                "The HTTP+SSE transport serves only protocol revisions before 2026-07-28");
+        }
+        if (request_json.contains("id") && request_json.contains("method") &&
+            !detail::is_request_id(request_json.at("id"))) {
+            return detail_session_mgr::make_jsonrpc_error_response(
+                request, http::status::bad_request, mcp::constants::jsonrpc::g_INVALID_REQUEST,
+                "JSON-RPC request id must be a string or an integer within int64_t");
+        }
+        // A request is refused while the session's writes wait for its stream, since its answer
+        // would wait in memory too. Responses and notifications still go through: they make the
+        // server write nothing.
+        if (request_json.contains("method") && request_json.contains("id") && session->behind()) {
+            return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
+                                                           "Server busy");
+        }
+        std::optional<std::string> request_key;
+        if (request_json.contains("method") && request_json.contains("id")) {
+            request_key = mcp::detail::dump_json(request_json.at("id"));
+            session->request_started(*request_key);
+        } else if (detail_session_mgr::is_cancellation(request_json)) {
+            session->request_cancelled(
+                mcp::detail::dump_json(request_json.at("params").at("requestId")));
+        }
+        try {
+            session->pipe->deliver(std::move(request_json));
+        } catch (const TransportError&) {
+            if (request_key) {
+                session->request_cancelled(*request_key);
+            }
+            return detail_session_mgr::make_error_response(request, http::status::not_found,
+                                                           "Session not found");
+        }
+        return detail_session_mgr::make_empty_json_response(request, http::status::accepted);
     }
 
     static bool has_valid_protocol_header(const detail::IncomingRequest& request) {
@@ -1354,7 +1556,8 @@ struct StreamableHttpSessionManager::Impl {
     ///
     /// @return Whether the connection may carry another request.
     Task<bool> serve_legacy_stream(Connection& stream, const detail::IncomingRequest& request,
-                                   std::shared_ptr<detail_session_mgr::LegacyStream> legacy) const {
+                                   std::shared_ptr<detail_session_mgr::LegacyStream> legacy,
+                                   detail::BudgetLease& bytes, detail::BudgetLease& slot) const {
         auto& session = *legacy->session;
         const bool get_stream = legacy->request_key.empty();
         SseEventList events = std::move(legacy->replay);
@@ -1407,6 +1610,12 @@ struct StreamableHttpSessionManager::Impl {
                 co_return false;
             }
 
+            if (!events.empty() && !legacy->priming.empty()) {
+                events.insert(events.begin(), std::make_move_iterator(legacy->priming.begin()),
+                              std::make_move_iterator(legacy->priming.end()));
+                legacy->priming.clear();
+            }
+
             if (finished && !stream_open && !get_stream) {
                 StringResponse response;
                 if (!response_body.has_value()) {
@@ -1414,7 +1623,7 @@ struct StreamableHttpSessionManager::Impl {
                         request, http::status::internal_server_error,
                         "Missing response body for request");
                 } else if (!events.empty()) {
-                    response = detail_session_mgr::make_sse_response(request, events);
+                    response = detail_session_mgr::make_sse_response(request, events, legacy->retry);
                 } else {
                     response = detail_session_mgr::make_json_response(request, http::status::ok,
                                                                       std::move(*response_body));
@@ -1449,15 +1658,22 @@ struct StreamableHttpSessionManager::Impl {
                 }
                 stream_open = true;
                 wrote = true;
+                if (get_stream) {
+                    // An open GET stream holds no HttpConnectionLimits::max_requests slot.
+                    slot.release();
+                }
             }
 
             if (!events.empty()) {
                 std::string text;
                 for (const auto& [id, data] : events) {
-                    detail_session_mgr::append_sse_event(text, id, data);
+                    detail::append_sse_event(text, id, data,
+                                             std::exchange(legacy->retry, std::nullopt));
                 }
                 events.clear();
-                if (!co_await write_chunk(stream, text)) {
+                const bool written = co_await write_chunk(stream, text);
+                bytes.give_back(std::exchange(legacy->replay_charge, 0));
+                if (!written) {
                     detach_stream(*legacy);
                     co_return false;
                 }
@@ -1719,35 +1935,50 @@ struct StreamableHttpSessionManager::Impl {
         auto timer_signal = std::make_shared<boost::asio::steady_timer>(conn_strand);
         timer_signal->expires_at(std::chrono::steady_clock::time_point::max());
 
+        // A client that takes SSE over HTTP/1.1 gets the request's events as they come, so a
+        // request of the server's own reaches it while the handler waits for the answer.
+        const auto accept_it = request.find(http::field::accept);
+        const bool streams =
+            !is_initialize && request.version() >= mcp::detail::constants::http_client::g_VERSION_11 &&
+            !json_only_mode_->load(std::memory_order_acquire) && accept_it != request.end() &&
+            detail::to_std_string_view(accept_it->value()).find("text/event-stream") !=
+                std::string_view::npos;
+        // The priming event is stored before the request reaches the server, so that it comes
+        // before every event of the stream and a resume from it misses none.
+        const bool primes = streams && legacy_stream_options_.prime_post_streams &&
+                            session->protocol_version() >= "2025-11-25";
+        SseEventList priming;
         {
             std::scoped_lock lock(session->response_mutex);
             if (session->pending_responses.contains(request_id_key)) {
                 co_return detail_session_mgr::make_error_response(request, http::status::bad_request,
                                                                   "Request id already pending");
             }
-            session->pending_responses.emplace(request_id_key,
-                                               detail_session_mgr::PendingResponse{
-                                                   .ready_timer = timer_signal,
-                                                   .response_body = std::nullopt,
-                                                   .stream_events = {},
-                                                   .response_ready = false,
-                                                   .stream = std::to_string(++session->streams),
-                                               });
+            auto stream_id = std::to_string(++session->streams);
+            if (primes) {
+                auto event_id = session->event_store.append(std::string(), stream_id);
+                priming.emplace_back(std::move(event_id), std::string());
+            }
+            session->pending_responses.emplace(request_id_key, detail_session_mgr::PendingResponse{
+                                                                   .ready_timer = timer_signal,
+                                                                   .response_body = std::nullopt,
+                                                                   .stream_events = {},
+                                                                   .response_ready = false,
+                                                                   .stream = std::move(stream_id),
+                                                               });
         }
 
         session->pipe->deliver(std::move(request_json));
 
-        // A client that takes SSE over HTTP/1.1 gets the request's events as they come, so a
-        // request of the server's own reaches it while the handler waits for the answer.
-        const auto accept_it = request.find(http::field::accept);
-        if (!is_initialize && request.version() >= mcp::detail::constants::http_client::g_VERSION_11 &&
-            !json_only_mode_->load(std::memory_order_acquire) && accept_it != request.end() &&
-            detail::to_std_string_view(accept_it->value()).find("text/event-stream") !=
-                std::string_view::npos) {
+        if (streams) {
             auto legacy = std::make_shared<detail_session_mgr::LegacyStream>();
             legacy->session = std::move(session);
             legacy->request_key = request_id_key;
             legacy->signal = std::move(timer_signal);
+            legacy->priming = std::move(priming);
+            if (primes) {
+                legacy->retry = legacy_stream_options_.sse_retry;
+            }
             co_return legacy;
         }
 
@@ -1913,10 +2144,37 @@ struct StreamableHttpSessionManager::Impl {
             if (primes) {
                 auto id = session->event_store.append(std::string(), session->get_stream);
                 legacy->replay.emplace_back(std::move(id), std::string());
+                legacy->retry = legacy_stream_options_.sse_retry;
             }
+            for (auto& held : session->held_get_messages) {
+                auto id = session->event_store.append(held, session->get_stream);
+                legacy->replay.emplace_back(std::move(id), std::move(held));
+            }
+            session->held_get_messages.clear();
+            // The held messages' charge moves to this request until they are written.
+            bytes.adopt(session->held_get_bytes);
+            legacy->replay_charge = std::exchange(session->held_get_bytes, 0);
         }
         legacy->session = std::move(session);
         co_return legacy;
+    }
+
+    /// Whether @p message may be held for the session's first GET stream, charging it to the
+    /// connection budget when it may. The caller holds the session's response_mutex.
+    static bool hold_for_first_get(detail_session_mgr::SessionRuntime& session,
+                                   const std::string& message, std::size_t max_queued,
+                                   std::size_t max_queued_bytes) {
+        if (session.held_get_messages.size() >= max_queued || message.size() > max_queued_bytes ||
+            session.held_get_bytes > max_queued_bytes - message.size()) {
+            return false;
+        }
+        detail::BudgetLease charge(session.budget->bytes,
+                                   session.budget->bytes_limit.load(std::memory_order_relaxed));
+        if (!charge.grow_to(message.size())) {
+            return false;
+        }
+        session.held_get_bytes += charge.keep();
+        return true;
     }
 
     static void signal_timer(const std::shared_ptr<boost::asio::steady_timer>& timer) {
@@ -1926,12 +2184,15 @@ struct StreamableHttpSessionManager::Impl {
     /// Routes a message the session's server wrote: a response to the stream of its POST, which
     /// it ends; a message written as related to a request still waiting, to that request's stream;
     /// and any other message to the GET stream, or, when no GET opened one, to the stream of the
-    /// only POST waiting. With several waiting it travels on the stream of the next response.
+    /// only POST waiting. With several waiting it travels on the stream of the next response, and
+    /// with none waiting it is held for the stream the first GET opens.
     /// Every event is stored in the event store, so a resume finds it; a connection serving the
-    /// stream also gets it, up to @p max_queued not yet written.
+    /// stream also gets it, up to @p max_queued not yet written. A message held for the first GET
+    /// counts against @p max_queued and @p max_queued_bytes too.
     static void dispatch_response_to_pending(detail_session_mgr::SessionRuntime* session,
                                              std::string message, bool json_only,
                                              const std::string* related_request, std::size_t max_queued,
+                                             std::size_t max_queued_bytes,
                                              detail::StreamCounters& counters) {
         // Routing needs only the id and whether a result or error is present, so the message is
         // scanned rather than parsed; the id alone is parsed, to key it as its request was keyed.
@@ -2012,6 +2273,10 @@ struct StreamableHttpSessionManager::Impl {
                     send_on(session->pending_responses.begin()->second, std::move(message));
                 } else if (!session->pending_responses.empty()) {
                     session->unassigned_stream_events.push_back(std::move(message));
+                } else if (hold_for_first_get(*session, message, max_queued, max_queued_bytes)) {
+                    session->held_get_messages.push_back(std::move(message));
+                } else {
+                    counters.dropped_notifications.fetch_add(1, std::memory_order_relaxed);
                 }
             } else {
                 auto pending_it = session->pending_responses.find(request_id_key);
@@ -2066,16 +2331,19 @@ struct StreamableHttpSessionManager::Impl {
 
 StreamableHttpSessionManager::StreamableHttpSessionManager(const Executor& executor, std::string host,
                                                            unsigned short port, ServerFactory factory,
-                                                           std::size_t event_store_capacity)
+                                                           std::size_t event_store_capacity,
+                                                           std::size_t event_store_max_bytes)
     : impl_(std::make_shared<Impl>(executor.get(), std::move(host), port, std::move(factory),
-                                   event_store_capacity)) {}
+                                   event_store_capacity, event_store_max_bytes)) {}
 
 StreamableHttpSessionManager::StreamableHttpSessionManager(const Executor& executor, std::string host,
                                                            unsigned short port, Server& server,
-                                                           std::size_t event_store_capacity)
+                                                           std::size_t event_store_capacity,
+                                                           std::size_t event_store_max_bytes)
     : StreamableHttpSessionManager(
           executor, std::move(host), port,
-          [&server](const Executor&) { return server.session_server(); }, event_store_capacity) {
+          [&server](const Executor&) { return server.session_server(); }, event_store_capacity,
+          event_store_max_bytes) {
     // The manager does not own the server, which the application keeps alive. The deleter does
     // nothing, and the pointer still has a control block, so copies and weak pointers of it behave
     // as those of any other server.
@@ -2159,6 +2427,7 @@ void StreamableHttpSessionManager::set_connection_limits(const HttpConnectionLim
     }
     std::scoped_lock lock(impl_->configuration_mutex_);
     impl_->connection_limits_ = limits;
+    impl_->budget_->bytes_limit.store(limits.max_request_bytes, std::memory_order_relaxed);
 }
 
 void StreamableHttpSessionManager::set_bearer_token_validator(BearerTokenValidator validator) {
@@ -2246,8 +2515,12 @@ void StreamableHttpSessionManager::set_session_limits(const SessionLimits& limit
 }
 
 std::size_t StreamableHttpSessionManager::session_count() const {
-    std::shared_lock lock(impl_->sessions_mutex_);
-    return impl_->sessions.size();
+    std::size_t count = 0;
+    {
+        std::shared_lock lock(impl_->sessions_mutex_);
+        count = impl_->sessions.size();
+    }
+    return impl_->legacy_sse_ ? count + impl_->legacy_sse_->size() : count;
 }
 
 void StreamableHttpSessionManager::set_json_only(bool json_only) {
@@ -2304,6 +2577,31 @@ void StreamableHttpSessionManager::set_stream_options(StreamOptions options) {
     std::scoped_lock lock(impl_->configuration_mutex_);
     impl_->ensure_configurable();
     impl_->stream_options_ = options;
+}
+
+void StreamableHttpSessionManager::set_legacy_sse(LegacySseOptions options) {
+    const auto check_path = [](std::string_view path) {
+        if (path.empty() || path.front() != '/' ||
+            path.find_first_of("?# \t\r\n") != std::string_view::npos) {
+            throw std::invalid_argument(
+                "A legacy SSE path starts with / and holds no query, fragment or space");
+        }
+    };
+    check_path(options.sse_path);
+    check_path(options.message_path);
+    if (options.sse_path == options.message_path) {
+        throw std::invalid_argument("The legacy SSE paths of the stream and the messages differ");
+    }
+    std::scoped_lock lock(impl_->configuration_mutex_);
+    impl_->ensure_configurable();
+    impl_->legacy_sse_ = std::make_unique<detail::LegacySseSessions>(std::move(options));
+}
+
+void StreamableHttpSessionManager::set_legacy_stream_options(LegacyStreamOptions options) {
+    detail::check_legacy_stream_options(options);
+    std::scoped_lock lock(impl_->configuration_mutex_);
+    impl_->ensure_configurable();
+    impl_->legacy_stream_options_ = options;
 }
 
 StreamStats StreamableHttpSessionManager::stream_stats() const {
@@ -2363,6 +2661,9 @@ void StreamableHttpSessionManager::close_impl(const std::shared_ptr<Impl>& impl)
         impl->expiry_timer.cancel();
     });
     impl->close_active_connections();
+    if (impl->legacy_sse_) {
+        impl->legacy_sse_->close();
+    }
 
     std::vector<std::shared_ptr<detail_session_mgr::SessionRuntime>> active_sessions;
     {
@@ -2467,9 +2768,9 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
 
         const auto max_connections =
             detail::resolved_max_connections(impl->current_connection_limits().max_connections);
-        if (impl->budget_.connections.fetch_add(1, std::memory_order_relaxed) >= max_connections) {
+        if (impl->budget_->connections.fetch_add(1, std::memory_order_relaxed) >= max_connections) {
             // Closed at once, so the descriptor is free again for a connection that can be served.
-            impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+            impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
             boost::system::error_code ignored;
             (void)socket.close(ignored);
             continue;
@@ -2477,7 +2778,7 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
         boost::system::error_code endpoint_error;
         const auto protocol = socket.local_endpoint(endpoint_error).protocol();
         if (endpoint_error) {
-            impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+            impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
             boost::system::error_code ignored;
             (void)socket.close(ignored);
             continue;
@@ -2488,7 +2789,7 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
             if (!detail::take_handshake_slot(impl->pending_handshakes_, limit)) {
                 // As past the connection limit: a client that never finishes its handshake must
                 // not keep others from being accepted.
-                impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+                impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
                 boost::system::error_code ignored;
                 (void)socket.close(ignored);
                 continue;
@@ -2502,7 +2803,7 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
                              std::move(conn_socket), detail::TlsContextAccess::native(*impl->tls_))
                        : std::make_shared<Impl::Connection>(std::move(conn_socket));
         if (!impl->register_connection(connection)) {
-            impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+            impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
             Impl::request_connection_close(connection);
             co_return;
         }
@@ -2513,11 +2814,11 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
                     co_await impl->handle_connection(connection, conn_strand);
                 } catch (...) {
                     impl->unregister_connection(connection);
-                    impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+                    impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
                     throw;
                 }
                 impl->unregister_connection(connection);
-                impl->budget_.connections.fetch_sub(1, std::memory_order_relaxed);
+                impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
             },
             [](const std::exception_ptr&) {
                 // Connection errors (EOF, client disconnect) are normal;

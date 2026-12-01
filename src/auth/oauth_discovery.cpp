@@ -1,4 +1,7 @@
+#include "mcp/detail/constants.hpp"
+
 #include <mcp/auth/oauth_discovery.hpp>
+#include <mcp/auth/oauth_http_client.hpp>
 #include <mcp/core/async.hpp>
 
 #include <chrono>
@@ -28,7 +31,20 @@ namespace {
 /// re-opens the hole silently.
 using detail::sanitize_for_diagnostics;
 
+/// Whether @p failure is a 404 or 410 from the URL asked for, not from a redirect target.
+bool reports_absence(const std::exception& failure) {
+    const auto* status = dynamic_cast<const MetadataStatusError*>(&failure);
+    if (status == nullptr || status->after_redirect()) {
+        return false;
+    }
+    return status->status() == mcp::detail::constants::http_client::g_STATUS_NOT_FOUND ||
+           status->status() == mcp::detail::constants::http_client::g_STATUS_GONE;
+}
+
 }  // namespace
+
+MetadataNotFoundError::MetadataNotFoundError(const std::string& message)
+    : std::runtime_error(message) {}
 
 void from_json(const nlohmann::json& json, ProtectedResourceMetadata& metadata) {
     metadata = ProtectedResourceMetadata{};
@@ -112,23 +128,45 @@ struct OAuthDiscoveryClient::Impl {
         std::function<void(const Metadata&)> accept;
         /// Why each URL tried so far gave no document, for the error when none does.
         std::vector<std::string> misses;
+        /// False when a challenge named the URL.
+        bool well_known{true};
+        /// Whether every URL tried so far answered 404 or 410.
+        bool only_absent{true};
+        /// Whether the first URL answered 404 or 410.
+        bool first_absent{false};
+        /// Sent as `MCP-Protocol-Version` when not empty.
+        std::string protocol_version;
 
         /// Records why @p url gave no document: @p failure, led by the URL unless it names it.
         void miss(const std::string& url, const std::exception& failure) {
+            if (misses.empty()) {
+                first_absent = reports_absence(failure);
+            }
+            only_absent = only_absent && reports_absence(failure);
             auto reason = sanitize_for_diagnostics(failure.what());
             const auto where = sanitize_for_diagnostics(url);
             misses.push_back(reason.find(where) == std::string::npos ? where + ": " + reason
                                                                      : std::move(reason));
         }
 
-        /// The error for a discovery in which no URL gave a document: @p summary and the misses.
-        [[nodiscard]] std::runtime_error failure(std::string summary) const {
+        /// Throws @p summary and the misses: a MetadataNotFoundError when every well-known
+        /// location answered 404 or 410, or under 2025-03-26 the first, otherwise a
+        /// std::runtime_error.
+        [[noreturn]] void fail(std::string summary) const {
             summary += " for " + sanitize_for_diagnostics(cache_key);
             for (std::size_t index = 0; index < misses.size(); ++index) {
                 summary += index == 0 ? ": " : "; ";
                 summary += misses[index];
             }
-            return std::runtime_error(summary);
+            // Revision 2025-03-26 knows only the RFC 8414 location, which is tried first.
+            const bool absent =
+                protocol_version == mcp::constants::protocol::g_PROTOCOL_VERSION_2025_03_26
+                    ? first_absent
+                    : only_absent;
+            if (well_known && absent && !misses.empty()) {
+                throw MetadataNotFoundError(summary);
+            }
+            throw std::runtime_error(summary);
         }
     };
 
@@ -199,6 +237,7 @@ struct OAuthDiscoveryClient::Impl {
         if (challenge_metadata_url) {
             // The challenge named the location; take the server at its word and try nothing else.
             operation->urls.push_back(*challenge_metadata_url);
+            operation->well_known = false;
             return run_protected_discovery(std::move(operation));
         }
 
@@ -216,7 +255,8 @@ struct OAuthDiscoveryClient::Impl {
     }
 
     static Task<AuthServerMetadata> discover_auth_server(std::shared_ptr<Impl> owner,
-                                                         std::string issuer_url) {
+                                                         std::string issuer_url,
+                                                         std::string protocol_version = {}) {
         {
             std::scoped_lock lock(owner->cache_mutex);
             const auto iter = owner->auth_cache.find(issuer_url);
@@ -230,6 +270,7 @@ struct OAuthDiscoveryClient::Impl {
         auto operation = std::make_shared<DiscoveryOperation<AuthServerMetadata>>();
         operation->owner = std::move(owner);
         operation->cache_key = std::move(issuer_url);
+        operation->protocol_version = std::move(protocol_version);
 
         if (!parsed.path.empty() && parsed.path != "/") {
             auto path_part = parsed.path;
@@ -281,7 +322,7 @@ struct OAuthDiscoveryClient::Impl {
             }
             co_return *operation->metadata;
         }
-        throw operation->failure("Failed to discover protected resource metadata");
+        operation->fail("Failed to discover protected resource metadata");
     }
 
     static Task<AuthServerMetadata> run_auth_discovery(
@@ -289,7 +330,11 @@ struct OAuthDiscoveryClient::Impl {
         while (operation->next_url < operation->urls.size()) {
             const auto& url = operation->urls[operation->next_url++];
             try {
-                operation->response = co_await operation->owner->http_client->get_json(url);
+                auto fetching =
+                    operation->protocol_version.empty()
+                        ? operation->owner->http_client->get_json(url)
+                        : operation->owner->http_client->get_json(url, operation->protocol_version);
+                operation->response = co_await std::move(fetching);
                 operation->metadata = operation->response.get<AuthServerMetadata>();
 
                 std::scoped_lock lock(operation->owner->cache_mutex);
@@ -306,7 +351,7 @@ struct OAuthDiscoveryClient::Impl {
                 continue;
             }
         }
-        throw operation->failure("Failed to discover authorization server metadata");
+        operation->fail("Failed to discover authorization server metadata");
     }
 
     std::shared_ptr<OAuthHttpClient> http_client;
@@ -339,6 +384,11 @@ Task<ProtectedResourceMetadata> OAuthDiscoveryClient::discover_protected_resourc
 
 Task<AuthServerMetadata> OAuthDiscoveryClient::discover_auth_server(const std::string& issuer_url) {
     return Impl::discover_auth_server(impl_, issuer_url);
+}
+
+Task<AuthServerMetadata> OAuthDiscoveryClient::discover_auth_server(
+    const std::string& issuer_url, const std::string& protocol_version) {
+    return Impl::discover_auth_server(impl_, issuer_url, protocol_version);
 }
 
 void OAuthDiscoveryClient::forget_protected_resource(

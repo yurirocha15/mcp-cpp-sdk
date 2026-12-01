@@ -197,7 +197,9 @@ struct HttpConnectionLimits {
     /// closed. Zero means no limit.
     std::chrono::milliseconds request_read_timeout{
         mcp::constants::http_server::g_DEFAULT_REQUEST_READ_TIMEOUT};
-    /// Requests being handled at once. One past it is answered 503.
+    /// Requests being handled at once. One past it is answered 503. A GET event stream gives its
+    /// place back once its response head is written, so open streams are bounded by
+    /// max_connections and, for a session manager, SessionLimits::max_sessions instead.
     std::size_t max_requests{mcp::constants::http_server::g_DEFAULT_MAX_REQUESTS};
     /// Memory the requests being read or handled may hold together: a body by what has arrived
     /// while it is read, a JSON-RPC message by what it takes parsed. A request past it is answered
@@ -232,6 +234,23 @@ struct StreamOptions {
     /// (HttpConnectionLimits::max_request_bytes), so a notification the budget cannot hold is
     /// dropped too. A message larger than the limit is always dropped.
     std::size_t max_queued_bytes{mcp::constants::http_server::g_DEFAULT_MAX_QUEUED_BYTES};
+};
+
+/**
+ * @brief How an HTTP server transport writes the SSE streams of a session of protocol revision
+ *        2025-11-25 or earlier.
+ *
+ * @details The session's negotiated revision decides, not the MCP-Protocol-Version header of a
+ * request. A GET stream of a 2025-11-25 session always starts with an event that has an id and no
+ * data, which lets the client resume it with Last-Event-ID before it has carried anything.
+ */
+struct LegacyStreamOptions {
+    /// In a 2025-11-25 session, start each POST answered as an SSE stream with such an event too.
+    /// It goes ahead of the stream's first message, so a POST answered at once is still one body.
+    bool prime_post_streams{true};
+    /// The reconnection time a primed stream asks for in its first event's `retry` field. Unset,
+    /// the field is left out and the client chooses.
+    std::optional<std::chrono::milliseconds> sse_retry;
 };
 
 /**

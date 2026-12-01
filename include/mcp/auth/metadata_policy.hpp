@@ -127,6 +127,16 @@ struct MetadataFetchPolicy {
 [[nodiscard]] MCP_API std::string metadata_url_origin(const std::string& url);
 
 /**
+ * @brief Extract the origin of a URL in canonical form.
+ *
+ * @param url Absolute URL.
+ * @return The origin with the scheme and host lower-cased, trailing host dots removed and a default
+ *         port dropped, or an empty string when the URL is malformed. Two URLs share an origin
+ *         exactly when their canonical origins are equal.
+ */
+[[nodiscard]] MCP_API std::string canonical_metadata_url_origin(const std::string& url);
+
+/**
  * @brief Validate a metadata target URL against the scheme and origin controls.
  *
  * @param policy Application policy to apply.

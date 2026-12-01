@@ -29,9 +29,15 @@ class SessionPipe final : public ITransport, public std::enable_shared_from_this
     using Router = std::function<void(std::string message, const std::string* related_request)>;
     /// Called once, when either side closes the pipe.
     using CloseHandler = std::function<void()>;
+    /// Awaited before each answer to a request and each message related to one goes to the router;
+    /// it may hold the message back. The messages that belong to no request pass it by.
+    using WriteGate = std::function<Task<void>()>;
 
-    /// The server's read loop runs on @p strand.
-    SessionPipe(const boost::asio::any_io_executor& strand, Router router, CloseHandler on_close);
+    /// The server's read loop runs on @p strand. An empty @p gate holds nothing back. The server
+    /// writes one message at a time, so a gate that waits keeps the later writes in order. Every
+    /// message of the session is attributed to @p principal, which may be empty.
+    SessionPipe(const boost::asio::any_io_executor& strand, Router router, CloseHandler on_close,
+                WriteGate gate = {}, std::string principal = {});
     ~SessionPipe() override = default;
     SessionPipe(const SessionPipe&) = delete;
     SessionPipe& operator=(const SessionPipe&) = delete;
@@ -45,11 +51,20 @@ class SessionPipe final : public ITransport, public std::enable_shared_from_this
     /// delivered before has been taken. Runs on the strand given to the constructor.
     Task<std::optional<nlohmann::json>> next_message();
 
+    /// The principal every message of the session is attributed to, or null when it is empty.
+    [[nodiscard]] const std::shared_ptr<const std::string>& principal() const { return principal_; }
+
     Task<std::string> read_message() override;
     Task<void> write_message(std::string_view message) override;
     Task<void> write_related_message(std::string_view message,
                                      std::string_view related_request) override;
     void close() override;
+
+    /// True with a gate: a message of no request does not wait behind an answer the gate holds.
+    [[nodiscard]] bool overlapping_writes() const noexcept override { return static_cast<bool>(gate_); }
+
+    /// The raw `id` of the request @p message answers, or nothing when it is not a response.
+    [[nodiscard]] static std::optional<std::string> answered_request(std::string_view message);
 
    private:
     /// Wakes the read loop when it waits. Called with mutex_ held.
@@ -59,6 +74,8 @@ class SessionPipe final : public ITransport, public std::enable_shared_from_this
     boost::asio::steady_timer signal_;  // used on strand_
     Router router_;
     CloseHandler on_close_;
+    WriteGate gate_;
+    std::shared_ptr<const std::string> principal_;
     std::atomic<bool> closed_{false};
     std::mutex mutex_;
     std::deque<nlohmann::json> incoming_;  // guarded by mutex_

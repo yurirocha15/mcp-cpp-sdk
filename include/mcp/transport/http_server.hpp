@@ -64,11 +64,13 @@ class EventStore {
     /**
      * @brief Construct an event store with a given capacity.
      *
-     * @param capacity Maximum number of events to retain. Past
-     *        mcp::constants::event_store::g_MAX_BYTES the oldest go first as well.
+     * @param capacity Maximum number of events to retain.
+     * @param max_bytes Most bytes of event data to retain. Past either limit the oldest events go
+     *        first, and the newest is kept whatever its size.
      */
-    explicit EventStore(std::size_t capacity = mcp::constants::event_store::g_DEFAULT_CAPACITY)
-        : capacity_(capacity) {}
+    explicit EventStore(std::size_t capacity = mcp::constants::event_store::g_DEFAULT_CAPACITY,
+                        std::size_t max_bytes = mcp::constants::event_store::g_DEFAULT_MAX_BYTES)
+        : capacity_(capacity), max_bytes_(max_bytes) {}
 
     /**
      * @brief Append an event to the store and return its assigned ID.
@@ -81,8 +83,7 @@ class EventStore {
         auto id = std::to_string(++next_id_);
         stored_bytes_ += data.size();
         events_.push_back(StoredEvent{.id = id, .stream = std::move(stream), .data = std::move(data)});
-        while (events_.size() > capacity_ ||
-               (events_.size() > 1 && stored_bytes_ > mcp::constants::event_store::g_MAX_BYTES)) {
+        while (events_.size() > capacity_ || (events_.size() > 1 && stored_bytes_ > max_bytes_)) {
             stored_bytes_ -= events_.front().data.size();
             events_.pop_front();
         }
@@ -185,6 +186,7 @@ class EventStore {
     };
 
     std::size_t capacity_;
+    std::size_t max_bytes_;
     std::size_t stored_bytes_{0};
     std::deque<StoredEvent> events_;
     std::uint64_t next_id_{0};
@@ -274,6 +276,14 @@ class MCP_API HttpServerTransport final : public ITransport {
      * @throws std::logic_error If listen() has already been called or the transport is closed.
      */
     void set_stream_options(StreamOptions options);
+
+    /**
+     * @brief Set how the SSE streams of a session of 2025-11-25 or earlier are written.
+     *
+     * @throws std::invalid_argument If LegacyStreamOptions::sse_retry is not positive.
+     * @throws std::logic_error If listen() has already been called or the transport is closed.
+     */
+    void set_legacy_stream_options(LegacyStreamOptions options);
 
     /// What the 2026-07-28 streams of this transport have done.
     [[nodiscard]] StreamStats stream_stats() const;
@@ -511,7 +521,8 @@ class MCP_API HttpServerTransport final : public ITransport {
     /**
      * @brief Send a JSON-RPC message: a response answers its pending HTTP request, and any other
      *        message goes on the session's GET stream, or on the stream of the only request
-     *        waiting when no GET opened one.
+     *        waiting when no GET opened one. Before the first GET, a message that no request
+     *        waits for is held for it.
      *
      * @param message Serialized JSON-RPC message.
      */

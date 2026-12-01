@@ -11,9 +11,9 @@ bool Client::Impl::supports_input_required(std::string_view method) {
            method == methods::g_RESOURCES_READ;
 }
 
-Task<nlohmann::json> Client::Impl::answer_input_requests(std::shared_ptr<Impl> state,
-                                                         std::shared_ptr<const nlohmann::json> requests,
-                                                         std::size_t limit) {
+Task<nlohmann::json> Client::Impl::answer_input_requests(
+    std::shared_ptr<Impl> state, std::shared_ptr<const nlohmann::json> requests, std::size_t limit,
+    std::shared_ptr<const InputAnswerer> answerer) {
     if (requests->size() > limit) {
         throw McpError(mcp::constants::jsonrpc::g_INVALID_REQUEST,
                        "The server asked " + std::to_string(requests->size()) +
@@ -30,7 +30,13 @@ Task<nlohmann::json> Client::Impl::answer_input_requests(std::shared_ptr<Impl> s
         }
         const auto method = std::make_shared<const std::string>(request["method"].get<std::string>());
         RequestHandler handler;
-        {
+        if (answerer) {
+            if (answerer->answer) {
+                handler = [answerer, method](const nlohmann::json& params) {
+                    return answerer->answer(*method, params);
+                };
+            }
+        } else {
             std::scoped_lock lock(state->handlers_mutex);
             const auto found = state->request_handlers.find(*method);
             if (found != state->request_handlers.end()) {
@@ -40,12 +46,23 @@ Task<nlohmann::json> Client::Impl::answer_input_requests(std::shared_ptr<Impl> s
         const bool answerable = *method == methods::g_ELICITATION_CREATE ||
                                 *method == methods::g_SAMPLING_CREATE_MESSAGE ||
                                 *method == methods::g_ROOTS_LIST;
+        if (answerable && answerer) {
+            if (*method == methods::g_SAMPLING_CREATE_MESSAGE) {
+                state->deprecations.report(DeprecatedFeature::eSampling);
+            } else if (*method == methods::g_ROOTS_LIST) {
+                state->deprecations.report(DeprecatedFeature::eRoots);
+            }
+        }
         if (!answerable || !handler) {
+            const char* reason = "no handler is registered for it";
+            if (!answerable) {
+                reason = "that is not a request a client answers";
+            } else if (answerer) {
+                reason = "the call's InputAnswerer has no answer function";
+            }
             throw McpError(mcp::constants::jsonrpc::g_INVALID_REQUEST,
                            "The server asked for " + detail::sanitize_for_diagnostics(*method) +
-                               " in an input_required result, but " +
-                               (answerable ? "no handler is registered for it"
-                                           : "that is not a request a client answers"));
+                               " in an input_required result, but " + reason);
         }
         const nlohmann::json handler_params =
             request.contains("params") ? request["params"] : nlohmann::json::object();
@@ -65,11 +82,12 @@ Task<nlohmann::json> Client::Impl::answer_input_requests(std::shared_ptr<Impl> s
 Task<nlohmann::json> Client::Impl::answers_by(std::shared_ptr<Impl> state,
                                               std::shared_ptr<const nlohmann::json> requests,
                                               std::size_t limit,
-                                              std::chrono::steady_clock::time_point deadline) {
+                                              std::chrono::steady_clock::time_point deadline,
+                                              std::shared_ptr<const InputAnswerer> answerer) {
     auto outcome = std::make_shared<InputAnswers>(state->strand);
     auto handlers = boost::asio::make_strand(state->strand.get_inner_executor());
     boost::asio::co_spawn(
-        handlers, answer_input_requests(state, std::move(requests), limit),
+        handlers, answer_input_requests(state, std::move(requests), limit, std::move(answerer)),
         boost::asio::bind_executor(state->strand,
                                    [outcome](std::exception_ptr failure, nlohmann::json answers) {
                                        outcome->failure = std::move(failure);
@@ -115,7 +133,8 @@ Task<nlohmann::json> Client::Impl::resume_input_required(std::shared_ptr<Impl> s
         }
         request_options.timeout = remaining;
         auto round_params =
-            state->with_request_meta(*version, params, request_options.log_level, declare_tasks);
+            state->with_request_meta(*version, params, request_options.log_level, declare_tasks,
+                                     request_options.input_answerer.get());
         if (input_responses) {
             (*round_params)["inputResponses"] = *input_responses;
         }
@@ -159,7 +178,8 @@ Task<nlohmann::json> Client::Impl::resume_input_required(std::shared_ptr<Impl> s
             const auto limit = static_cast<std::size_t>(request_options.max_input_requests);
             auto strand = state->strand;
             auto answers = co_await detail::spawn_awaitable(
-                strand, answers_by(state, std::move(questions), limit, deadline));
+                strand, answers_by(state, std::move(questions), limit, deadline,
+                                   request_options.input_answerer));
             input_responses = std::make_shared<const nlohmann::json>(std::move(answers));
         } else {
             input_responses = nullptr;

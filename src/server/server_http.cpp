@@ -202,6 +202,12 @@ void check_options(const HttpRunOptions& options) {
     if (options.io_threads == 0) {
         throw std::invalid_argument("HttpRunOptions::io_threads must be at least 1");
     }
+    if (options.event_store_capacity == 0) {
+        throw std::invalid_argument("HttpRunOptions::event_store_capacity must be at least 1");
+    }
+    if (options.event_store_max_bytes == 0) {
+        throw std::invalid_argument("HttpRunOptions::event_store_max_bytes must be at least 1");
+    }
     if (options.shutdown_timeout < std::chrono::milliseconds::zero()) {
         throw std::invalid_argument("HttpRunOptions::shutdown_timeout must not be negative");
     }
@@ -241,7 +247,8 @@ void Server::run_http(const std::string& host, uint16_t port, const HttpRunOptio
         boost::asio::io_context& io_ctx = *loop;
         const Executor executor(io_ctx.get_executor());
 
-        auto manager = std::make_shared<StreamableHttpSessionManager>(executor, host, port, *this);
+        auto manager = std::make_shared<StreamableHttpSessionManager>(
+            executor, host, port, *this, options.event_store_capacity, options.event_store_max_bytes);
         detail::leave_stop_to_run(*manager);
         if (options.configure) {
             options.configure(*manager);

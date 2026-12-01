@@ -90,6 +90,53 @@ to the server that issued the token. A concurrent burst of requests that meet
 the same challenge shares one flight, so the document is read once for the
 burst. Authorization server metadata keeps the discovery cache.
 
+.. _oauth-legacy-discovery:
+
+Servers without protected-resource metadata
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A server written for revision 2025-03-26 publishes no protected-resource
+metadata. When the challenge names no ``resource_metadata`` URL and every
+well-known location answers ``404`` or ``410``, the manager takes the origin of
+``server_url``, with the path dropped, for the authorization server, as that
+revision does:
+
+* It reads the authorization-server metadata from the origin's well-known
+  locations. The issuer that metadata names may sit under a path of the origin,
+  such as ``https://mcp.example.com/oauth``. An issuer on another origin is
+  refused. Origins compare equal when only the case of the scheme or host, or an
+  explicit default port, differs. The request carries
+  ``MCP-Protocol-Version: 2025-03-26``, as that revision recommends.
+* When the origin publishes no metadata either, the endpoints are
+  ``/authorize``, ``/token`` and ``/register`` at the origin. Revision
+  2025-03-26 knows only ``/.well-known/oauth-authorization-server``, so a
+  ``404`` or ``410`` there is enough, whatever
+  ``/.well-known/openid-configuration`` answers, as long as that location gives
+  no document. The authorization request carries an S256 PKCE challenge,
+  although no metadata says the server supports it. No document names an issuer
+  for these endpoints, so injected credentials bind to the origin however their
+  ``client_issuer`` is spelled, and the issuer in the request is that spelling.
+
+Every path on the origin then shares one authorization server:
+``https://host.example.com/tenant-a/mcp`` and
+``https://host.example.com/tenant-b/mcp`` both authorize at
+``https://host.example.com``.
+
+Any other miss is reported as an error: a server error, a ``404`` at a redirect
+target, a refusal by the fetch policy, or a ``404`` at the URL the challenge
+named. Nor does the manager fall back once it has accepted a
+protected-resource metadata document for its server, or when its injected
+credentials name an issuer on another origin. What it assumes on this path,
+the protected-resource metadata it stands in and the default endpoints, stays
+out of the discovery cache, so the next challenge looks for the
+protected-resource metadata again. Authorization-server metadata that the
+origin publishes is cached as any other is.
+
+``AuthorizationRequest::legacy_discovery`` tells the consent callback that the
+attempt took this path, and a callback that does not trust such servers throws
+to refuse it. Set ``OAuthAuthorizationConfig::legacy_discovery_fallback`` to
+``false`` to refuse them outright.
+
 .. _oauth-what-the-manager-validates:
 
 What the manager validates
@@ -104,8 +151,9 @@ yourself:
   URL is attacker-influenced input.
 * **Issuer binding.** The issuer is recorded from the authorization-server
   metadata document the SDK itself fetched and validated, bound byte-for-byte
-  to the URL it came from. A redirect or a substituted document cannot move the
-  flow to a different issuer.
+  to the URL it came from (for a server without protected-resource metadata,
+  to a URL on the same origin; see :ref:`oauth-legacy-discovery`). A redirect
+  or a substituted document cannot move the flow to a different issuer.
 * **Cryptographic state.** The ``state`` parameter is generated from a
   cryptographic random source, and a response whose ``state`` does not match the
   recorded value is rejected.
@@ -513,8 +561,9 @@ request's bearer token, or of its ``Authorization`` header when that holds no
 bearer token: it identifies the token without revealing it, and it changes
 when the client refreshes its token, which a principal from the validator does
 not. A request without an ``Authorization`` header
-has an empty principal, and so do the requests of a
-``StreamableHttpSessionManager`` session, which belong to the session.
+has an empty principal. The requests of a ``StreamableHttpSessionManager``
+session, over Streamable HTTP and HTTP+SSE, have the principal of the request
+that created the session.
 A session is bound to the principal that created it only when a validator is
 installed: without one the ``Authorization`` header is not checked, and a
 client may change it within the session. A request naming a session of another
@@ -784,10 +833,15 @@ deduplication semantics.
 HTTP authentication
 ~~~~~~~~~~~~~~~~~~~
 
-When ``OAuthClientTransport`` wraps ``HttpClientTransport``, the access token
-is sent as ``Authorization: Bearer <token>``. It is not copied into MCP request
-metadata. Configure the matching server-side validator before starting the
-listener:
+When ``OAuthClientTransport`` wraps ``HttpClientTransport`` or
+``LegacySseClientTransport``, the access token is sent as ``Authorization:
+Bearer <token>``, on the event stream's GET and on every POST of the latter. It
+is not copied into MCP request metadata. A 401 on a POST renews the token and
+retries as above. A refusal of the event stream's GET ends a
+``LegacySseClientTransport`` for good, so the request fails with the
+``HttpStatusError`` that carries the challenge, without a renewal; renew the
+token and make a new transport. Configure the matching server-side validator before starting
+the listener:
 
 .. code-block:: cpp
 

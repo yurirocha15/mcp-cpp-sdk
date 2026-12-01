@@ -184,6 +184,12 @@ There are two primary ways to handle errors in tool handlers:
    :end-before: // Tool 3: Accesses invalid argument
    :dedent: 8
 
+A handler that throws ``mcp::RequestError`` answers the request with a JSON-RPC
+error of the code, message and data it gives, instead of a tool error result.
+It is for a request the handler cannot serve at all, such as one naming a
+prompt or a completion argument the server does not know, and works the same in
+prompt, resource and completion handlers.
+
 Use ``isError: true`` when the tool completed normally but needs to report an
 application-level failure back to the client. Either way the client receives a
 normal ``tools/call`` result and the session stays open. The two kinds of error
@@ -232,6 +238,32 @@ resources) in a `mcp::CallToolResult`, which holds multiple content blocks.
    :start-after: // Tool 4: Successful tool (for comparison)
    :end-before: // ========== CLIENT SETUP ==========
    :dedent: 8
+
+Result Content
+--------------
+
+A tool result holds a list of content blocks, and each block is one alternative
+of ``ContentBlock``: ``TextContent``, ``ImageContent``, ``AudioContent``,
+``ResourceLink`` or ``EmbeddedResource``. An image and an audio clip carry their
+bytes base64-encoded in ``data`` with a ``mimeType``; an embedded resource
+carries the text or blob contents of a resource. A handler that returns a
+``CallToolResult`` fills ``content`` with the blocks it wants:
+
+.. literalinclude:: ../../examples/features/rich_content.cpp
+   :language: cpp
+   :start-after: docs-begin: rich-tool
+   :end-before: docs-end: rich-tool
+   :dedent: 4
+
+A client tells the blocks apart by the alternative each one holds. The blocks
+of a result are read the same way in sync mode, where the call is
+``client.sync().call_tool()``:
+
+.. literalinclude:: ../../examples/features/rich_content.cpp
+   :language: cpp
+   :start-after: docs-begin: rich-tool-client
+   :end-before: docs-end: rich-tool-client
+   :dedent: 4
 
 Schema Validation
 -----------------

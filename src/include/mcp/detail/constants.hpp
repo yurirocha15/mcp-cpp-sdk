@@ -12,6 +12,32 @@
 
 namespace mcp::detail::constants {
 
+/// Deprecation notices (DeprecationReporter).
+namespace deprecation {
+
+/// Set to a non-empty value, it stops the notices that have no handler from going to standard error.
+inline constexpr std::string_view g_SILENCE_ENV = "MCP_SILENCE_DEPRECATION_NOTICES";
+/// The earliest removal of the features protocol revision 2026-07-28 deprecates.
+inline constexpr std::string_view g_REVISION_ON_OR_AFTER_2027_07_28 =
+    "first revision released on or after 2027-07-28";
+
+}  // namespace deprecation
+
+/// URL-mode elicitations and their completion notifications.
+namespace elicitation {
+
+/// Most URL-mode elicitations the sessions of one server keep a record of, to route their
+/// completion notifications.
+inline constexpr std::size_t g_MAX_RECORDS = 4096;
+/// Most of those records one session keeps; its oldest goes first.
+inline constexpr std::size_t g_MAX_RECORDS_PER_SESSION = 256;
+/// How long a record lasts: an out-of-band flow, such as a sign-in, can take hours.
+inline constexpr std::chrono::hours g_RECORD_TTL{24};
+/// Most URL-mode elicitation ids a client remembers, to tell the completions it expects.
+inline constexpr std::size_t g_MAX_CLIENT_IDS = 1024;
+
+}  // namespace elicitation
+
 /// Alphabets and bit arithmetic for hexadecimal, base64, base64url and percent encoding.
 namespace encoding {
 
@@ -260,6 +286,12 @@ inline constexpr std::size_t g_READ_CHUNK_BYTES = 8192;
 /// First status code of an error response (400 Bad Request).
 inline constexpr int g_STATUS_BAD_REQUEST = 400;
 
+/// 404 Not Found.
+inline constexpr unsigned int g_STATUS_NOT_FOUND = 404;
+
+/// 410 Gone.
+inline constexpr unsigned int g_STATUS_GONE = 410;
+
 /// The default for the most one response body, SSE line or SSE event may hold before the exchange
 /// is abandoned.
 inline constexpr std::size_t g_DEFAULT_MAX_MESSAGE_BYTES = std::size_t{16} * 1024 * 1024;
@@ -285,13 +317,38 @@ inline constexpr std::size_t g_MAX_PARAM_HEADER_BYTES = 4096;
 /// The most pages of tools/list one schema refresh follows.
 inline constexpr int g_MAX_REFRESH_PAGES = 64;
 
-/// The most connections a transport keeps open between requests for the next ones.
-inline constexpr std::size_t g_MAX_IDLE_CONNECTIONS = 4;
+/// How many connections a transport keeps open between requests for the next ones, unless
+/// HttpClientTransport::set_max_idle_connections() says otherwise.
+inline constexpr std::size_t g_DEFAULT_MAX_IDLE_CONNECTIONS = 4;
 
 /// How long a kept connection waits for its next request before it is closed.
 inline constexpr std::chrono::seconds g_IDLE_CONNECTION_TIMEOUT{90};
 
 }  // namespace http_client
+
+/// The HTTP+SSE transport of protocol revision 2024-11-05.
+namespace sse_legacy {
+
+/// The name the client transport's errors give.
+inline constexpr std::string_view g_TRANSPORT_NAME = "LegacySseClientTransport";
+
+/// The event that names the URL messages are POSTed to.
+inline constexpr std::string_view g_EVENT_ENDPOINT = "endpoint";
+
+inline constexpr std::string_view g_EVENT_MESSAGE = "message";
+
+inline constexpr std::string_view g_CONTENT_TYPE_EVENT_STREAM = "text/event-stream";
+
+/// The query parameter of the message URL that names the session.
+inline constexpr std::string_view g_SESSION_ID_PARAMETER = "sessionId";
+
+/// The last space or control character code, none of which an endpoint may hold.
+inline constexpr unsigned char g_LAST_SPACE_OR_CONTROL = 0x20;
+
+/// DEL, which an endpoint may not hold either.
+inline constexpr unsigned char g_DELETE_CHARACTER = 0x7f;
+
+}  // namespace sse_legacy
 
 /// URL prefixes the transports and the OAuth client compare against.
 namespace url {
@@ -421,6 +478,12 @@ namespace mrtr {
 /// How often a retry waiting for its parked handler looks for its own cancellation, which it
 /// passes on to the handler.
 inline constexpr std::chrono::milliseconds g_CANCEL_POLL_INTERVAL{50};
+
+/// While the handler of a request still runs or has a question on its way, the request looks
+/// again after this long whether every question of the round is asked; each look that finds the
+/// handler busy doubles the wait, up to g_SETTLE_POLL_MAX.
+inline constexpr std::chrono::milliseconds g_SETTLE_POLL_FIRST{1};
+inline constexpr std::chrono::milliseconds g_SETTLE_POLL_MAX{16};
 
 /// The shortest `requestState` limit (MrtrOptions::max_state_bytes) that set_mrtr_options() accepts.
 /// A state that carries one question, a principal digest and a parameters digest seals to fewer
