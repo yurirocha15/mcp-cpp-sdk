@@ -550,15 +550,16 @@ Task<void> Client::Impl::read_loop(std::shared_ptr<Impl> state) {
 
 void Client::Impl::dispatch_message(const std::shared_ptr<Impl>& state, const std::string& raw) {
     try {
-        if (detail::exceeds_json_depth(raw)) {
-            throw McpError(mcp::constants::jsonrpc::g_PARSE_ERROR,
-                           "JSON-RPC message nests deeper than " +
-                               std::to_string(mcp::detail::constants::peer_json::g_MAX_DEPTH) +
-                               " levels");
-        }
         nlohmann::json json_message;
         if (!detail::parse_json_fast(raw, json_message)) {
-            // nlohmann::json handles the inputs the fast parser leaves out and reports invalid text.
+            // nlohmann::json, which has no depth bound, handles the inputs the fast parser leaves
+            // out and reports invalid text.
+            if (detail::exceeds_json_depth(raw)) {
+                throw McpError(mcp::constants::jsonrpc::g_PARSE_ERROR,
+                               "JSON-RPC message nests deeper than " +
+                                   std::to_string(mcp::detail::constants::peer_json::g_MAX_DEPTH) +
+                                   " levels");
+            }
             json_message = nlohmann::json::parse(raw);
         }
 

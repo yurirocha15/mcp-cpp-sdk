@@ -80,6 +80,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - For the requests of a `StreamableHttpSessionManager` session,
   `Context::principal()` names the principal of the request that created the
   session, instead of an empty string.
+- The client and the server check how deeply a message nests only when the fast
+  JSON parser leaves it to nlohmann::json, instead of scanning every message.
 
 ### Deprecated
 

@@ -2676,7 +2676,7 @@ TEST_F(ServerHandlersTest, MessageNestedBeyondTheDepthLimitIsAParseError) {
     std::vector<nlohmann::json> responses;
     setup.raw_transport->set_on_write([&responses, &setup](std::string_view msg) {
         responses.push_back(nlohmann::json::parse(msg));
-        if (responses.size() == 2) {
+        if (responses.size() == 3) {
             setup.raw_transport->close();
         }
     });
@@ -2689,6 +2689,8 @@ TEST_F(ServerHandlersTest, MessageNestedBeyondTheDepthLimitIsAParseError) {
     };
     setup.raw_transport->enqueue_message(ping_nested_to("at-limit", 128));
     setup.raw_transport->enqueue_message(ping_nested_to("over-limit", 129));
+    // A byte order mark makes the fast parser leave the text to nlohmann::json.
+    setup.raw_transport->enqueue_message("\xEF\xBB\xBF" + ping_nested_to("over-limit-bom", 129));
 
     mcp_test::spawn_detached(io_ctx_, [&]() -> mcp::Task<void> {
         co_await setup.server.run(setup.transport, io_ctx_.get_executor());
@@ -2696,7 +2698,7 @@ TEST_F(ServerHandlersTest, MessageNestedBeyondTheDepthLimitIsAParseError) {
 
     io_ctx_.run();
 
-    ASSERT_EQ(responses.size(), 2U);
+    ASSERT_EQ(responses.size(), 3U);
     const auto with_id = [&responses](const nlohmann::json& id) {
         const auto found =
             std::find_if(responses.begin(), responses.end(), [&id](const nlohmann::json& r) {
@@ -2707,10 +2709,12 @@ TEST_F(ServerHandlersTest, MessageNestedBeyondTheDepthLimitIsAParseError) {
     const auto answered = with_id("at-limit");
     ASSERT_TRUE(answered.is_object()) << "the ping at the limit got no response";
     EXPECT_TRUE(answered.contains("result")) << answered.dump();
-    // The id of a message that was never decoded is unknown, so the error carries none.
-    const auto refused = with_id(nullptr);
-    ASSERT_TRUE(refused.is_object()) << "the ping over the limit got no parse error";
-    EXPECT_EQ(refused.at("error").at("code"), mcp::constants::jsonrpc::g_PARSE_ERROR);
+    // The id of a message that was never decoded is unknown, so the errors carry none.
+    const auto refused = std::count_if(responses.begin(), responses.end(), [](const nlohmann::json& r) {
+        return (!r.contains("id") || r.at("id").is_null()) && r.contains("error") &&
+               r.at("error").at("code") == mcp::constants::jsonrpc::g_PARSE_ERROR;
+    });
+    EXPECT_EQ(refused, 2) << "a ping over the limit got no parse error";
 }
 
 }  // namespace server_handlers_test
