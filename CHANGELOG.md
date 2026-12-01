@@ -55,6 +55,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
   the client keeps open for later exchanges, 4 by default.
 - `HttpRunOptions::event_store_capacity` and `event_store_max_bytes` limit the
   events each session of 2025-11-25 or earlier keeps for `Last-Event-ID`.
+- `HttpClientTransport::set_custom_headers()` and
+  `LegacySseClientTransport::set_custom_headers()` send the application's own
+  headers, such as an API key, on every request to the server.
 
 ### Changed
 

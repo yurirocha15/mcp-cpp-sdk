@@ -8,6 +8,7 @@
 #include <mcp/transport/transport.hpp>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -78,8 +79,24 @@ class MCP_API LegacySseClientTransport final : public ITransport {
      *
      * Returning an empty string omits the header. The provider is asked for each request, the
      * event stream's GET and every POST.
+     *
+     * @throws std::invalid_argument If @p provider is set while the custom headers hold
+     *         Authorization (see set_custom_headers()).
      */
     void set_bearer_token_provider(std::function<std::string()> provider);
+
+    /**
+     * @brief Send headers of the application's own on the event stream's GET and on every POST.
+     *
+     * @details A request keeps the headers set when it started; the event stream starts with the
+     * first read_message() or write_message(). The rules are those of
+     * HttpClientTransport::set_custom_headers().
+     *
+     * @param headers Names and values; each call replaces the headers of the last one, and an
+     *        empty map sends none.
+     * @throws std::invalid_argument As HttpClientTransport::set_custom_headers() does.
+     */
+    void set_custom_headers(std::map<std::string, std::string> headers);
 
     /**
      * @brief Use these TLS settings for the connections opened from now on.

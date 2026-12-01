@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <mcp/core/executor.hpp>
 #include <memory>
 #include <stdexcept>
@@ -129,8 +130,34 @@ class MCP_API HttpClientTransport final : public ITransport {
      * request already running keeps its provider and the next one picks up the new value. With an
      * `http://` URL whose host is not a loopback one, the warning handler is told once that tokens
      * travel without TLS.
+     *
+     * @throws std::invalid_argument If @p provider is set while the custom headers hold
+     *         Authorization (see set_custom_headers()).
      */
     void set_bearer_token_provider(std::function<std::string()> provider);
+
+    /**
+     * @brief Send headers of the application's own, such as an API key or tracing headers, on
+     *        every request to the server.
+     *
+     * @details They go on each POST, on the GET event streams and their resumes, and on the
+     * session's DELETE at close(), but not on the CONNECT that opens a tunnel through a proxy. Safe
+     * to call at any time, as set_bearer_token_provider() is: a request and the resumes of its
+     * stream keep the headers set when it started, and the session's GET stream keeps those it was
+     * first opened with.
+     *
+     * @param headers Names and values; each call replaces the headers of the last one, and an
+     *        empty map sends none.
+     * @throws std::invalid_argument If a name is not an RFC 9110 token, is one the transport sets
+     *         itself or that frames the message (Host, Content-Length, Content-Type,
+     *         Transfer-Encoding, Connection, Accept, Cache-Control, Proxy-Authorization,
+     *         MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID, Mcp-Method, Mcp-Name, or one
+     *         starting with Mcp-Param-, in any case), or differs from another only in case; if a
+     *         value holds a control character other than horizontal tab; or if the headers hold
+     *         Authorization while a bearer token provider is set. The headers set before stay
+     *         then.
+     */
+    void set_custom_headers(std::map<std::string, std::string> headers);
 
     /**
      * @brief Configure a receiver for warnings about the connection and what the server sent.

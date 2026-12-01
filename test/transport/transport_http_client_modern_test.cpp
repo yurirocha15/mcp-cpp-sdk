@@ -2776,4 +2776,105 @@ TEST(HttpClientLegacyStream, StreamWithAnEventIsOpenedAgainNoSoonerThanTheFloor)
     }
 }
 
+// The POSTs of initialize and notifications/initialized and the session's GET stream carry the
+// headers set before connecting; the session's DELETE carries the set that replaced them before
+// close().
+TEST(HttpClientCustomHeaders, EachRequestCarriesTheHeadersSetWhenItStarted) {
+    asio::io_context io;
+    RawServer raw(io, [](const Recorded& request) {
+        if (request.method == "GET") {
+            return status_reply(405);
+        }
+        const auto message = request.parsed();
+        if (message.is_object() && message.value("method", "") == "initialize") {
+            auto reply = json_reply(rpc_result(message, legacy_initialize_result()));
+            reply.headers.emplace_back("Mcp-Session-Id", "session-1");
+            return reply;
+        }
+        return status_reply(request.method == "DELETE" ? 200 : 202);
+    });
+    auto transport = make_transport(io, raw.url());
+    transport->set_custom_headers({{"X-Api-Key", "first"}});
+    mcp::ClientOptions options;
+    options.protocol = mcp::ClientProtocol::legacy();
+    mcp::Client client(transport, io.get_executor(), options);
+    const auto received = [&raw](const std::string& method) {
+        return std::ranges::any_of(
+            raw.requests, [&method](const Recorded& request) { return request.method == method; });
+    };
+    const auto get_received = [&received] { return received("GET"); };
+    const auto delete_received = [&received] { return received("DELETE"); };
+    run_guarded(io, raw, [&]() -> mcp::Task<void> {
+        co_await client.connect("headers", "1.0");
+        co_await wait_until(get_received);
+        transport->set_custom_headers({{"X-Trace-Id", "second"}});
+        client.close();
+        co_await wait_until(delete_received);
+    });
+
+    ASSERT_TRUE(delete_received());
+    const std::vector<std::string> sent_first = {"POST initialize", "POST notifications/initialized",
+                                                 "GET "};
+    std::vector<std::string> carried_first;
+    for (const auto& request : raw.requests) {
+        const auto name = request.method + " " + request.rpc_method();
+        if (request.method == "DELETE") {
+            EXPECT_EQ(request.header("X-Trace-Id"), "second");
+            EXPECT_FALSE(request.header("X-Api-Key").has_value());
+            continue;
+        }
+        EXPECT_EQ(request.header("X-Api-Key"), "first") << name;
+        EXPECT_FALSE(request.header("X-Trace-Id").has_value()) << name;
+        carried_first.push_back(name);
+    }
+    EXPECT_EQ(carried_first, sent_first);
+}
+
+TEST(HttpClientCustomHeaders, NamesThatAreNotTokensOrThatTheTransportSetsAreRefused) {
+    asio::io_context io;
+    mcp::HttpClientTransport transport(io.get_executor(), "http://127.0.0.1:9/mcp");
+    for (const std::string name : {"", "X Key", "X-Key:", "X-K\xc3\xa9y", "host", "Content-length",
+                                   "MCP-SESSION-ID", "last-event-id", "mcp-param-Region"}) {
+        std::map<std::string, std::string> headers = {{name, "value"}};
+        EXPECT_THROW(transport.set_custom_headers(std::move(headers)), std::invalid_argument) << name;
+    }
+    EXPECT_NO_THROW(transport.set_custom_headers({{"X-Key", "value"}, {"Mcp-Paramount", "value"}}));
+}
+
+TEST(HttpClientCustomHeaders, ValuesWithControlCharactersAreRefused) {
+    asio::io_context io;
+    mcp::HttpClientTransport transport(io.get_executor(), "http://127.0.0.1:9/mcp");
+    for (const std::string value : {std::string("a\r\nX-Other: b"), std::string("a\nb"),
+                                    std::string("a\0b", 3), std::string("a\x7f")}) {
+        std::map<std::string, std::string> headers = {{"X-Key", value}};
+        EXPECT_THROW(transport.set_custom_headers(std::move(headers)), std::invalid_argument);
+    }
+    EXPECT_NO_THROW(transport.set_custom_headers({{"X-Key", "tab\tspace caf\xc3\xa9"}}));
+}
+
+TEST(HttpClientCustomHeaders, NamesThatDifferOnlyInCaseAreRefused) {
+    asio::io_context io;
+    mcp::HttpClientTransport transport(io.get_executor(), "http://127.0.0.1:9/mcp");
+    EXPECT_THROW(transport.set_custom_headers({{"X-Key", "a"}, {"Y-Key", "b"}, {"x-key", "c"}}),
+                 std::invalid_argument);
+}
+
+// A refused call changes nothing: after each refusal the other call is accepted again.
+TEST(HttpClientCustomHeaders, AuthorizationComesFromTheHeadersOrTheBearerProviderNotBoth) {
+    asio::io_context io;
+    mcp::HttpClientTransport transport(io.get_executor(), "http://127.0.0.1:9/mcp");
+    const std::map<std::string, std::string> basic = {{"authorization", "Basic dXNlcjpwYXNz"}};
+    const auto provider = [] { return std::string("token"); };
+
+    transport.set_custom_headers(basic);
+    EXPECT_THROW(transport.set_bearer_token_provider(provider), std::invalid_argument);
+    EXPECT_NO_THROW(transport.set_bearer_token_provider({}));
+    EXPECT_NO_THROW(transport.set_custom_headers(basic));
+
+    transport.set_custom_headers({});
+    transport.set_bearer_token_provider(provider);
+    EXPECT_THROW(transport.set_custom_headers(basic), std::invalid_argument);
+    EXPECT_NO_THROW(transport.set_bearer_token_provider(provider));
+}
+
 }  // namespace transport_http_client_modern_test

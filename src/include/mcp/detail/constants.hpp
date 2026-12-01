@@ -325,6 +325,28 @@ inline constexpr std::size_t g_DEFAULT_MAX_IDLE_CONNECTIONS = 4;
 /// How long a kept connection waits for its next request before it is closed.
 inline constexpr std::chrono::seconds g_IDLE_CONNECTION_TIMEOUT{90};
 
+/// Header fields that the client transports set themselves or that frame a message, so
+/// set_custom_headers() refuses them, compared without regard to case.
+inline constexpr std::array<std::string_view, 13> g_RESERVED_HEADERS = {
+    "Host",
+    "Content-Length",
+    "Content-Type",
+    "Transfer-Encoding",
+    "Connection",
+    "Accept",
+    "Cache-Control",
+    "Proxy-Authorization",
+    "MCP-Protocol-Version",
+    "Mcp-Session-Id",
+    "Last-Event-ID",
+    "Mcp-Method",
+    "Mcp-Name",
+};
+
+/// The prefix of the headers that mirror a tool's arguments, which set_custom_headers() refuses
+/// too.
+inline constexpr std::string_view g_RESERVED_HEADER_PREFIX = "Mcp-Param-";
+
 }  // namespace http_client
 
 /// The HTTP+SSE transport of protocol revision 2024-11-05.

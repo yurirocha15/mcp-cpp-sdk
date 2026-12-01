@@ -1,4 +1,5 @@
 #include "mcp/detail/constants.hpp"
+#include "mcp/detail/net/application_headers.hpp"
 #include "mcp/detail/net/beast_string.hpp"
 #include "mcp/detail/net/connection.hpp"
 #include "mcp/detail/net/http_connect.hpp"
@@ -37,6 +38,7 @@
 #include <exception>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -203,7 +205,7 @@ struct LegacySseClientTransport::Impl {
     /// a coroutine frame.
     struct PostExchange {
         std::string body;
-        std::function<std::string()> bearer_token_provider;
+        detail::ApplicationHeaders application_headers;
         http::request<http::string_body> request;
         http::response<http::string_body> response;
         beast::flat_buffer buffer;
@@ -215,7 +217,7 @@ struct LegacySseClientTransport::Impl {
         beast::flat_buffer buffer;
         std::unique_ptr<http::response_parser<http::buffer_body>> parser;
         detail::SseDecoder decoder;
-        std::function<std::string()> bearer_token_provider;
+        detail::ApplicationHeaders application_headers;
     };
 
     Impl(const net::any_io_executor& executor, const std::string& url)
@@ -245,11 +247,6 @@ struct LegacySseClientTransport::Impl {
         return plan;
     }
 
-    [[nodiscard]] std::function<std::string()> pin_bearer_token_provider() const {
-        std::scoped_lock lock(settings_mutex);
-        return bearer_token_provider;
-    }
-
     static std::vector<net::ip::tcp::endpoint> endpoints_of(
         const net::ip::tcp::resolver::results_type& results) {
         std::vector<net::ip::tcp::endpoint> endpoints;
@@ -261,17 +258,12 @@ struct LegacySseClientTransport::Impl {
 
     template <typename Request>
     void set_headers(Request& request, const detail::ConnectPlan& connection_plan,
-                     const std::function<std::string()>& provider) const {
+                     const detail::ApplicationHeaders& application_headers) const {
         request.set(http::field::host, authority);
         if (connection_plan.forwards_requests() && !connection_plan.proxy->authorization.empty()) {
             request.set(http::field::proxy_authorization, connection_plan.proxy->authorization);
         }
-        if (provider) {
-            const auto token = provider();
-            if (!token.empty()) {
-                request.set(http::field::authorization, "Bearer " + token);
-            }
-        }
+        application_headers.apply(request);
     }
 
     Task<std::shared_ptr<detail::Connection>> connect(
@@ -360,7 +352,7 @@ struct LegacySseClientTransport::Impl {
             return;
         }
         impl->started = true;
-        net::co_spawn(impl->strand, run_stream(impl, impl->pin_bearer_token_provider()), net::detached);
+        net::co_spawn(impl->strand, run_stream(impl, impl->header_settings.pin()), net::detached);
     }
 
     static Task<std::string> run_read(std::shared_ptr<Impl> impl) {
@@ -395,9 +387,9 @@ struct LegacySseClientTransport::Impl {
     }
 
     static Task<void> run_stream(std::shared_ptr<Impl> impl,
-                                 std::function<std::string()> bearer_token_provider) {
+                                 detail::ApplicationHeaders application_headers) {
         auto exchange = std::make_shared<StreamExchange>();
-        exchange->bearer_token_provider = std::move(bearer_token_provider);
+        exchange->application_headers = std::move(application_headers);
         std::exception_ptr cause;
         try {
             co_await read_stream(impl, exchange);
@@ -419,7 +411,7 @@ struct LegacySseClientTransport::Impl {
         exchange->request = http::request<http::empty_body>{
             http::verb::get, connection_plan->request_target(impl->base.path),
             client_constants::g_VERSION_11};
-        impl->set_headers(exchange->request, *connection_plan, exchange->bearer_token_provider);
+        impl->set_headers(exchange->request, *connection_plan, exchange->application_headers);
         exchange->request.set(http::field::accept,
                               std::string(sse_constants::g_CONTENT_TYPE_EVENT_STREAM));
         exchange->request.set(http::field::cache_control, "no-cache");
@@ -544,7 +536,7 @@ struct LegacySseClientTransport::Impl {
             exchange->request = http::request<http::string_body>{
                 http::verb::post, connection_plan->request_target(*impl->endpoint_target),
                 client_constants::g_VERSION_11};
-            impl->set_headers(exchange->request, *connection_plan, exchange->bearer_token_provider);
+            impl->set_headers(exchange->request, *connection_plan, exchange->application_headers);
             exchange->request.set(http::field::content_type, "application/json");
             exchange->request.body() = std::move(exchange->body);
             exchange->request.prepare_payload();
@@ -592,13 +584,13 @@ struct LegacySseClientTransport::Impl {
 
     detail::HttpUrl base;
     std::string authority;
+    detail::ApplicationHeaderSettings header_settings;
 
     /// Guards the settings below.
     mutable std::mutex settings_mutex;
     std::string server_name;
     std::shared_ptr<const TlsClientContext> tls_context;
     ProxyOptions proxy;
-    std::function<std::string()> bearer_token_provider;
     std::shared_ptr<const detail::ConnectPlan> plan;
 
     std::atomic<bool> closed{false};
@@ -632,8 +624,11 @@ LegacySseClientTransport::~LegacySseClientTransport() {
 }
 
 void LegacySseClientTransport::set_bearer_token_provider(std::function<std::string()> provider) {
-    std::scoped_lock lock(impl_->settings_mutex);
-    impl_->bearer_token_provider = std::move(provider);
+    impl_->header_settings.set_bearer_token_provider(std::move(provider));
+}
+
+void LegacySseClientTransport::set_custom_headers(std::map<std::string, std::string> headers) {
+    impl_->header_settings.set_custom_headers(std::move(headers));
 }
 
 void LegacySseClientTransport::set_tls(const TlsClientOptions& options) {
@@ -678,7 +673,7 @@ Task<void> LegacySseClientTransport::write_message(std::string_view message) {
     auto impl = impl_;
     auto exchange = std::make_shared<Impl::PostExchange>();
     exchange->body = std::string(message);
-    exchange->bearer_token_provider = impl->pin_bearer_token_provider();
+    exchange->application_headers = impl->header_settings.pin();
     return net::co_spawn(impl->strand, Impl::run_write(impl, std::move(exchange)), net::use_awaitable);
 }
 

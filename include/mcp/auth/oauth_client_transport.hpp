@@ -43,7 +43,10 @@ struct OAuthClientTransportOptions {
  *
  * @details For HttpClientTransport and LegacySseClientTransport, tokens are sent in the HTTP
  * Authorization header, on the event stream's GET and on every POST of the latter. The legacy
- * request-metadata mechanism is retained only for other transports.
+ * request-metadata mechanism is retained only for other transports. The wrapper installs a bearer
+ * token provider on such a transport, so its constructor throws std::invalid_argument when the
+ * transport's custom headers hold Authorization, and the transport's set_custom_headers() refuses
+ * Authorization from then on.
  *
  * A 401 on a POST of LegacySseClientTransport renews the token and retries like one on
  * HttpClientTransport. A refusal of the event stream's GET ends that transport for good, so it is
