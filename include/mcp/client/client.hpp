@@ -180,8 +180,7 @@ class MCP_API Client {
      * @throws McpError If the peer returns an error response or the request times out.
      */
     // [gcc11-sso: string_view]
-    Task<nlohmann::json> send_request(std::string_view method,
-                                      const std::optional<nlohmann::json>& params,
+    Task<nlohmann::json> send_request(std::string_view method, std::optional<nlohmann::json> params,
                                       const RequestOptions& request_options = {});
 
     /**

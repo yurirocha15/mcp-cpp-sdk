@@ -82,6 +82,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
   session, instead of an empty string.
 - The client and the server check how deeply a message nests only when the fast
   JSON parser leaves it to nlohmann::json, instead of scanning every message.
+- `Client::send_request()` and `SyncClient::send_request()` take the params by
+  value, so a caller can move them in, and the client copies them fewer times
+  before sending them.
 
 ### Deprecated
 

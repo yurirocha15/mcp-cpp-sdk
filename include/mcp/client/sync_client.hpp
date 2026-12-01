@@ -74,7 +74,7 @@ class MCP_API SyncClient {
     /// As Client::connect().
     ConnectResult connect(const Implementation& client_info, const ClientCapabilities& capabilities);
     /// As Client::send_request().
-    nlohmann::json send_request(std::string_view method, const std::optional<nlohmann::json>& params,
+    nlohmann::json send_request(std::string_view method, std::optional<nlohmann::json> params,
                                 const RequestOptions& request_options = {});
     /// As Client::listen(); read the stream through Subscription::sync().
     Subscription listen(const SubscriptionFilter& filter, const RequestOptions& request_options = {});
