@@ -1136,6 +1136,7 @@ struct HttpClientTransport::Impl {
             }
 
             beast::flat_buffer response_buffer;
+            response_buffer.reserve(mcp::detail::constants::http_client::g_READ_CHUNK_BYTES);
             // The parser counts the decoded body, so a chunked one is limited too.
             http::response_parser<http::string_body> parser;
             parser.body_limit(
@@ -1534,6 +1535,7 @@ struct HttpClientTransport::Impl {
         }
 
         call->buffer.clear();
+        call->buffer.reserve(mcp::detail::constants::http_client::g_READ_CHUNK_BYTES);
         call->parser = std::make_unique<http::response_parser<http::buffer_body>>();
         // No limit: an event stream is as long as the request runs. Not boost::none, which Boost
         // 1.74 compares as smaller than any Content-Length and so refuses every sized body.
@@ -1567,7 +1569,8 @@ struct HttpClientTransport::Impl {
         auto& body = call->response_body;
         const bool event_stream = call->event_stream;
         const unsigned int status = call->status;
-        std::array<char, mcp::detail::constants::http_client::g_READ_CHUNK_BYTES> chunk{};
+        // Not zeroed: the parser writes each part before it is read.
+        std::array<char, mcp::detail::constants::http_client::g_READ_CHUNK_BYTES> chunk;
         while (!parser.is_done() && !(event_stream && call->final_message)) {
             parser.get().body().data = chunk.data();
             parser.get().body().size = chunk.size();
