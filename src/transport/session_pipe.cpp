@@ -101,7 +101,7 @@ Task<void> SessionPipe::write_related_message(std::string_view message,
 }
 
 std::optional<std::string> SessionPipe::answered_request(std::string_view message) {
-    if (const auto envelope = scan_jsonrpc_envelope(message)) {
+    if (const auto envelope = scan_jsonrpc_envelope(message, EnvelopeScan::eOwnAnswer)) {
         if (envelope->id.empty() || !envelope->has_result_or_error) {
             return std::nullopt;
         }

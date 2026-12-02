@@ -21,6 +21,15 @@ struct JsonRpcEnvelope {
     bool has_result{false};
 };
 
+/// How much of a message scan_jsonrpc_envelope() reads.
+enum class EnvelopeScan : std::uint8_t {
+    /// Every member, so that a later duplicate member wins.
+    eWhole,
+    /// Up to the `result` or `error` of a message whose id has been read. For a message this SDK
+    /// wrote, which has no member twice, nothing after that changes the envelope.
+    eOwnAnswer,
+};
+
 inline std::size_t skip_json_whitespace(std::string_view text, std::size_t pos) {
     while (pos < text.size() &&
            (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\n' || text[pos] == '\r')) {
@@ -113,7 +122,8 @@ inline std::size_t skip_json_value(std::string_view text, std::size_t pos) {
 ///
 /// @return std::nullopt when @p text is not an object the scan can delimit, or when a member name
 ///         contains an escape; the caller then parses the message in full.
-inline std::optional<JsonRpcEnvelope> scan_jsonrpc_envelope(std::string_view text) {
+inline std::optional<JsonRpcEnvelope> scan_jsonrpc_envelope(std::string_view text,
+                                                            EnvelopeScan scan = EnvelopeScan::eWhole) {
     auto pos = skip_json_whitespace(text, 0);
     if (pos >= text.size() || text[pos] != '{') {
         return std::nullopt;
@@ -140,6 +150,12 @@ inline std::optional<JsonRpcEnvelope> scan_jsonrpc_envelope(std::string_view tex
             return std::nullopt;
         }
         pos = skip_json_whitespace(text, pos + 1);
+        if (scan == EnvelopeScan::eOwnAnswer && !envelope.id.empty() &&
+            (key == "result" || key == "error")) {
+            envelope.has_result_or_error = true;
+            envelope.has_result = key == "result";
+            return envelope;
+        }
         const auto value_end = skip_json_value(text, pos);
         if (value_end == std::string_view::npos || value_end == pos) {
             return std::nullopt;
