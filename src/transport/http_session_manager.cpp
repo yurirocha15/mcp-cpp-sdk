@@ -2200,7 +2200,8 @@ struct StreamableHttpSessionManager::Impl {
         const bool established = session->established.load(std::memory_order_acquire);
         bool is_response = false;
         std::string request_id_key;
-        if (const auto envelope = detail::scan_jsonrpc_envelope(message)) {
+        if (const auto envelope =
+                detail::scan_jsonrpc_envelope(message, detail::EnvelopeScan::eOwnAnswer)) {
             if (!established) {
                 session->established.store(envelope->has_result, std::memory_order_release);
             }
