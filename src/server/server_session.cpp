@@ -293,10 +293,14 @@ Task<void> Server::Impl::run_session(std::shared_ptr<Session> new_session) {
         Unregister(Unregister&&) = delete;
         Unregister& operator=(Unregister&&) = delete;
         ~Unregister() {
-            std::scoped_lock lock(impl_.session_mutex);
-            if (impl_.session == session_) {
-                impl_.session.reset();
+            {
+                std::scoped_lock lock(impl_.session_mutex);
+                if (impl_.session == session_) {
+                    impl_.session.reset();
+                }
             }
+            // After end_session(), or instead of it when the loop is destroyed.
+            impl_.report_session_end();
         }
 
        private:

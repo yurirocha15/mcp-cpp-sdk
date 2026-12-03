@@ -1085,21 +1085,49 @@ class MCP_API Server {
     [[nodiscard]] std::size_t subscription_count() const;
 
     /// @brief Callback invoked when a client subscribes to or unsubscribes from a resource URI.
-    using SubscriptionHandler = std::function<void(const std::string& uri)>;
+    /// @details @p ctx is the request's; Context::session_key() names the session that sent it.
+    using SubscriptionHandler = std::function<void(const Context& ctx, const std::string& uri)>;
 
     /**
-     * @brief Register a callback invoked after a successful resource subscription.
+     * @brief Register a callback invoked for each resources/subscribe, before the subscription is
+     *        recorded.
      *
-     * @param handler Callback receiving the subscribed resource URI.
+     * @details An exception it throws refuses the subscription: nothing is recorded, and the
+     * request is answered as a handler's exception is, a RequestError with its own code and data.
+     * It runs on the thread that serves the request.
+     *
+     * @param handler Callback receiving the request's Context and the resource URI.
      */
     void on_subscribe(const SubscriptionHandler& handler);
 
     /**
-     * @brief Register a callback invoked after a successful resource unsubscription.
+     * @brief Register a callback invoked for each resources/unsubscribe, before the subscription is
+     *        removed.
      *
-     * @param handler Callback receiving the unsubscribed resource URI.
+     * @details It runs whether or not the session held a subscription to the URI. An exception it
+     * throws answers the request as a handler's exception does and leaves the subscription. It runs
+     * on the thread that serves the request.
+     *
+     * @param handler Callback receiving the request's Context and the resource URI.
      */
     void on_unsubscribe(const SubscriptionHandler& handler);
+
+    /// @brief Callback invoked when a session ends, with the Context::session_key() of its requests.
+    using SessionEndHandler = std::function<void(std::uint64_t session_key)>;
+
+    /**
+     * @brief Register a callback for the end of each session that began with an initialize request.
+     *
+     * @details It runs once for each such session, however the session ends: its transport closes,
+     * its HTTP session is deleted or expires, or the server stops. It runs after the requests the
+     * session was serving have ended, unless the session's teardown fails or its event loop is
+     * destroyed first, on the thread that ends the session. A server run on one HttpServerTransport
+     * reports a deleted session when the next one begins, or when it stops. 2026-07-28 requests
+     * belong to no session. An exception it throws is ignored.
+     *
+     * @param handler The callback; an empty one removes it.
+     */
+    void on_session_end(SessionEndHandler handler);
 
     /// @brief Callback invoked when a subscriptions/listen stream opens or closes.
     using ListenHandler = std::function<void(const ListenEvent&)>;

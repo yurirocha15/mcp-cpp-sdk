@@ -58,6 +58,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `HttpClientTransport::set_custom_headers()` and
   `LegacySseClientTransport::set_custom_headers()` send the application's own
   headers, such as an API key, on every request to the server.
+- `Server::on_session_end()` reports each session of 2025-11-25 or earlier once
+  it ends, with the `Context::session_key()` of its requests.
 
 ### Changed
 
@@ -91,6 +93,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `Client::send_request()` and `SyncClient::send_request()` take the params by
   value, so a caller can move them in, and the client copies them fewer times
   before sending them.
+- `Server::on_subscribe()` and `on_unsubscribe()` callbacks receive the request's
+  `Context` and run before the change is recorded; an exception they throw
+  refuses it.
 
 ### Deprecated
 
@@ -124,6 +129,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - A build that treats warnings as errors and uses a deprecated feature defines
   `MCP_DISABLE_DEPRECATION_ATTRIBUTES`, or moves to the migration path the
   warning names.
+- Callbacks given to `Server::on_subscribe()` and `on_unsubscribe()` take a
+  `const mcp::Context&` before the URI.
 
 ## [0.4.0] - 2026-11-26
 

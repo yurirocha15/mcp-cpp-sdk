@@ -165,15 +165,24 @@ Server-side Subscription Callbacks
 
 Servers can track when clients subscribe to or unsubscribe from resources. This is useful for managing underlying data sources, such as opening a database connection or starting a hardware sensor only when active subscribers exist.
 
-You can register subscription handlers using ``on_subscribe()`` and ``on_unsubscribe()``:
+``on_subscribe()`` and ``on_unsubscribe()`` register callbacks that receive the
+request's ``Context`` and the URI; ``ctx.session_key()`` names the session that
+sent the request. ``on_subscribe()`` runs before the subscription is recorded,
+and an exception it throws refuses it: a ``RequestError`` answers the request
+with its own code, message and data. ``on_unsubscribe()`` runs for every
+``resources/unsubscribe``, whether or not the session held the subscription.
+
+A session's subscriptions end with the session. ``on_session_end()`` registers a
+callback that receives the session key once the session has ended, however it
+ended, so that state kept per session can be dropped:
 
 .. literalinclude:: ../../examples/features/legacy_protocols.cpp
    :language: cpp
-   :start-after: auto unsubscribed = std::make_shared<std::vector<std::string>>();
-   :end-before: auto transport = start_server(server, executor);
+   :start-after: docs-begin: legacy-subscription-callbacks
+   :end-before: docs-end: legacy-subscription-callbacks
    :dedent: 4
    :linenos:
-   :caption: Registering subscription callbacks on the server.
+   :caption: Keeping subscriptions per session on the server.
 
 Resource Change Notifications
 -----------------------------
@@ -220,7 +229,7 @@ a notification method name to a callback function.
 
 .. literalinclude:: ../../examples/features/legacy_protocols.cpp
    :language: cpp
-   :start-after: server->on_unsubscribe([unsubscribed](const std::string& uri) { unsubscribed->push_back(uri); });
+   :start-after: docs-end: legacy-subscription-callbacks
    :end-before: client.on_notification("notifications/tools/list_changed"
    :dedent: 4
    :linenos:

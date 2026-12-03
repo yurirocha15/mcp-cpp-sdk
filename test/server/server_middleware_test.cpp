@@ -175,8 +175,8 @@ TEST(ServerMiddlewareTest, MiddlewareGuardsSubscriptionsAndCompletion) {
     });
 
     int handler_calls = 0;
-    server.on_subscribe([&handler_calls](const std::string&) { ++handler_calls; });
-    server.on_unsubscribe([&handler_calls](const std::string&) { ++handler_calls; });
+    server.on_subscribe([&handler_calls](const Context&, const std::string&) { ++handler_calls; });
+    server.on_unsubscribe([&handler_calls](const Context&, const std::string&) { ++handler_calls; });
     server.set_completion_provider(
         [&handler_calls](const mcp::CompleteParams&) -> Task<mcp::CompleteResult> {
             ++handler_calls;
