@@ -331,6 +331,10 @@ class Context {
      *         2026-07-28 request (other requests ignore the key), or if `includeContext` is other
      *         than "none" in a session whose client did not declare `sampling.context` in its
      *         initialize request.
+     * @throws RequestError With `mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY`,
+     *         sending nothing, in a session whose client's initialize request did not declare
+     *         `sampling`, or `sampling.tools` for a request with tools; its data names the
+     *         capability under `requiredCapabilities`.
      *
      * For a 2026-07-28 tools/call, prompts/get or resources/read, the question goes back to the
      * client in the request's `input_required` result, and the call returns once the client
@@ -375,6 +379,10 @@ class Context {
      * @throws std::runtime_error If no request sender is available, or the accepted content does
      *         not conform to the schema (the message lists the violations). A schema the SDK
      *         cannot compile leaves the content unchecked.
+     * @throws RequestError With `mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY`,
+     *         sending nothing, in a session whose client's initialize request did not declare
+     *         `elicitation` with the question's mode (an empty `elicitation` declares form mode
+     *         only); its data names the capability under `requiredCapabilities`.
      *
      * For a 2026-07-28 tools/call, prompts/get or resources/read, the question goes back to the
      * client in the request's `input_required` result, and the call returns once the client
@@ -414,6 +422,9 @@ class Context {
      * @throws std::runtime_error If no request sender is available.
      * @throws std::invalid_argument If `options.key` is empty, reserved or already used, in a
      *         2026-07-28 request (other requests ignore the key).
+     * @throws RequestError With `mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY`,
+     *         sending nothing, in a session whose client's initialize request did not declare
+     *         `roots`; its data names the capability under `requiredCapabilities`.
      *
      * For a 2026-07-28 tools/call, prompts/get or resources/read, the question goes back to the
      * client in the request's `input_required` result, and the call returns once the client

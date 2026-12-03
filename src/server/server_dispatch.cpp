@@ -92,6 +92,15 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
                     "includeContext other than \"none\" needs a client that declares the "
                     "sampling.context capability");
             }
+            nlohmann::json request = {{"method", method}};
+            if (params) {
+                request["params"] = *params;
+            }
+            if (auto missing = impl->missing_session_capabilities(request); !missing.empty()) {
+                throw RequestError(mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY,
+                                   "The client did not declare the capability " + method + " needs",
+                                   {{"requiredCapabilities", std::move(missing)}});
+            }
             return impl->send_request(cancelled, method, params, related_request);
         };
     }

@@ -1434,6 +1434,12 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
         return sampling != client_capabilities.end() && sampling->is_object() &&
                sampling->contains("context");
     }
+    /// What the client's initialize request did not declare that this session needs to send it
+    /// @p request, a `{"method", "params"}` input request; empty when it declared it all.
+    [[nodiscard]] nlohmann::json missing_session_capabilities(const nlohmann::json& request) const {
+        std::scoped_lock lock(client_capabilities_mutex);
+        return detail::missing_client_capabilities(client_capabilities, request);
+    }
     /// Whether the session's transport has ended a session since the current one was initialized.
     [[nodiscard]] bool transport_started_new_session() const;
     void reset_session(const std::shared_ptr<Session>& session);

@@ -128,7 +128,8 @@ TEST_F(SamplingTest, HandlerCallsSampleLlmAndReceivesResult) {
     tools_call_request["method"] = "tools/call";
     tools_call_request["params"] = {{"name", "ask_llm"}, {"arguments", {{"text", "hello"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"sampling", nlohmann::json::object()}}).dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tools_call_request.dump());
 
@@ -333,7 +334,8 @@ TEST_F(SamplingTest, SamplingResponseWithToolUseContent) {
     tools_call_request["method"] = "tools/call";
     tools_call_request["params"] = {{"name", "ask_with_tools"}, {"arguments", {{"text", "weather"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"sampling", nlohmann::json::object()}}).dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tools_call_request.dump());
 
@@ -444,7 +446,8 @@ TEST_F(SamplingTest, SamplingResponseWithToolResultContent) {
     tools_call_request["method"] = "tools/call";
     tools_call_request["params"] = {{"name", "ask_tool_result"}, {"arguments", {{"text", "result"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"sampling", nlohmann::json::object()}}).dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tools_call_request.dump());
 

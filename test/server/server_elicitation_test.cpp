@@ -115,7 +115,8 @@ TEST_F(ElicitationTest, FormElicitationRoundtrip) {
     tool_call_request["method"] = "tools/call";
     tool_call_request["params"] = {{"name", "ask_user"}, {"arguments", {{"text", "hello"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"elicitation", nlohmann::json::object()}}).dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tool_call_request.dump());
 
@@ -204,7 +205,9 @@ TEST_F(ElicitationTest, URLElicitationRoundtrip) {
     tool_call_request["method"] = "tools/call";
     tool_call_request["params"] = {{"name", "oauth_tool"}, {"arguments", {{"text", "go"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"elicitation", {{"url", nlohmann::json::object()}}}})
+            .dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tool_call_request.dump());
 
@@ -292,7 +295,8 @@ TEST_F(ElicitationTest, ClientDeclinesElicitation) {
     tool_call_request["method"] = "tools/call";
     tool_call_request["params"] = {{"name", "needs_input"}, {"arguments", {{"text", "test"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"elicitation", nlohmann::json::object()}}).dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tool_call_request.dump());
 
@@ -376,7 +380,8 @@ TEST_F(ElicitationTest, ClientCancelsElicitation) {
     tool_call_request["method"] = "tools/call";
     tool_call_request["params"] = {{"name", "needs_input"}, {"arguments", {{"text", "test"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"elicitation", nlohmann::json::object()}}).dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tool_call_request.dump());
 
@@ -512,8 +517,9 @@ std::pair<bool, std::vector<std::string>> complete_in_session(boost::asio::io_co
             raw_transport->enqueue_message(nlohmann::json{
                 {"jsonrpc", "2.0"}, {"id", message.at("id")}, {"result", {{"action", "accept"}}}}
                                                .dump());
-        } else if (message.contains("result") && message.value("id", "") == "call") {
-            sent = message["result"]["structuredContent"].value("sent", false);
+        } else if (message.value("id", "") == "call") {
+            sent = message.contains("result") &&
+                   message["result"]["structuredContent"].value("sent", false);
             raw_transport->close();
         }
     });
@@ -608,10 +614,11 @@ TEST_F(ElicitationLegacy, UrlModeGeneratesElicitationIdWhenUnset) {
                               {"method", "tools/call"},
                               {"params", {{"name", "oauth"}, {"arguments", nlohmann::json::object()}}}};
     };
-    auto written = run_scripted(io_ctx_, *server,
-                                {make_initialize_request("initialize"), make_initialized_notification(),
-                                 call("req-1"), call("req-2")},
-                                4);
+    auto written = run_scripted(
+        io_ctx_, *server,
+        {make_initialize_request("initialize", {{"elicitation", {{"url", nlohmann::json::object()}}}}),
+         make_initialized_notification(), call("req-1"), call("req-2")},
+        4);
     std::vector<std::string> ids;
     for (const auto& msg : written) {
         if (msg.value("method", "") == "elicitation/create") {
@@ -724,11 +731,35 @@ TEST_F(ElicitationLegacy, ACompletionGoesToA20251125ClientThatDeclaresUrlMode) {
     EXPECT_EQ(std::ranges::count(methods, "notifications/elicitation/complete"), 1);
 }
 
-TEST_F(ElicitationLegacy, NoCompletionGoesToAClientWithoutUrlMode) {
+TEST_F(ElicitationLegacy, NoUrlElicitationGoesToAClientWithoutUrlMode) {
     const auto [sent, methods] =
         complete_in_session(io_ctx_, "2025-11-25", {{"form", nlohmann::json::object()}});
     EXPECT_FALSE(sent);
+    EXPECT_EQ(std::ranges::count(methods, "elicitation/create"), 0);
     EXPECT_EQ(std::ranges::count(methods, "notifications/elicitation/complete"), 0);
+}
+
+// lifecycle.mdx: in the operation phase both parties MUST "Only use capabilities that were
+// successfully negotiated". A handler that does not catch the refusal answers its request with it,
+// as a 2026-07-28 request is answered.
+TEST_F(ElicitationLegacy, AnElicitationTheClientDidNotDeclareIsRefusedUnsent) {
+    auto server = make_url_elicit_server();
+    const auto written = run_scripted(
+        io_ctx_, *server,
+        {make_initialize_request("initialize"), make_initialized_notification(),
+         nlohmann::json{{"jsonrpc", "2.0"},
+                        {"id", "req-1"},
+                        {"method", "tools/call"},
+                        {"params", {{"name", "oauth"}, {"arguments", nlohmann::json::object()}}}}},
+        1);
+    ASSERT_EQ(written.size(), 1U);
+    EXPECT_EQ(written[0]["id"], "req-1") << written[0];
+    EXPECT_EQ(written[0]["error"]["code"],
+              mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY)
+        << written[0];
+    EXPECT_EQ(written[0]["error"]["data"]["requiredCapabilities"],
+              (nlohmann::json{{"elicitation", {{"url", nlohmann::json::object()}}}}))
+        << written[0];
 }
 
 // A 2025-11-25 session gets -32042 with the elicitations, for a tool as for any other request.
