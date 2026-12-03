@@ -242,6 +242,8 @@ void Client::close() {
     }
 }
 
+bool Client::is_closed() const noexcept { return impl_->closed.load(std::memory_order_acquire); }
+
 Task<ListToolsResult> Client::list_tools(const std::optional<std::string>& cursor,
                                          const RequestOptions& request_options) {
     // [gcc11-sso: not-a-coroutine]

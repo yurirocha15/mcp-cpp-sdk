@@ -238,6 +238,16 @@ class MCP_API Client {
     void close();
 
     /**
+     * @brief Whether the client is closed for good and takes no more requests.
+     *
+     * @details It becomes true when close() is called or reading from the transport ends, and
+     * stays true. A request fails with mcp::constants::jsonrpc::g_CONNECTION_CLOSED then, and also
+     * when one exchange fails while the client stays open, such as one HTTP request. Safe from any
+     * thread.
+     */
+    [[nodiscard]] bool is_closed() const noexcept;
+
+    /**
      * @brief Call a tool on the server.
      *
      * @details Serializes the arguments to JSON, sends a "tools/call"

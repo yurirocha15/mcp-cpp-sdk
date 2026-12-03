@@ -60,6 +60,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
   headers, such as an API key, on every request to the server.
 - `Server::on_session_end()` reports each session of 2025-11-25 or earlier once
   it ends, with the `Context::session_key()` of its requests.
+- `Client::is_closed()` tells whether a client is closed for good, which a
+  request failing with `g_CONNECTION_CLOSED` does not tell on its own.
 
 ### Changed
 
