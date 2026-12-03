@@ -236,8 +236,14 @@ struct RestartingStdioTransport::State {
         return true;
     }
 
-    /// Waits until a process is ready for the client's messages, or the transport is closed.
+    /// Waits until a process is ready for the client's messages, or the transport is closed. A
+    /// process that has exited is not, although the read side may not have seen its end yet, as
+    /// when StdioProcessOptions::on_exit makes a request; when no restart follows, the client
+    /// closes the transport once the read fails, which ends the wait.
     static Task<void> wait_until_ready(std::shared_ptr<State> self) {
+        if (self->ready && self->current->exit_status()) {
+            self->ready = false;
+        }
         while (!self->ready && !self->closed.load(std::memory_order_acquire)) {
             boost::system::error_code ignored;
             co_await self->ready_wake.async_wait(

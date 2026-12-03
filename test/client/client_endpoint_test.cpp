@@ -26,6 +26,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -299,6 +300,42 @@ TEST(ClientEndpointTest, ACleanExitRestartsOnlyWhenThePolicySaysSo) {
         EXPECT_EQ(failure_code([&] { client.sync().list_tools(); }),
                   after_clean_exit ? 0 : mcp::constants::jsonrpc::g_CONNECTION_CLOSED);
     }
+}
+
+// A request made from on_exit, before the client has read the end of the process, waits for the
+// restarted server as any request made while it starts again does.
+TEST(ClientEndpointTest, ARequestMadeWhenTheServerExitsGoesToTheRestartedOne) {
+    std::promise<int> outcome;
+    std::atomic<bool> asked{false};
+    mcp::Client* asking = nullptr;
+    auto process = test_server();
+    process.on_exit = [&](const mcp::ProcessExit&) {
+        if (asked.exchange(true)) {
+            return;
+        }
+        boost::asio::co_spawn(
+            asking->executor().get(),
+            [&]() -> mcp::Task<void> {
+                try {
+                    static_cast<void>(co_await asking->list_tools());
+                    outcome.set_value(0);
+                } catch (const mcp::McpError& error) {
+                    outcome.set_value(error.code());
+                } catch (...) {
+                    outcome.set_value(-1);
+                }
+            },
+            boost::asio::detached);
+    };
+    mcp::Client client(
+        mcp::Endpoint::stdio(process, {.max_restarts = 1, .delay = std::chrono::milliseconds(10)}));
+    asking = &client;
+    client.sync().connect("endpoint-test", "1.0");
+    EXPECT_EQ(failure_code([&] { client.sync().call_tool("crash", crash(3)); }),
+              mcp::constants::jsonrpc::g_CONNECTION_CLOSED);
+    auto answered = outcome.get_future();
+    ASSERT_EQ(answered.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    EXPECT_EQ(answered.get(), 0);
 }
 
 // stdio.mdx: "Active subscriptions/listen streams must also be re-established after restart."
