@@ -1390,6 +1390,7 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
         ListenHandler listen_handler;
         /// Called for each notifications/roots/list_changed of a session (on_roots_list_changed).
         std::function<void(std::string_view)> roots_list_changed_handler;
+        SessionEndHandler session_end_handler;
         /// The last number a listen stream of the registry's servers was given.
         std::atomic<std::uint64_t> listen_streams{0};
         /// The servers that share this registry, so that a notification about it reaches the
@@ -1427,6 +1428,23 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     // alive; Server is only the handle the application owns.
     [[nodiscard]] std::shared_ptr<Session> session_snapshot() const;
 
+    /// Reports the end of the session the last initialize began through on_session_end(). The key
+    /// is taken, so each session is reported once whichever end reaches here first.
+    void report_session_end() noexcept {
+        std::uint64_t ended = 0;
+        {
+            std::scoped_lock lock(client_capabilities_mutex);
+            ended = std::exchange(session_key, 0);
+        }
+        if (ended == 0 || !registry->session_end_handler) {
+            return;
+        }
+        try {
+            registry->session_end_handler(ended);
+        } catch (...) {
+            // Called from a destructor, which must not throw.
+        }
+    }
     /// Whether the client's initialize request declared `sampling.context`.
     [[nodiscard]] bool client_declares_sampling_context() const {
         std::scoped_lock lock(client_capabilities_mutex);
@@ -1573,8 +1591,9 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
                                                  const RequestScope& scope);
     Task<std::string> handle_resource_templates_list_wire(const nlohmann::json& json_msg,
                                                           const RequestScope& scope);
-    Task<std::string> handle_subscribe_wire(const nlohmann::json& json_msg);
-    Task<std::string> handle_unsubscribe_wire(const nlohmann::json& json_msg);
+    Task<std::string> handle_subscribe_wire(const nlohmann::json& json_msg, const RequestScope& scope);
+    Task<std::string> handle_unsubscribe_wire(const nlohmann::json& json_msg,
+                                              const RequestScope& scope);
     Task<std::string> handle_prompts_list_wire(const nlohmann::json& json_msg,
                                                const RequestScope& scope);
     Task<std::string> handle_prompts_get_wire(const nlohmann::json& json_msg,

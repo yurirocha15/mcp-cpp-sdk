@@ -23,11 +23,14 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -175,10 +178,21 @@ mcp::Task<bool> exercise_legacy_pin(const asio::any_io_executor& executor) {
 mcp::Task<bool> exercise_subscribe(const asio::any_io_executor& executor) {
     bool ok = true;
     auto server = make_server(mcp::ServerProtocolPolicy{});
-    auto subscribed = std::make_shared<std::vector<std::string>>();
-    auto unsubscribed = std::make_shared<std::vector<std::string>>();
-    server->on_subscribe([subscribed](const std::string& uri) { subscribed->push_back(uri); });
-    server->on_unsubscribe([unsubscribed](const std::string& uri) { unsubscribed->push_back(uri); });
+    // docs-begin: legacy-subscription-callbacks
+    // The URIs each session subscribed to, by Context::session_key().
+    auto subscriptions = std::make_shared<std::map<std::uint64_t, std::set<std::string>>>();
+    auto ended = std::make_shared<bool>(false);
+    server->on_subscribe([subscriptions](const mcp::Context& ctx, const std::string& uri) {
+        (*subscriptions)[ctx.session_key()].insert(uri);
+    });
+    server->on_unsubscribe([subscriptions](const mcp::Context& ctx, const std::string& uri) {
+        (*subscriptions)[ctx.session_key()].erase(uri);
+    });
+    server->on_session_end([subscriptions, ended](std::uint64_t session_key) {
+        subscriptions->erase(session_key);
+        *ended = true;
+    });
+    // docs-end: legacy-subscription-callbacks
     auto transport = start_server(server, executor);
 
     auto client_owner = make_client(std::move(transport), executor, mcp::ClientProtocol::legacy());
@@ -201,7 +215,7 @@ mcp::Task<bool> exercise_subscribe(const asio::any_io_executor& executor) {
     auto subscribing = client.subscribe_resource(g_RESOURCE_URI);
     co_await std::move(subscribing);
     // docs-end: legacy-subscribe
-    ok &= check(subscribed->size() == 1 && subscribed->front() == g_RESOURCE_URI,
+    ok &= check(subscriptions->size() == 1 && subscriptions->begin()->second.contains(g_RESOURCE_URI),
                 "resources/subscribe reached Server::on_subscribe");
 
     co_await server->notify_resource_updated(g_RESOURCE_URI);
@@ -217,7 +231,8 @@ mcp::Task<bool> exercise_subscribe(const asio::any_io_executor& executor) {
     auto unsubscribing = client.unsubscribe_resource(g_RESOURCE_URI);
     co_await std::move(unsubscribing);
     // docs-end: legacy-unsubscribe
-    ok &= check(unsubscribed->size() == 1, "resources/unsubscribe reached Server::on_unsubscribe");
+    ok &= check(subscriptions->size() == 1 && subscriptions->begin()->second.empty(),
+                "resources/unsubscribe reached Server::on_unsubscribe");
 
     // docs-begin: legacy-set-level
     // The server sends the log messages of a session from this level on.
@@ -227,6 +242,8 @@ mcp::Task<bool> exercise_subscribe(const asio::any_io_executor& executor) {
     ok &= check(server->get_log_level() == mcp::LoggingLevel::eWarning,
                 "logging/setLevel set the level the server filters with");
     client.close();
+    const bool session_ended = co_await wait_for(*ended, executor);
+    ok &= check(session_ended && subscriptions->empty(), "Server::on_session_end reported the session");
     co_return ok;
 }
 

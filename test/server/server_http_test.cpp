@@ -704,6 +704,49 @@ TEST_F(ServerHttpTest, NotifyReachesEachLegacySession) {
     server_thread.join();
 }
 
+// A session of run_http() that its client deletes is reported ended, with the key its requests
+// carried, and not again when the server stops.
+TEST_F(ServerHttpTest, OnSessionEndReportsALegacySessionItsClientDeletes) {
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "session_key", "Answers with the session key", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& ctx, nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            co_return nlohmann::json{{"key", ctx.session_key()}};
+        });
+    std::mutex ended_mutex;
+    std::vector<std::uint64_t> ended;
+    server_->on_session_end([&](std::uint64_t session_key) {
+        const std::scoped_lock lock(ended_mutex);
+        ended.push_back(session_key);
+    });
+    const auto ended_keys = [&] {
+        const std::scoped_lock lock(ended_mutex);
+        return ended;
+    };
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0);
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    mcp::ClientOptions options;
+    options.protocol = mcp::ClientProtocol::legacy();
+    mcp::Client client(mcp::Endpoint::http("http://127.0.0.1:" + std::to_string(port) + "/mcp"),
+                       options);
+    client.sync().connect("client", "1.0");
+    const auto answer = client.sync().call_tool("session_key", nlohmann::json::object());
+    ASSERT_TRUE(answer.structuredContent.has_value());
+    const auto session_key = answer.structuredContent->at("key").get<std::uint64_t>();
+    ASSERT_NE(session_key, 0U);
+    client.close();
+
+    EXPECT_TRUE(eventually([&] { return !ended_keys().empty(); }));
+    server_->stop();
+    server_thread.join();
+    EXPECT_EQ(ended_keys(), std::vector<std::uint64_t>{session_key});
+}
+
 // notifications/elicitation/complete goes to the session that sent the elicitation: two clients of
 // run_http() share the server's records, and each sees only its own completion. An id that is in
 // progress in one session cannot be used by another.

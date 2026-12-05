@@ -50,6 +50,10 @@ Server::~Server() {
         impl_->abandon_tasks();
     }
     reset_session();
+    if (impl_) {
+        // The session's run may end later, when what the callback uses is gone with the Server.
+        impl_->report_session_end();
+    }
 }
 
 void Server::Impl::forget_tools_text() {
@@ -544,6 +548,10 @@ void Server::on_unsubscribe(const SubscriptionHandler& handler) {
 }
 
 void Server::on_listen(ListenHandler handler) { impl_->listen_handler = std::move(handler); }
+
+void Server::on_session_end(SessionEndHandler handler) {
+    impl_->registry->session_end_handler = std::move(handler);
+}
 
 void Server::on_roots_list_changed(std::function<void(std::string_view principal)> handler) {
     impl_->registry->deprecations->report(DeprecatedFeature::eRoots);

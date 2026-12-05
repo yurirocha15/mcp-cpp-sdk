@@ -293,6 +293,14 @@ Task<void> Server::Impl::run_session(std::shared_ptr<Session> new_session) {
         Unregister(Unregister&&) = delete;
         Unregister& operator=(Unregister&&) = delete;
         ~Unregister() {
+            {
+                std::scoped_lock lock(impl_.session_mutex);
+                if (impl_.session != session_) {
+                    return;
+                }
+            }
+            // Before the Server is free for another run, whose session the report would end.
+            impl_.report_session_end();
             std::scoped_lock lock(impl_.session_mutex);
             if (impl_.session == session_) {
                 impl_.session.reset();
@@ -443,10 +451,12 @@ Task<void> Server::Impl::end_session(std::shared_ptr<Session> session) {
 
         co_await wait_for_dispatches(*session);
     } catch (...) {
+        report_session_end();
         reset_session(session);
         throw;
     }
 
+    report_session_end();
     reset_session(session);
 }
 
