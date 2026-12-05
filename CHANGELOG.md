@@ -112,6 +112,12 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - Questions a 2026-07-28 handler asks at the same time share one
   `input_required` result, on the request strand and on the handler executor
   alike.
+- In a session of 2025-11-25 or earlier, `Context::elicit()`, `sample_llm()` and
+  `request_roots()` throw `RequestError` without sending when the client did not
+  declare the capability they need.
+- With `Endpoint::stdio()` and a restart policy, a request made from
+  `StdioProcessOptions::on_exit` waits for the restarted server instead of
+  failing with connection closed.
 
 ### Migrating from 0.4.0
 

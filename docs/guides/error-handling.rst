@@ -67,8 +67,9 @@ member.
 
 ``g_MISSING_REQUIRED_CLIENT_CAPABILITY`` (-32021)
    A handler asked the client a question (elicitation, sampling or roots) that
-   needs a capability the request did not declare. ``data.requiredCapabilities``
-   names what is needed.
+   needs a capability the client did not declare, in the 2026-07-28 request or
+   in its session's initialize request. ``data.requiredCapabilities`` names what
+   is needed.
 
 ``g_HEADER_MISMATCH`` (-32020)
    Over HTTP, a required header is missing or repeated, or does not match the

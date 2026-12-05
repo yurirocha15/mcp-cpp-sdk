@@ -331,6 +331,10 @@ class Context {
      *         2026-07-28 request (other requests ignore the key), or if `includeContext` is other
      *         than "none" in a session whose client did not declare `sampling.context` in its
      *         initialize request.
+     * @throws RequestError With `mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY`,
+     *         sending nothing, in a session whose client's initialize request did not declare
+     *         `sampling`, or `sampling.tools` for a request with tools; its data names the
+     *         capability under `requiredCapabilities`.
      *
      * For a 2026-07-28 tools/call, prompts/get or resources/read, the question goes back to the
      * client in the request's `input_required` result, and the call returns once the client
@@ -375,6 +379,10 @@ class Context {
      * @throws std::runtime_error If no request sender is available, or the accepted content does
      *         not conform to the schema (the message lists the violations). A schema the SDK
      *         cannot compile leaves the content unchecked.
+     * @throws RequestError With `mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY`,
+     *         sending nothing, in a session whose client's initialize request did not declare
+     *         `elicitation` with the question's mode (an empty `elicitation` declares form mode
+     *         only); its data names the capability under `requiredCapabilities`.
      *
      * For a 2026-07-28 tools/call, prompts/get or resources/read, the question goes back to the
      * client in the request's `input_required` result, and the call returns once the client
@@ -414,6 +422,9 @@ class Context {
      * @throws std::runtime_error If no request sender is available.
      * @throws std::invalid_argument If `options.key` is empty, reserved or already used, in a
      *         2026-07-28 request (other requests ignore the key).
+     * @throws RequestError With `mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY`,
+     *         sending nothing, in a session whose client's initialize request did not declare
+     *         `roots`; its data names the capability under `requiredCapabilities`.
      *
      * For a 2026-07-28 tools/call, prompts/get or resources/read, the question goes back to the
      * client in the request's `input_required` result, and the call returns once the client
@@ -471,9 +482,8 @@ class Context {
     /// Counts the questions this context has open, for the multi round-trip request it serves;
     /// null outside one.
     std::shared_ptr<detail::InputActivity> input_activity_;
-    /// Record the URL-mode elicitations this context sends, and complete them; empty outside a
-    /// session of 2025-11-25.
-    std::function<void(const std::string&)> elicitation_recorder_;
+    /// Completes the URL-mode elicitations of this context's session; empty outside a session of
+    /// 2025-11-25.
     std::function<Task<bool>(const std::string&)> elicitation_completer_;
 
     void report_deprecated(DeprecatedFeature feature) const;

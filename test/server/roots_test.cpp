@@ -114,7 +114,8 @@ TEST_F(RootsTest, ServerRequestsRootsFromClient) {
     tool_call_request["method"] = "tools/call";
     tool_call_request["params"] = {{"name", "get_roots"}, {"arguments", {{"text", "go"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("init").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("init", {{"roots", nlohmann::json::object()}}).dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tool_call_request.dump());
 
@@ -369,6 +370,56 @@ TEST_F(RootsTest, ExceptionFromTheRootsCallbackIsIgnored) {
 
     // The session went on to the second notification and to the ping that ends the run.
     EXPECT_EQ(calls, 2);
+}
+
+// A client that did not declare roots is not asked for them, and the request that needed them is
+// answered with the refusal.
+TEST_F(RootsTest, AClientThatDidNotDeclareRootsIsNotAskedForThem) {
+    mcp::Server server("test-server", "1.0");
+    server.add_tool<nlohmann::json, nlohmann::json>(
+        "roots", "Asks the client for its roots", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& ctx, nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            static_cast<void>(co_await ctx.request_roots());
+            co_return nlohmann::json::object();
+        });
+    auto transport = std::make_shared<ScriptedTransport>(io_ctx_.get_executor());
+    auto* raw_transport = transport.get();
+    std::vector<nlohmann::json> written;
+    raw_transport->set_on_write([&written, raw_transport](std::string_view text) {
+        auto message = nlohmann::json::parse(text);
+        if (message.contains("id") && message["id"] == "init") {
+            return;
+        }
+        written.push_back(message);
+        if (message.value("method", "") == "roots/list") {
+            raw_transport->enqueue_message(
+                nlohmann::json{{"jsonrpc", "2.0"},
+                               {"id", message["id"]},
+                               {"result", {{"roots", nlohmann::json::array()}}}}
+                    .dump());
+        } else if (message.contains("id") && message["id"] == "call") {
+            raw_transport->close();
+        }
+    });
+    raw_transport->enqueue_message(make_initialize_request("init").dump());
+    raw_transport->enqueue_message(make_initialized_notification().dump());
+    raw_transport->enqueue_message(
+        nlohmann::json{{"jsonrpc", "2.0"},
+                       {"id", "call"},
+                       {"method", "tools/call"},
+                       {"params", {{"name", "roots"}, {"arguments", nlohmann::json::object()}}}}
+            .dump());
+    mcp_test::spawn_detached(
+        io_ctx_, [&]() -> mcp::Task<void> { co_await server.run(transport, io_ctx_.get_executor()); });
+    io_ctx_.run();
+
+    ASSERT_EQ(written.size(), 1U);
+    EXPECT_EQ(written[0]["error"]["code"],
+              mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY)
+        << written[0];
+    EXPECT_EQ(written[0]["error"]["data"]["requiredCapabilities"],
+              (nlohmann::json{{"roots", nlohmann::json::object()}}))
+        << written[0];
 }
 
 }  // namespace roots_test

@@ -79,7 +79,8 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
             elicitation_target =
                 ElicitationTarget{.server = weak_from_this(), .session = session, .epoch = epoch};
         }
-        request_sender = [impl = shared_from_this(), session, epoch, cancelled, related_request](
+        request_sender = [impl = shared_from_this(), session, epoch, cancelled, related_request,
+                          target = elicitation_target](
                              const std::string& method, const std::optional<nlohmann::json>& params,
                              const std::optional<std::string>&) -> Task<nlohmann::json> {
             if (session && Impl::session_epoch(*session) != epoch) {
@@ -91,6 +92,23 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
                 throw std::invalid_argument(
                     "includeContext other than \"none\" needs a client that declares the "
                     "sampling.context capability");
+            }
+            if (session) {
+                nlohmann::json request = {{"method", method}};
+                if (params) {
+                    request["params"] = *params;
+                }
+                if (auto missing = impl->missing_session_capabilities(request); !missing.empty()) {
+                    throw RequestError(mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY,
+                                       "The request needs a capability the client did not declare",
+                                       {{"requiredCapabilities", std::move(missing)}});
+                }
+            }
+            // Recorded once the client is known to take it, for notify_elicitation_complete().
+            if (target && method == methods::g_ELICITATION_CREATE && params &&
+                params->value("mode", "") == "url") {
+                impl->registry->elicitations.record(params->at("elicitationId").get<std::string>(),
+                                                    *target, ElicitationRecords::Clock::now());
             }
             return impl->send_request(cancelled, method, params, related_request);
         };
@@ -126,12 +144,8 @@ Context Server::Impl::make_context(std::shared_ptr<std::atomic<bool>> cancelled,
         detail::ContextRouting::set_input_activity(context, mrtr->activity);
     }
     if (elicitation_target) {
-        detail::ContextRouting::set_elicitation_routes(
-            context,
-            [registry = registry, target = *elicitation_target](const std::string& id) {
-                registry->elicitations.record(id, target, ElicitationRecords::Clock::now());
-            },
-            [registry = registry, target = *elicitation_target](const std::string& id) {
+        detail::ContextRouting::set_elicitation_completer(
+            context, [registry = registry, target = *elicitation_target](const std::string& id) {
                 return Impl::complete_own_elicitation(registry, target,
                                                       std::make_shared<const std::string>(id));
             });

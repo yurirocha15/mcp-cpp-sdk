@@ -52,8 +52,11 @@ requests, so for a ``tools/call``, ``prompts/get`` or ``resources/read`` it
 answers with an ``input_required`` result that holds the question, and the
 client retries the request with the answer. Your handler and your client code
 are the same in both cases. See :doc:`protocol`. If the client did not declare
-the capability the question needs in the request, the server answers with
-``g_MISSING_REQUIRED_CLIENT_CAPABILITY``.
+the capability the question needs, in the 2026-07-28 request or in the
+session's initialize request, the question is not sent and the request is
+answered with ``g_MISSING_REQUIRED_CLIENT_CAPABILITY``. In a session,
+``elicit()`` throws that error as a ``RequestError``, which the handler may
+catch to go on without an answer.
 
 Form-based Elicitation
 ----------------------

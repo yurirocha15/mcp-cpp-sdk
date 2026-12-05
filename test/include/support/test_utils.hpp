@@ -124,7 +124,9 @@ class ScriptedTransport final : public mcp::ITransport {
     std::atomic<bool> hold_writes_{false};
 };
 
-inline nlohmann::json make_initialize_request(std::string_view id) {
+/// An initialize request whose client declares @p capabilities.
+inline nlohmann::json make_initialize_request(std::string_view id,
+                                              nlohmann::json capabilities = nlohmann::json::object()) {
     return {
         {"jsonrpc", "2.0"},
         {"id", id},
@@ -132,7 +134,7 @@ inline nlohmann::json make_initialize_request(std::string_view id) {
         {"params",
          {{"protocolVersion", std::string(mcp::constants::protocol::g_LATEST_LEGACY_PROTOCOL_VERSION)},
           {"clientInfo", {{"name", "test-client"}, {"version", "0.1"}}},
-          {"capabilities", nlohmann::json::object()}}}};
+          {"capabilities", std::move(capabilities)}}}};
 }
 
 /// The per-request `_meta` fields a 2026-07-28 request carries.
