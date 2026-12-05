@@ -1119,11 +1119,15 @@ class MCP_API Server {
      * @brief Register a callback for the end of each session that began with an initialize request.
      *
      * @details It runs once for each such session, however the session ends: its transport closes,
-     * its HTTP session is deleted or expires, or the server stops. It runs after the requests the
-     * session was serving have ended, unless the session's teardown fails or its event loop is
-     * destroyed first, on the thread that ends the session. A server run on one HttpServerTransport
-     * reports a deleted session when the next one begins, or when it stops. 2026-07-28 requests
-     * belong to no session. An exception it throws is ignored.
+     * its HTTP session is deleted or expires, the server stops, or the Server is destroyed. It runs
+     * on the thread that ends the session, once the requests the session was serving have ended,
+     * except in these cases. It runs at once when the session's teardown fails or the Server is
+     * destroyed. A server run on one HttpServerTransport reports a deleted session when the next
+     * one begins, or when it stops, while a request of that session may still run. When the
+     * session's event loop is destroyed first, it runs on the thread that destroys the loop: past
+     * the shutdown deadline, run_stdio() and run_http() destroy theirs on a thread of their own
+     * once the handlers on the set_handler_executor() executor have returned, after they returned
+     * themselves. 2026-07-28 requests belong to no session. An exception it throws is ignored.
      *
      * @param handler The callback; an empty one removes it.
      */

@@ -50,6 +50,10 @@ Server::~Server() {
         impl_->abandon_tasks();
     }
     reset_session();
+    if (impl_) {
+        // The session's run may end later, when what the callback uses is gone with the Server.
+        impl_->report_session_end();
+    }
 }
 
 void Server::Impl::forget_tools_text() {

@@ -346,4 +346,34 @@ TEST_F(ServerSubscriptionsTest, OnSessionEndReportsTheSessionOnceItsTransportClo
     EXPECT_EQ(ended, std::vector<std::uint64_t>{session_key});
 }
 
+TEST_F(ServerSubscriptionsTest, OnSessionEndReportsTheSessionWhenTheServerIsDestroyed) {
+    auto server = make_subscription_server();
+    std::vector<std::uint64_t> ended;
+    server->on_session_end([&ended](std::uint64_t session_key) { ended.push_back(session_key); });
+    auto transport = std::make_shared<ScriptedTransport>(io_ctx_.get_executor());
+    std::uint64_t session_key = 0;
+    transport->set_on_write([&session_key](std::string_view msg) {
+        const auto message = nlohmann::json::parse(msg);
+        if (message.value("id", nlohmann::json()) == "2") {
+            session_key = message["result"]["structuredContent"]["key"].get<std::uint64_t>();
+        }
+    });
+    transport->enqueue_message(make_initialize_request("1").dump());
+    transport->enqueue_message(make_initialized_notification().dump());
+    transport->enqueue_message(make_tool_call_request("2", "session_key").dump());
+    mcp_test::spawn_detached(io_ctx_, [&, raw_server = server.get()]() -> mcp::Task<void> {
+        co_await raw_server->run(transport, io_ctx_.get_executor());
+    });
+    while (session_key == 0) {
+        ASSERT_NE(io_ctx_.run_one(), 0U);
+    }
+
+    // The run is still waiting for the next message.
+    server.reset();
+    EXPECT_EQ(ended, std::vector<std::uint64_t>{session_key});
+    io_ctx_.restart();
+    io_ctx_.run();
+    EXPECT_EQ(ended, std::vector<std::uint64_t>{session_key});
+}
+
 }  // namespace server_subscriptions_test
