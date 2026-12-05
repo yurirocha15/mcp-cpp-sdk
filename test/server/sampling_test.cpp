@@ -6,6 +6,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
@@ -580,7 +582,8 @@ TEST_F(SamplingTest, SampleLlmErrorResponseThrows) {
     tools_call_request["method"] = "tools/call";
     tools_call_request["params"] = {{"name", "fail_tool"}, {"arguments", {{"text", "test"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"sampling", nlohmann::json::object()}}).dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tools_call_request.dump());
 
@@ -590,6 +593,13 @@ TEST_F(SamplingTest, SampleLlmErrorResponseThrows) {
     io_ctx_.run();
 
     EXPECT_TRUE(handler_threw);
+    // The error the handler caught is the client's answer, not a refusal before sending.
+    EXPECT_EQ(std::ranges::count_if(written_messages,
+                                    [](const std::string& w) {
+                                        return nlohmann::json::parse(w).value("method", "") ==
+                                               "sampling/createMessage";
+                                    }),
+              1);
 
     bool found_result = false;
     for (const auto& w : written_messages) {

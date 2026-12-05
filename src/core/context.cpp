@@ -146,23 +146,13 @@ Task<ElicitResult> Context::elicit(const ElicitRequestParams& params, InputOptio
     }
 
     nlohmann::json json_params = params;
-    nlohmann::json url_elicitation_id;
-    if (json_params.value("mode", "") == "url") {
-        if (!json_params.contains("elicitationId")) {
-            // Before 2026-07-28 the field is required on the wire.
-            json_params["elicitationId"] = detail::generate_elicitation_id();
-        }
-        url_elicitation_id = json_params.at("elicitationId");
+    if (json_params.value("mode", "") == "url" && !json_params.contains("elicitationId")) {
+        // Before 2026-07-28 the field is required on the wire.
+        json_params["elicitationId"] = detail::generate_elicitation_id();
     }
     const detail::OpenQuestion open(input_activity_);
-    // A session's sender refuses a question the client did not declare when it is called, before
-    // anything is sent, so only an elicitation that goes out is recorded.
-    auto sending = sender_(std::string(methods::g_ELICITATION_CREATE), std::move(json_params),
-                           std::move(options.key));
-    if (url_elicitation_id.is_string() && elicitation_recorder_) {
-        elicitation_recorder_(url_elicitation_id.get<std::string>());
-    }
-    auto result_json = co_await std::move(sending);
+    auto result_json = co_await sender_(std::string(methods::g_ELICITATION_CREATE),
+                                        std::move(json_params), std::move(options.key));
     auto result = result_json.get<ElicitResult>();
     if (options.validate_content) {
         check_form_content(params, result);

@@ -482,9 +482,8 @@ class Context {
     /// Counts the questions this context has open, for the multi round-trip request it serves;
     /// null outside one.
     std::shared_ptr<detail::InputActivity> input_activity_;
-    /// Record the URL-mode elicitations this context sends, and complete them; empty outside a
-    /// session of 2025-11-25.
-    std::function<void(const std::string&)> elicitation_recorder_;
+    /// Completes the URL-mode elicitations of this context's session; empty outside a session of
+    /// 2025-11-25.
     std::function<Task<bool>(const std::string&)> elicitation_completer_;
 
     void report_deprecated(DeprecatedFeature feature) const;
