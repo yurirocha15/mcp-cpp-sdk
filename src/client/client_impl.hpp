@@ -603,7 +603,7 @@ struct Client::Impl {
     /// @p answered_input, when given, is set when the answer came after the client answered the
     /// server's `input_required` questions.
     static Task<nlohmann::json> request(std::shared_ptr<Impl> state, std::string_view method,
-                                        const std::optional<nlohmann::json>& params,
+                                        std::optional<nlohmann::json> params,
                                         const RequestOptions& request_options,
                                         bool declare_tasks = false,
                                         std::shared_ptr<bool> answered_input = nullptr);
@@ -676,7 +676,7 @@ struct Client::Impl {
                                          const nlohmann::json& json_message);
 
     static Task<nlohmann::json> request_wire(std::shared_ptr<Impl> state, std::string_view method,
-                                             const std::optional<nlohmann::json>& params,
+                                             std::optional<nlohmann::json> params,
                                              const RequestOptions& request_options, bool probe);
 
     /// The methods 2026-07-28 removed. The server answers none of them, so the request is refused
@@ -1091,7 +1091,7 @@ struct Client::Impl {
     /// for every request when ClientOptions::tasks is set. A request with an @p answerer declares
     /// its capabilities instead of the client's.
     std::optional<nlohmann::json> with_request_meta(const std::string& version,
-                                                    const std::optional<nlohmann::json>& params,
+                                                    std::optional<nlohmann::json> params,
                                                     const std::optional<LoggingLevel>& level,
                                                     bool declare_tasks = false,
                                                     const InputAnswerer* answerer = nullptr) const;

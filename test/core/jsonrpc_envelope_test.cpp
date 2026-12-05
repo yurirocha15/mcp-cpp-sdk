@@ -87,6 +87,27 @@ TEST(JsonRpcEnvelopeTest, TakesTheLastOfDuplicateIds) {
     EXPECT_EQ(scan->id, "2");
 }
 
+TEST(JsonRpcEnvelopeTest, ReadsAnAnswerOfItsOwnNoFurtherThanItsResult) {
+    // Cut inside the result, which a whole scan has to delimit.
+    constexpr std::string_view answer = R"({"id":3,"jsonrpc":"2.0","result":{"content":[)";
+    const auto own = scan_jsonrpc_envelope(answer, mcp::detail::EnvelopeScan::eOwnAnswer);
+    ASSERT_TRUE(own.has_value());
+    EXPECT_EQ(own->id, "3");
+    EXPECT_TRUE(own->has_result);
+    EXPECT_FALSE(scan_jsonrpc_envelope(answer).has_value());
+}
+
+TEST(JsonRpcEnvelopeTest, ReadsAnErrorAnswerOfItsOwnOnToTheId) {
+    // nlohmann::json writes the members of an error answer in sorted order, the error first.
+    constexpr std::string_view answer =
+        R"({"error":{"code":-32601,"message":"Method not found"},"id":4,"jsonrpc":"2.0"})";
+    const auto own = scan_jsonrpc_envelope(answer, mcp::detail::EnvelopeScan::eOwnAnswer);
+    ASSERT_TRUE(own.has_value());
+    EXPECT_EQ(own->id, "4");
+    EXPECT_TRUE(own->has_result_or_error);
+    EXPECT_FALSE(own->has_result);
+}
+
 TEST(JsonRpcEnvelopeTest, AcceptsAnEmptyObject) {
     const auto scan = scan_jsonrpc_envelope("{}");
     ASSERT_TRUE(scan.has_value());

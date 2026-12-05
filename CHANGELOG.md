@@ -63,6 +63,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - The client parses each message it receives once, with the fast JSON parser
   the servers use, and hands each response's result to the caller without
   copying it.
+- The HTTP client reads up to 8 KiB of a response at once instead of 512 bytes
+  and, outside Windows, checks an idle plain TCP connection with one system call
+  instead of four.
 - Without a handler, the first use of a deprecated protocol feature prints one
   line on standard error; setting `MCP_SILENCE_DEPRECATION_NOTICES` stops it.
 - `Context::elicit()` throws `std::invalid_argument` for an `elicitationId` that
@@ -80,6 +83,11 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - For the requests of a `StreamableHttpSessionManager` session,
   `Context::principal()` names the principal of the request that created the
   session, instead of an empty string.
+- The client and the server check how deeply a message nests only when the fast
+  JSON parser leaves it to nlohmann::json, instead of scanning every message.
+- `Client::send_request()` and `SyncClient::send_request()` take the params by
+  value, so a caller can move them in, and the client copies them fewer times
+  before sending them.
 
 ### Deprecated
 

@@ -198,14 +198,13 @@ Task<ConnectResult> Client::connect(const Implementation& client_info,
     return Impl::connect_session(std::move(state));
 }
 
-Task<nlohmann::json> Client::send_request(std::string_view method,
-                                          const std::optional<nlohmann::json>& params,
+Task<nlohmann::json> Client::send_request(std::string_view method, std::optional<nlohmann::json> params,
                                           const RequestOptions& request_options) {
     if (!impl_->read_loop_started.load(std::memory_order_acquire)) {
         throw McpError(mcp::constants::jsonrpc::g_INVALID_REQUEST,
                        "Client must connect before sending requests");
     }
-    return Impl::request(impl_, method, params, request_options);
+    return Impl::request(impl_, method, std::move(params), request_options);
 }
 
 Task<Subscription> Client::listen(const SubscriptionFilter& filter,
