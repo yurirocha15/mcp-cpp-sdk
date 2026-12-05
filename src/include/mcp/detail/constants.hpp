@@ -325,15 +325,18 @@ inline constexpr std::size_t g_DEFAULT_MAX_IDLE_CONNECTIONS = 4;
 /// How long a kept connection waits for its next request before it is closed.
 inline constexpr std::chrono::seconds g_IDLE_CONNECTION_TIMEOUT{90};
 
-/// Header fields that the client transports set themselves or that frame a message, so
+/// Header fields that the client transports set themselves, that frame a message, or that ask
+/// for what the transports do not do (an interim 100 response, a compressed body), so
 /// set_custom_headers() refuses them, compared without regard to case.
-inline constexpr std::array<std::string_view, 13> g_RESERVED_HEADERS = {
+inline constexpr std::array<std::string_view, 15> g_RESERVED_HEADERS = {
     "Host",
     "Content-Length",
     "Content-Type",
     "Transfer-Encoding",
     "Connection",
+    "Expect",
     "Accept",
+    "Accept-Encoding",
     "Cache-Control",
     "Proxy-Authorization",
     "MCP-Protocol-Version",
@@ -342,6 +345,10 @@ inline constexpr std::array<std::string_view, 13> g_RESERVED_HEADERS = {
     "Mcp-Method",
     "Mcp-Name",
 };
+
+/// The longest header name or value set_custom_headers() takes: Boost.Beast keeps the size of
+/// each, plus two, in 16 bits.
+inline constexpr std::size_t g_MAX_CUSTOM_HEADER_BYTES = 65533;
 
 /// The prefix of the headers that mirror a tool's arguments, which set_custom_headers() refuses
 /// too.

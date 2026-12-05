@@ -649,11 +649,11 @@ struct HttpClientTransport::Impl {
     /// strand reads the settings afterwards.
     detail::ApplicationHeaders pin_application_headers() const {
         auto pinned = header_settings.pin();
-        // A bearer token in clear text can be read and replayed by anyone on the path. A loopback
-        // server is spared the warning: the token never leaves the machine.
-        if (pinned.bearer_token_provider && !https && !detail::is_loopback_host(host) &&
+        // A credential in clear text can be read and replayed by anyone on the path. A loopback
+        // server is spared the warning: the credential never leaves the machine.
+        if (pinned.may_send_authorization() && !https && !detail::is_loopback_host(host) &&
             !plain_bearer_warned.exchange(true, std::memory_order_relaxed)) {
-            warn("Bearer tokens are sent to " + detail::sanitize_for_diagnostics(host) +
+            warn("Authorization headers are sent to " + detail::sanitize_for_diagnostics(host) +
                  " over http:// without TLS; use an https:// URL");
         }
         return pinned;
@@ -1869,7 +1869,7 @@ struct HttpClientTransport::Impl {
     mutable std::mutex warning_mutex;
     /// Guarded by warning_mutex.
     std::function<void(const std::string&)> warning_handler;
-    /// Set once the warning about bearer tokens over plain http:// has been given.
+    /// Set once the warning about Authorization over plain http:// has been given.
     mutable std::atomic<bool> plain_bearer_warned{false};
 };
 

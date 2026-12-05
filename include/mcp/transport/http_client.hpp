@@ -149,13 +149,14 @@ class MCP_API HttpClientTransport final : public ITransport {
      * @param headers Names and values; each call replaces the headers of the last one, and an
      *        empty map sends none.
      * @throws std::invalid_argument If a name is not an RFC 9110 token, is one the transport sets
-     *         itself or that frames the message (Host, Content-Length, Content-Type,
-     *         Transfer-Encoding, Connection, Accept, Cache-Control, Proxy-Authorization,
-     *         MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID, Mcp-Method, Mcp-Name, or one
-     *         starting with Mcp-Param-, in any case), or differs from another only in case; if a
-     *         value holds a control character other than horizontal tab; or if the headers hold
-     *         Authorization while a bearer token provider is set. The headers set before stay
-     *         then.
+     *         itself, that frames the message or that asks for what it does not do (Host,
+     *         Content-Length, Content-Type, Transfer-Encoding, Connection, Expect, Accept,
+     *         Accept-Encoding, Cache-Control, Proxy-Authorization, MCP-Protocol-Version,
+     *         Mcp-Session-Id, Last-Event-ID, Mcp-Method, Mcp-Name, or one starting with
+     *         Mcp-Param-, in any case), or differs from another only in case; if a value holds a
+     *         control character other than horizontal tab; if a name or value is longer than
+     *         65533 bytes; or if the headers hold Authorization while a bearer token provider is
+     *         set. The headers set before stay then.
      */
     void set_custom_headers(std::map<std::string, std::string> headers);
 
@@ -164,9 +165,10 @@ class MCP_API HttpClientTransport final : public ITransport {
      *
      * A tool whose `x-mcp-header` annotations break the rules of the Streamable HTTP specification
      * is left out of the result of tools/list when the client speaks protocol revision 2026-07-28;
-     * the handler is told which tool and why, on the transport's executor. A bearer token provider
-     * on an `http://` URL whose host is not a loopback one gets one warning, on the thread that
-     * starts the first request. The handler must not block.
+     * the handler is told which tool and why, on the transport's executor. A bearer token provider,
+     * or an Authorization custom header, on an `http://` URL whose host is not a loopback one gets
+     * one warning, on the thread that starts the first request that sends it. The handler must not
+     * block.
      */
     void set_warning_handler(std::function<void(const std::string&)> handler);
 

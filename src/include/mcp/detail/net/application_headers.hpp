@@ -19,12 +19,24 @@
 
 namespace mcp::detail {
 
+/// Whether @p custom names Authorization, in any case.
+inline bool holds_authorization(
+    const std::shared_ptr<const std::map<std::string, std::string>>& custom) {
+    return custom && std::ranges::any_of(*custom, [](const auto& entry) {
+               return equals_ignoring_case(entry.first, "Authorization");
+           });
+}
+
 /// The headers a client transport sends for the application, as they were set when a request
 /// started.
 struct ApplicationHeaders {
     std::function<std::string()> bearer_token_provider;
     /// Null when none are set.
     std::shared_ptr<const std::map<std::string, std::string>> custom;
+
+    [[nodiscard]] bool may_send_authorization() const {
+        return bearer_token_provider || holds_authorization(custom);
+    }
 
     /// Adds the custom headers to @p request, and Authorization when the provider gives a token.
     template <typename Request>
@@ -45,12 +57,18 @@ struct ApplicationHeaders {
 
 /// Throws std::invalid_argument unless every header of @p headers can go on a request: its name an
 /// RFC 9110 token that is not reserved (constants::http_client::g_RESERVED_HEADERS and
-/// g_RESERVED_HEADER_PREFIX) and that no other name matches without regard to case, and its value
-/// RFC 9110 field-value characters (VCHAR, obs-text, SP and HTAB).
+/// g_RESERVED_HEADER_PREFIX) and that no other name matches without regard to case, its value
+/// RFC 9110 field-value characters (VCHAR, obs-text, SP and HTAB), and neither longer than
+/// constants::http_client::g_MAX_CUSTOM_HEADER_BYTES.
 inline void validate_custom_headers(const std::map<std::string, std::string>& headers) {
     constexpr std::string_view prefix = constants::http_client::g_RESERVED_HEADER_PREFIX;
+    constexpr std::size_t max_bytes = constants::http_client::g_MAX_CUSTOM_HEADER_BYTES;
     for (auto entry = headers.begin(); entry != headers.end(); ++entry) {
         const std::string_view name = entry->first;
+        if (name.size() > max_bytes) {
+            throw std::invalid_argument("A header name is longer than " + std::to_string(max_bytes) +
+                                        " bytes");
+        }
         if (!is_http_token(name)) {
             throw std::invalid_argument("The header name \"" + sanitize_for_diagnostics(name) +
                                         "\" is not an HTTP token");
@@ -77,6 +95,10 @@ inline void validate_custom_headers(const std::map<std::string, std::string>& he
             throw std::invalid_argument("The value of the header " + entry->first +
                                         " holds a control character");
         }
+        if (entry->second.size() > max_bytes) {
+            throw std::invalid_argument("The value of the header " + entry->first + " is longer than " +
+                                        std::to_string(max_bytes) + " bytes");
+        }
     }
 }
 
@@ -93,7 +115,7 @@ class ApplicationHeaderSettings {
             custom = std::make_shared<const std::map<std::string, std::string>>(std::move(headers));
         }
         std::scoped_lock lock(mutex_);
-        if (current_.bearer_token_provider && names_authorization(custom)) {
+        if (current_.bearer_token_provider && holds_authorization(custom)) {
             throw std::invalid_argument(
                 "An Authorization header cannot be set while a bearer token provider is set");
         }
@@ -104,7 +126,7 @@ class ApplicationHeaderSettings {
     /// Authorization; nothing changes then.
     void set_bearer_token_provider(std::function<std::string()> provider) {
         std::scoped_lock lock(mutex_);
-        if (provider && names_authorization(current_.custom)) {
+        if (provider && holds_authorization(current_.custom)) {
             throw std::invalid_argument(
                 "A bearer token provider cannot be set while the custom headers hold Authorization");
         }
@@ -117,13 +139,6 @@ class ApplicationHeaderSettings {
     }
 
    private:
-    static bool names_authorization(
-        const std::shared_ptr<const std::map<std::string, std::string>>& custom) {
-        return custom && std::ranges::any_of(*custom, [](const auto& entry) {
-                   return equals_ignoring_case(entry.first, "Authorization");
-               });
-    }
-
     mutable std::mutex mutex_;
     ApplicationHeaders current_;
 };
