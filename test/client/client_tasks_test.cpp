@@ -96,7 +96,7 @@ class ClientTasks : public ::testing::Test {
         mcp::TaskOptions options;
         options.store = store_;
         options.poll_interval = std::chrono::milliseconds(5);
-        options.warning_handler = [](const std::string&) {};
+        options.on_warning = [](std::string_view) {};
         server_->enable_tasks(options);
         server_->set_handler_executor(io_.get_executor());
         for (const auto* name : {"echo", "gated", "cancellable", "broken_output", "ask"}) {
@@ -232,7 +232,7 @@ TEST_F(ClientTasks, ATaskThatAsksForInputIsAnsweredByTheCallsAnswerer) {
     connect(options);
     auto answerer = std::make_shared<mcp::InputAnswerer>();
     answerer->capabilities.elicitation = mcp::ClientCapabilities::ElicitationCapability{};
-    answerer->answer = [](const std::string&, const json&) -> mcp::Task<json> {
+    answerer->answer = [](std::string_view, const json&) -> mcp::Task<json> {
         co_return json{{"action", "accept"}, {"content", {{"name", "Ada"}}}};
     };
     mcp::RequestOptions request_options;

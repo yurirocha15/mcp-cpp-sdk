@@ -331,7 +331,7 @@ TEST_F(HttpPrincipalTest, ValidatorIdIsUsed) {
 
 TEST_F(HttpPrincipalTest, AsyncValidatorIdIsUsed) {
     transport_->set_async_bearer_token_validator(
-        [](std::string token) -> mcp::Task<mcp::TokenValidation> {
+        [](std::string_view token) -> mcp::Task<mcp::TokenValidation> {
             co_return mcp::TokenValidation(token == "alice-token", "alice");
         });
     Reply reply;
@@ -418,7 +418,7 @@ TEST_F(HttpPrincipalTest, InterleavedPrincipalsStayBoundToTheirMessages) {
 
 TEST_F(HttpPrincipalTest, AsyncValidatorReturningBoolStillWorks) {
     transport_->set_async_bearer_token_validator(
-        [](std::string token) -> mcp::Task<mcp::TokenValidation> { co_return token == "ok"; });
+        [](std::string_view token) -> mcp::Task<mcp::TokenValidation> { co_return token == "ok"; });
     Reply accepted;
     Reply refused;
     run([&]() -> mcp::Task<void> {
@@ -502,9 +502,10 @@ class HttpPrincipalManagerTest : public ::testing::Test {
 TEST_F(HttpPrincipalManagerTest, ValidatorIdIsUsedForAModernRequest) {
     constexpr unsigned short g_port = 20451;
     mcp::StreamableHttpSessionManager manager(io_ctx_.get_executor(), "127.0.0.1", g_port, factory());
-    manager.set_async_bearer_token_validator([](std::string token) -> mcp::Task<mcp::TokenValidation> {
-        co_return mcp::TokenValidation(token == "alice-token", "alice");
-    });
+    manager.set_async_bearer_token_validator(
+        [](std::string_view token) -> mcp::Task<mcp::TokenValidation> {
+            co_return mcp::TokenValidation(token == "alice-token", "alice");
+        });
     Reply reply;
     run(manager, [&]() -> mcp::Task<void> {
         reply = co_await send(io_ctx_.get_executor(), g_port, whoami(1).dump(),

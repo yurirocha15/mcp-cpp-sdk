@@ -15,6 +15,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace mcp::auth {
@@ -77,10 +78,11 @@ struct OAuthConfig {
  *
  * The resolver is called synchronously on the client's strand, so it must return promptly: while
  * it runs, every other request on the client, in every scope, waits behind it, and so does the
- * socket close that abort_pending() and a scope's abort() rely on.
+ * socket close that abort_pending() and a scope's abort() rely on. An exception it throws, or an
+ * address that does not parse, fails that request.
  */
 using HostResolver =
-    std::function<std::vector<std::string>(const std::string& host, const std::string& port)>;
+    std::function<std::vector<std::string>(std::string_view host, std::string_view port)>;
 
 class OAuthHttpClientScope;
 

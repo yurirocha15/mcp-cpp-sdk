@@ -213,7 +213,7 @@ mcp::auth::MetadataFetchPolicy loopback_policy(const std::string& origin) {
 }
 
 /// Consent callback that echoes the recorded state and issuer, as a compliant server would.
-mcp::auth::AuthorizationCallback echoing_callback(std::string* captured_url) {
+mcp::auth::AuthorizationHandler echoing_callback(std::string* captured_url) {
     return [captured_url](const mcp::auth::AuthorizationRequest& request)
                -> mcp::Task<mcp::auth::AuthorizationResponse> {
         if (captured_url != nullptr) {
@@ -601,7 +601,7 @@ TEST(AuthAuthorizationManagerTest, UsesTheDefaultEndpointsWhenTheOriginPublishes
     auto config = legacy_config(base);
     // No client_id, so the client registers at the default registration endpoint.
     config.client_id.clear();
-    config.deprecation_handler = [](const mcp::DeprecationNotice&) {};
+    config.on_deprecation = [](const mcp::DeprecationNotice&) {};
     ChallengeOutcome outcome;
     mcp_test::spawn_detached(io_ctx, [&]() -> mcp::Task<void> {
         mcp::auth::OAuthAuthorizationManager manager(io_ctx.get_executor(),
@@ -659,7 +659,7 @@ TEST(AuthAuthorizationManagerTest, UsesTheDefaultEndpointsWhateverTheOpenIdLocat
 
         auto config = legacy_config(base);
         config.client_id.clear();
-        config.deprecation_handler = [](const mcp::DeprecationNotice&) {};
+        config.on_deprecation = [](const mcp::DeprecationNotice&) {};
         ChallengeOutcome outcome;
         mcp_test::spawn_detached(io_ctx, [&]() -> mcp::Task<void> {
             mcp::auth::OAuthAuthorizationManager manager(
@@ -870,7 +870,7 @@ TEST(AuthAuthorizationManagerTest, TakesAnOriginSpelledInUpperCaseForItself) {
 
         auto config = legacy_config(canonical);
         config.server_url = "http://LOCALHOST:" + port + "/mcp";
-        config.host_resolver = [](const std::string&, const std::string&) {
+        config.host_resolver = [](std::string_view, std::string_view) {
             return std::vector<std::string>{"127.0.0.1"};
         };
         ChallengeOutcome outcome;
@@ -1271,8 +1271,7 @@ RefusalOutcome refuse_challenge(const std::string& challenge,
     for (const auto& origin : extra_origins) {
         config.policy.allowed_origins.push_back(origin);
     }
-    config.host_resolver = [&outcome](const std::string&,
-                                      const std::string&) -> std::vector<std::string> {
+    config.host_resolver = [&outcome](std::string_view, std::string_view) -> std::vector<std::string> {
         ++outcome.resolver_calls;
         return {"127.0.0.1"};
     };
@@ -1353,11 +1352,10 @@ TEST(AuthMetadataSsrfTest, RefusesTheWholeAnswerWhenOneResolvedAddressIsBlocked)
         mcp::auth::OAuthHttpClient client(io_ctx.get_executor());
         auto policy = loopback_policy("http://localhost:" + std::to_string(canary.port()));
         client.set_metadata_policy(policy);
-        client.set_host_resolver(
-            [&](const std::string&, const std::string&) -> std::vector<std::string> {
-                ++resolver_calls;
-                return {"127.0.0.1", "169.254.169.254"};
-            });
+        client.set_host_resolver([&](std::string_view, std::string_view) -> std::vector<std::string> {
+            ++resolver_calls;
+            return {"127.0.0.1", "169.254.169.254"};
+        });
         try {
             (void)co_await client.get_json("http://localhost:" + std::to_string(canary.port()) +
                                            "/prm");
@@ -1395,15 +1393,14 @@ TEST(AuthMetadataSsrfTest, PinsTheFirstResolutionSoRebindingCannotRedirectTheFet
         mcp::auth::OAuthHttpClient client(io_ctx.get_executor());
         client.set_metadata_policy(
             loopback_policy("http://localhost:" + std::to_string(server.port())));
-        client.set_host_resolver(
-            [&](const std::string&, const std::string&) -> std::vector<std::string> {
-                ++resolver_calls;
-                // A rebinding resolver: benign first, hostile on any later lookup.
-                if (resolver_calls == 1) {
-                    return {"127.0.0.1"};
-                }
-                return {"169.254.169.254"};
-            });
+        client.set_host_resolver([&](std::string_view, std::string_view) -> std::vector<std::string> {
+            ++resolver_calls;
+            // A rebinding resolver: benign first, hostile on any later lookup.
+            if (resolver_calls == 1) {
+                return {"127.0.0.1"};
+            }
+            return {"169.254.169.254"};
+        });
         const auto document =
             co_await client.get_json("http://localhost:" + std::to_string(server.port()) + "/prm");
         resolved_resource = document.at("resource").get<std::string>();
@@ -2050,7 +2047,7 @@ TEST(AuthChallengeReplayTest, AForbiddenChallengeWithoutInsufficientScopeIsNotAS
 namespace {
 
 /// Consent callback that records the scope of every authorization request it is asked to run.
-mcp::auth::AuthorizationCallback recording_callback(std::vector<std::string>* scopes) {
+mcp::auth::AuthorizationHandler recording_callback(std::vector<std::string>* scopes) {
     return [scopes](const mcp::auth::AuthorizationRequest& request)
                -> mcp::Task<mcp::auth::AuthorizationResponse> {
         scopes->push_back(request.scope.value_or(""));
@@ -2386,7 +2383,7 @@ StepUpOutcome run_step_up_scenario(
         mcp::auth::OAuthClientTransport transport(inner, manager);
         if (observer) {
             // Handed the number of prompts so far, to place the wait around the consent.
-            transport.set_interaction_observer([&](std::string_view key, bool waiting) {
+            transport.set_interaction_handler([&](std::string_view key, bool waiting) {
                 observer(key, waiting, outcome.requested_scopes.size());
             });
         }
@@ -3595,7 +3592,7 @@ TEST(AuthTransportCloseTest, AbortBetweenResolutionAndConnectOpensNoConnection) 
 
     int resolver_calls = 0;
     auto* raw_client = client.get();
-    client->set_host_resolver([&resolver_calls, raw_client](const std::string&, const std::string&) {
+    client->set_host_resolver([&resolver_calls, raw_client](std::string_view, std::string_view) {
         ++resolver_calls;
         raw_client->abort_pending();
         return std::vector<std::string>{"127.0.0.1"};
@@ -4030,7 +4027,7 @@ CancelledCallerOutcome cancel_a_caller_mid_request(asio::cancellation_type type)
     client->set_metadata_policy(loopback_policy(base));
 
     asio::cancellation_signal cancel;
-    client->set_host_resolver([&cancel, type](const std::string&, const std::string&) {
+    client->set_host_resolver([&cancel, type](std::string_view, std::string_view) {
         cancel.emit(type);
         return std::vector<std::string>{"127.0.0.1"};
     });
@@ -6612,7 +6609,7 @@ TEST(AuthClientServerPairingTest, ServerChallengeCarriesNoResourceMetadataSoDisc
         config.policy = loopback_policy(base);
         // Called once per exchange, so it counts the discovery requests the client had to
         // invent for itself.
-        config.host_resolver = [&](const std::string&, const std::string&) {
+        config.host_resolver = [&](std::string_view, std::string_view) {
             discovery_attempts.fetch_add(1);
             return std::vector<std::string>{"127.0.0.1"};
         };
@@ -6717,7 +6714,7 @@ TEST(AuthHttpClientPolicyTest, APolicyInstalledMidExchangeDoesNotChangeTheRulesU
     // exact point rather than a race. On the first hop it swaps in a policy that allows nothing.
     std::atomic<int> resolver_calls{0};
     auto* raw_client = client.get();
-    client->set_host_resolver([&resolver_calls, raw_client](const std::string&, const std::string&) {
+    client->set_host_resolver([&resolver_calls, raw_client](std::string_view, std::string_view) {
         if (resolver_calls.fetch_add(1) == 0) {
             raw_client->set_metadata_policy(mcp::auth::MetadataFetchPolicy{});
         }
@@ -7063,7 +7060,7 @@ http::response<http::string_body> insufficient_scope_response(const std::string&
 ClientAuthRun run_client_auth(const mcp::ClientProtocol& protocol, const AuthorizedAnswer& answer,
                               const std::function<mcp::Task<void>(mcp::Client&, ClientAuthRun&)>& body,
                               const std::function<void(mcp::ClientOptions&)>& tune = nullptr,
-                              const mcp::auth::AuthorizationCallback& consent = nullptr,
+                              const mcp::auth::AuthorizationHandler& consent = nullptr,
                               int server_budget = 60, mcp::Client** client_slot = nullptr) {
     asio::io_context io_ctx;
     LoopbackServer server(io_ctx);
@@ -7316,7 +7313,7 @@ TEST(AuthModernClientTest, PinnedLegacyUnchanged) {
 namespace {
 
 /// A consent step that takes `duration` to answer, as a user reading a prompt does.
-mcp::auth::AuthorizationCallback slow_consent(std::chrono::milliseconds duration, int* prompts) {
+mcp::auth::AuthorizationHandler slow_consent(std::chrono::milliseconds duration, int* prompts) {
     return [duration, prompts](const mcp::auth::AuthorizationRequest& request)
                -> mcp::Task<mcp::auth::AuthorizationResponse> {
         ++*prompts;

@@ -166,8 +166,8 @@ class MockOAuthServer {
         return code;
     }
 
-    bool validate_token(const std::string& token) {
-        observed_tokens_.push_back(token);
+    bool validate_token(std::string_view token) {
+        observed_tokens_.emplace_back(token);
         last_observed_token_ = token;
         return token == refreshed_access_token_;
     }
@@ -620,13 +620,12 @@ int main() {
 
         Server server(server_info, server_caps);
 
-        server.use(
-            mcp::auth::make_auth_middleware([&mock_oauth](const std::string& token) -> Task<bool> {
-                const bool valid = mock_oauth.validate_token(token);
-                std::cout << "[Server] Validating bearer token (value redacted): "
-                          << (valid ? "accepted" : "rejected") << '\n';
-                co_return valid;
-            }));
+        server.use(mcp::auth::make_auth_middleware([&mock_oauth](std::string_view token) -> Task<bool> {
+            const bool valid = mock_oauth.validate_token(token);
+            std::cout << "[Server] Validating bearer token (value redacted): "
+                      << (valid ? "accepted" : "rejected") << '\n';
+            co_return valid;
+        }));
 
         server.add_tool<json, CallToolResult>(
             "secure_echo", "Echo a message only when the bearer token is valid",

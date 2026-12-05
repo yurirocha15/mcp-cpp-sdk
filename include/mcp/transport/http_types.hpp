@@ -69,11 +69,17 @@ struct ScopeRequestContext {
  * before anything is dispatched or any response stream is opened. Return every scope the operation
  * needs, together: the answer to a token that lacks one is a single `403` whose challenge names
  * all of them, so the client authorizes once. An empty list means the request needs no scope.
- * A provider that throws is answered `500`, as a validator that throws is.
+ * A provider that throws is answered `500`, as a validator that throws is. It runs on the thread
+ * that serves the request's connection, so it must not block.
  */
 using ScopeRequirementProvider = std::function<std::vector<std::string>(const ScopeRequestContext&)>;
 
-/// @brief Synchronous validator invoked at the HTTP boundary for a bearer token.
+/**
+ * @brief Synchronous validator invoked at the HTTP boundary for a bearer token.
+ *
+ * Runs on the thread that serves the request's connection, so it must not block; a decision that
+ * needs I/O belongs in an AsyncBearerTokenValidator. A validator that throws is answered `500`.
+ */
 using BearerTokenValidator = std::function<TokenValidation(std::string_view)>;
 
 /**
@@ -82,10 +88,22 @@ using BearerTokenValidator = std::function<TokenValidation(std::string_view)>;
  * Use this when deciding on a token requires I/O (token introspection, a JWKS fetch), so the
  * decision suspends instead of blocking the executor that is concurrently serving MCP traffic.
  *
- * The token is passed by value: a view would point into the Beast request buffer, which is not
- * guaranteed to outlive a suspension.
+ * The token stays valid until the returned task completes.
  */
-using AsyncBearerTokenValidator = std::function<Task<TokenValidation>(std::string)>;
+using AsyncBearerTokenValidator = std::function<Task<TokenValidation>(std::string_view)>;
+
+/**
+ * @brief Returns the bearer token an HTTP client transport sends with a request; an empty string
+ * sends no Authorization header.
+ *
+ * Runs on the transport's executor before each request is sent, so it must not block. An exception
+ * it throws fails that request.
+ */
+using BearerTokenProvider = std::function<std::string()>;
+
+/// @brief Receives a warning from an HTTP client transport about its connection or what the server
+/// sent.
+using WarningHandler = std::function<void(std::string_view message)>;
 
 /**
  * @brief Extract a bearer token from an HTTP Authorization header.

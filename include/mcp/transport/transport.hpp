@@ -215,21 +215,21 @@ class MCP_API ITransport {
      *        followed by exactly one call with false for the same key, on every path including a
      *        failed or cancelled write.
      */
-    using InteractionObserver = std::function<void(std::string_view request_key, bool waiting)>;
+    using InteractionHandler = std::function<void(std::string_view request_key, bool waiting)>;
 
     /**
-     * @brief Install the observer a transport tells when a write waits for a person.
+     * @brief Install the handler a transport tells when a write waits for a person.
      *
      * @details Client installs one so that the time a request spends waiting for a person, such as
      * an OAuth consent prompt run by OAuthClientTransport, does not count against that request's
-     * deadline. The observer may be called from any thread. A transport that never waits for a
+     * deadline. The handler may be called from any thread. A transport that never waits for a
      * person ignores it (the default).
      *
-     * @param observer The observer, replacing any earlier one; empty to remove it.
+     * @param handler The handler, replacing any earlier one; empty to remove it.
      */
-    // Overrides keep the observer, so it is passed by value.
+    // Overrides keep the handler, so it is passed by value.
     // NOLINTNEXTLINE(performance-unnecessary-value-param)
-    virtual void set_interaction_observer(InteractionObserver observer) { static_cast<void>(observer); }
+    virtual void set_interaction_handler(InteractionHandler handler) { static_cast<void>(handler); }
 };
 
 }  // namespace mcp

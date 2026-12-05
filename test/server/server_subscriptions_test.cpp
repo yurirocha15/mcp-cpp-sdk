@@ -269,7 +269,7 @@ TEST_F(ServerSubscriptionsTest, TheCallbacksGetTheSessionAndPrincipalOfTheReques
     auto server = make_subscription_server();
     std::vector<std::uint64_t> keys;
     std::vector<std::string> principals;
-    const auto record = [&keys, &principals](const mcp::Context& ctx, const std::string& /*uri*/) {
+    const auto record = [&keys, &principals](const mcp::Context& ctx, std::string_view /*uri*/) {
         keys.push_back(ctx.session_key());
         principals.emplace_back(ctx.principal());
     };
@@ -301,8 +301,8 @@ TEST_F(ServerSubscriptionsTest, TheCallbacksGetTheSessionAndPrincipalOfTheReques
 // The callback's RequestError answers the request, and the session gets no updates of the resource.
 TEST_F(ServerSubscriptionsTest, ASubscriptionTheCallbackRefusesIsNotRecorded) {
     auto server = make_subscription_server();
-    server->on_subscribe([](const mcp::Context& /*ctx*/, const std::string& uri) {
-        throw mcp::RequestError(-32001, "Not allowed", nlohmann::json{{"uri", uri}});
+    server->on_subscribe([](const mcp::Context& /*ctx*/, std::string_view uri) {
+        throw mcp::RequestError(-32001, "Not allowed", nlohmann::json{{"uri", std::string(uri)}});
     });
 
     const auto written = run_session(
@@ -319,7 +319,7 @@ TEST_F(ServerSubscriptionsTest, ASubscriptionTheCallbackRefusesIsNotRecorded) {
 
 TEST_F(ServerSubscriptionsTest, AnUnsubscribeTheCallbackRefusesKeepsTheSubscription) {
     auto server = make_subscription_server();
-    server->on_unsubscribe([](const mcp::Context& /*ctx*/, const std::string& /*uri*/) {
+    server->on_unsubscribe([](const mcp::Context& /*ctx*/, std::string_view /*uri*/) {
         throw mcp::RequestError(-32001, "Not allowed");
     });
 

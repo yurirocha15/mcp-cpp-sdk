@@ -738,8 +738,8 @@ TEST(ClientMrtr, AnInputAnswererAnswersItsCallsQuestions) {
     auto answerer = std::make_shared<mcp::InputAnswerer>();
     answerer->capabilities.elicitation = mcp::ClientCapabilities::ElicitationCapability{};
     answerer->capabilities.experimental = json{{"caller", "first"}};
-    answerer->answer = [&asked](const std::string& method, const json& params) -> mcp::Task<json> {
-        asked.push_back(method + ":" + params.value("message", ""));
+    answerer->answer = [&asked](std::string_view method, const json& params) -> mcp::Task<json> {
+        asked.push_back(std::string(method) + ":" + params.value("message", ""));
         co_return json{{"action", "decline"}};
     };
     harness.reply = [](const json&, std::size_t index) -> json {

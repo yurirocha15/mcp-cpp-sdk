@@ -82,16 +82,16 @@ standard error, and the variable does not affect it:
 
 .. code-block:: cpp
 
-   server.set_deprecation_handler([&audit](const mcp::DeprecationNotice& notice) {
+   server.on_deprecation([&audit](const mcp::DeprecationNotice& notice) {
        audit.record(notice.name, notice.proposal, notice.earliest_removal);
    });
 
    mcp::ClientOptions options;
-   options.deprecation_handler = [&audit](const mcp::DeprecationNotice& notice) {
+   options.on_deprecation = [&audit](const mcp::DeprecationNotice& notice) {
        audit.record(notice.name, notice.proposal, notice.earliest_removal);
    };
 
-``OAuthAuthorizationConfig::deprecation_handler`` does the same for an
+``OAuthAuthorizationConfig::on_deprecation`` does the same for an
 ``OAuthAuthorizationManager``. A handler runs on the thread that used the
 feature, so it should return quickly. ``mcp::deprecation_notice()`` returns the
 notice of any ``DeprecatedFeature`` without using it.

@@ -3,6 +3,7 @@
 #include <mcp/core/deprecation.hpp>
 #include <mcp/core/executor.hpp>
 #include <mcp/core/export.hpp>
+#include <mcp/transport/http_types.hpp>
 #include <mcp/transport/proxy.hpp>
 #include <mcp/transport/tls.hpp>
 #include <mcp/transport/transport.hpp>
@@ -83,7 +84,7 @@ class MCP_API LegacySseClientTransport final : public ITransport {
      * @throws std::invalid_argument If @p provider is set while the custom headers hold
      *         Authorization (see set_custom_headers()).
      */
-    void set_bearer_token_provider(std::function<std::string()> provider);
+    void set_bearer_token_provider(BearerTokenProvider provider);
 
     /**
      * @brief Send headers of the application's own on the event stream's GET and on every POST.

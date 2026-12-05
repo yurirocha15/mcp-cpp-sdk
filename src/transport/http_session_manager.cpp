@@ -1145,7 +1145,10 @@ struct StreamableHttpSessionManager::Impl {
                 if (token.empty()) {
                     validation = TokenValidation(false);
                 } else if (async_bearer_token_validator_) {
-                    validation = co_await async_bearer_token_validator_(std::string(token));
+                    // The request buffer that `token` views may not outlive the validator's
+                    // suspension.
+                    const auto owned_token = std::make_shared<const std::string>(token);
+                    validation = co_await async_bearer_token_validator_(*owned_token);
                 } else {
                     validation = bearer_token_validator_(token);
                 }

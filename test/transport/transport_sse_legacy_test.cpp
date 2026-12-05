@@ -1713,13 +1713,13 @@ TEST_F(LegacySseTransportTest, ReportsTheDeprecationOnceOnEachSide) {
     Recorded server_side;
     ManagerHarness harness({}, [&server_side](const mcp::Executor&) -> std::unique_ptr<mcp::Server> {
         auto server = make_echo_server({});
-        server->set_deprecation_handler(server_side.handler());
+        server->on_deprecation(server_side.handler());
         return server;
     });
 
     Recorded client_side;
     mcp::ClientOptions options;
-    options.deprecation_handler = client_side.handler();
+    options.on_deprecation = client_side.handler();
     mcp::Client client(
         mcp::Endpoint::legacy_sse("http://127.0.0.1:" + std::to_string(harness.port()) + "/sse"),
         options);
@@ -1749,7 +1749,7 @@ TEST_F(LegacySseTransportTest, ARefusedSessionDoesNotReportTheDeprecation) {
         },
         [&server_side](const mcp::Executor&) -> std::unique_ptr<mcp::Server> {
             auto server = make_echo_server({});
-            server->set_deprecation_handler(server_side.handler());
+            server->on_deprecation(server_side.handler());
             return server;
         });
     SseStream first(harness.port());
@@ -1762,7 +1762,7 @@ TEST_F(LegacySseTransportTest, ARefusedSessionDoesNotReportTheDeprecation) {
 TEST_F(LegacySseTransportTest, ServersOfRunHttpShareOneReport) {
     Recorded server_side;
     ServedHarness harness(
-        [&server_side](mcp::Server& server) { server.set_deprecation_handler(server_side.handler()); });
+        [&server_side](mcp::Server& server) { server.on_deprecation(server_side.handler()); });
     for (int index = 0; index < 2; ++index) {
         mcp::Client client(mcp::Endpoint::legacy_sse(harness.url()));
         client.sync().connect("legacy-sse-client", "1.0.0");

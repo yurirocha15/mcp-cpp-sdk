@@ -93,7 +93,7 @@ struct CachedEntry {
  * or served from the cache. Throwing rejects it: the exception reaches the caller, no cache entry is
  * written, and discovery does not fall through to the next candidate URL.
  */
-using ProtectedResourceAcceptor = std::function<void(const ProtectedResourceMetadata&)>;
+using ProtectedResourceValidator = std::function<void(const ProtectedResourceMetadata&)>;
 
 /**
  * @brief Client for OAuth protected-resource and authorization-server discovery.
@@ -145,7 +145,7 @@ class MCP_API OAuthDiscoveryClient {
      * @param resource_url Resource URL whose metadata should be resolved.
      * @param challenge_metadata_url `resource_metadata` URL taken from a `WWW-Authenticate`
      *        challenge, when the challenge supplied one.
-     * @param accept Called with the document before it is returned or cached; throwing rejects it.
+     * @param validate Called with the document before it is returned or cached; throwing rejects it.
      * @return A task resolving to the discovered protected-resource metadata.
      *
      * @details Identical to the two-argument form except that nothing is written to the cache until
@@ -153,7 +153,7 @@ class MCP_API OAuthDiscoveryClient {
      */
     Task<ProtectedResourceMetadata> discover_protected_resource(
         const std::string& resource_url, const std::optional<std::string>& challenge_metadata_url,
-        ProtectedResourceAcceptor accept);
+        ProtectedResourceValidator validate);
 
     /**
      * @brief Drop the cached protected-resource metadata for one resource.

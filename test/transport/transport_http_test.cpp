@@ -2573,7 +2573,7 @@ TEST_F(HttpTransportTest, AsyncBearerValidatorCanSuspendBeforeDeciding) {
     auto server = std::make_shared<mcp::HttpServerTransport>(io_ctx_.get_executor(), "127.0.0.1", 0);
     std::atomic<int> validator_calls{0};
     server->set_async_bearer_token_validator(
-        [&validator_calls](std::string token) -> mcp::Task<mcp::TokenValidation> {
+        [&validator_calls](std::string_view token) -> mcp::Task<mcp::TokenValidation> {
             validator_calls.fetch_add(1, std::memory_order_relaxed);
             // Suspends before deciding, as an introspection call does.
             asio::steady_timer timer(co_await asio::this_coro::executor);
@@ -2607,10 +2607,11 @@ TEST_F(HttpTransportTest, AsyncBearerValidatorCanSuspendBeforeDeciding) {
 TEST_F(HttpTransportTest, ThrowingBearerValidatorIsAnsweredWithAServerError) {
     auto async_server =
         std::make_shared<mcp::HttpServerTransport>(io_ctx_.get_executor(), "127.0.0.1", 0);
-    async_server->set_async_bearer_token_validator([](std::string) -> mcp::Task<mcp::TokenValidation> {
-        throw std::runtime_error("introspection endpoint unreachable");
-        co_return false;
-    });
+    async_server->set_async_bearer_token_validator(
+        [](std::string_view) -> mcp::Task<mcp::TokenValidation> {
+            throw std::runtime_error("introspection endpoint unreachable");
+            co_return false;
+        });
     auto sync_server =
         std::make_shared<mcp::HttpServerTransport>(io_ctx_.get_executor(), "127.0.0.1", 0);
     sync_server->set_bearer_token_validator(
@@ -2646,13 +2647,13 @@ TEST_F(HttpTransportTest, OnlyOneBearerValidatorMayBeInstalled) {
     mcp::HttpServerTransport sync_first(io_ctx_.get_executor(), "127.0.0.1", 0);
     sync_first.set_bearer_token_validator([](std::string_view) { return true; });
     EXPECT_THROW(sync_first.set_async_bearer_token_validator(
-                     [](std::string) -> mcp::Task<mcp::TokenValidation> { co_return true; }),
+                     [](std::string_view) -> mcp::Task<mcp::TokenValidation> { co_return true; }),
                  std::logic_error);
     sync_first.close();
 
     mcp::HttpServerTransport async_first(io_ctx_.get_executor(), "127.0.0.1", 0);
     async_first.set_async_bearer_token_validator(
-        [](std::string) -> mcp::Task<mcp::TokenValidation> { co_return true; });
+        [](std::string_view) -> mcp::Task<mcp::TokenValidation> { co_return true; });
     EXPECT_THROW(async_first.set_bearer_token_validator([](std::string_view) { return true; }),
                  std::logic_error);
     async_first.close();

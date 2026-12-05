@@ -415,11 +415,11 @@ void Server::register_resource_template(const ResourceTemplate& tmpl, TypeErased
 
 void Server::use(Middleware mw) { impl_->middlewares.push_back(std::move(mw)); }
 
-void Server::set_completion_provider(CompletionHandler handler) {
-    if (handler && !impl_->capabilities.completions) {
+void Server::set_completion_provider(CompletionProvider provider) {
+    if (provider && !impl_->capabilities.completions) {
         impl_->capabilities.completions = nlohmann::json::object();
     }
-    impl_->completion_handler = std::move(handler);
+    impl_->completion_handler = std::move(provider);
 }
 
 void Server::set_handler_executor(const Executor& executor) {
@@ -443,7 +443,7 @@ void Server::report_deprecated(DeprecatedFeature feature) const {
     impl_->registry->deprecations->report(feature);
 }
 
-void Server::set_deprecation_handler(DeprecationHandler handler) {
+void Server::on_deprecation(DeprecationHandler handler) {
     impl_->registry->deprecations->set_handler(std::move(handler));
 }
 
@@ -541,10 +541,12 @@ ProtocolRejectionStats Server::protocol_rejection_stats() const {
     };
 }
 
-void Server::on_subscribe(const SubscriptionHandler& handler) { impl_->subscribe_handler = handler; }
+void Server::on_subscribe(SubscriptionHandler handler) {
+    impl_->subscribe_handler = std::move(handler);
+}
 
-void Server::on_unsubscribe(const SubscriptionHandler& handler) {
-    impl_->unsubscribe_handler = handler;
+void Server::on_unsubscribe(SubscriptionHandler handler) {
+    impl_->unsubscribe_handler = std::move(handler);
 }
 
 void Server::on_listen(ListenHandler handler) { impl_->listen_handler = std::move(handler); }
@@ -553,7 +555,7 @@ void Server::on_session_end(SessionEndHandler handler) {
     impl_->registry->session_end_handler = std::move(handler);
 }
 
-void Server::on_roots_list_changed(std::function<void(std::string_view principal)> handler) {
+void Server::on_roots_list_changed(RootsListChangedHandler handler) {
     impl_->registry->deprecations->report(DeprecatedFeature::eRoots);
     impl_->registry->roots_list_changed_handler = std::move(handler);
 }

@@ -168,7 +168,7 @@ Applications that cannot enumerate all authorization servers in advance can impl
 
 .. code-block:: cpp
 
-   policy.origin_allowance = [](const std::string& origin) {
+   policy.origin_allowance = [](std::string_view origin) {
        // Custom rule: allow https origins on example.com and its subdomains. The origin is
        // canonical ("https://host" or "https://host:port", default port elided), so compare the
        // host exactly or by a dot-prefixed suffix. A substring or prefix search would also admit
@@ -177,7 +177,7 @@ Applications that cannot enumerate all authorization servers in advance can impl
        if (!origin.starts_with(scheme)) {
            return false;
        }
-       std::string_view host = std::string_view(origin).substr(scheme.size());
+       std::string_view host = origin.substr(scheme.size());
        if (host.starts_with("[")) {
            return false;  // IP literals are not part of this rule
        }
@@ -313,7 +313,7 @@ A hardened integration might configure:
    // For discovered protected-resource metadata that names
    // authorization servers not in the allow list, require explicit
    // operator approval via a callback (optional; safer to omit)
-   policy.origin_allowance = [](const std::string& origin) {
+   policy.origin_allowance = [](std::string_view origin) {
        // Only allow exactly this https origin; a prefix check would also admit
        // "https://trusted.example.com.attacker.test".
        return origin == "https://trusted.example.com";

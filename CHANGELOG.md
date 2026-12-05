@@ -17,9 +17,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `Server::run_http()` takes `HttpRunOptions` (loop threads, `on_start`,
   `on_drain_start`, `on_shutdown`, drain and shutdown timeouts), and the session
   manager gains `drain()` and `get_executor()`.
-- `Server::set_deprecation_handler()`, `ClientOptions::deprecation_handler` and
-  `OAuthAuthorizationConfig::deprecation_handler` receive a notice when the
-  object first uses a deprecated feature.
+- `Server::on_deprecation()`, `ClientOptions::on_deprecation` and
+  `OAuthAuthorizationConfig::on_deprecation` receive a notice when the object
+  first uses a deprecated feature.
 - `mcp::constants::include_context` names the values of `includeContext`;
   `g_THIS_SERVER` and `g_ALL_SERVERS` are deprecated.
 - `Server::notify_elicitation_complete()` and
@@ -68,6 +68,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 ### Changed
 
+- The callbacks of the public API follow one convention for names, aliases and
+  parameters; the migration notes list what was renamed.
 - The documentation moved to [mcp-cpp-sdk.yurirocha.com](https://mcp-cpp-sdk.yurirocha.com/), and links to the old address redirect there.
 - The installation guide has a page for each platform, each with its install, upgrade and uninstall steps.
 - The client parses each message it receives once, with the fast JSON parser
@@ -137,7 +139,20 @@ Versioning; a `0.x` version is a stable release unless its version has an
   `MCP_DISABLE_DEPRECATION_ATTRIBUTES`, or moves to the migration path the
   warning names.
 - Callbacks given to `Server::on_subscribe()` and `on_unsubscribe()` take a
-  `const mcp::Context&` before the URI.
+  `const mcp::Context&` before the URI, and the URI as `std::string_view`.
+- These are renamed: `Client::NotificationCallback` and `ProgressCallback` to
+  `NotificationHandler` and `ProgressHandler`, `auth::AuthorizationCallback` to
+  `AuthorizationHandler`, `CompletionHandler` to `CompletionProvider`,
+  `auth::ProtectedResourceAcceptor` to `ProtectedResourceValidator`,
+  `ITransport::InteractionObserver` and `set_interaction_observer()` to
+  `InteractionHandler` and `set_interaction_handler()`, and
+  `TaskOptions::warning_handler` to `on_warning`.
+- `auth::HostResolver`, `MetadataFetchPolicy::origin_allowance`,
+  `TaskOptions::on_warning`, `HttpClientTransport::set_warning_handler()` and
+  `StdioSessionOptions::on_restart_failed` pass their text as `std::string_view`
+  instead of `const std::string&`.
+- `auth::TokenValidator` and `AsyncBearerTokenValidator` take the token as
+  `std::string_view`, which stays valid until their task completes.
 
 ## [0.4.0] - 2026-11-26
 

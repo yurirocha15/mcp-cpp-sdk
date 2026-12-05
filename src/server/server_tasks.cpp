@@ -50,8 +50,8 @@ void Server::set_tool_task_mode(const std::string& name, ToolTaskMode mode) {
             "Tool \"" + name +
             "\" runs as a task without a handler executor: a handler that blocks stalls the "
             "executor the server runs on. See Server::set_handler_executor().";
-        if (impl_->task_options.warning_handler) {
-            impl_->task_options.warning_handler(warning);
+        if (impl_->task_options.on_warning) {
+            impl_->task_options.on_warning(warning);
         } else {
             std::cerr << warning << '\n';
         }

@@ -617,7 +617,7 @@ TEST(HttpClientModern, WarnsOnceAboutAuthorizationOverPlainHttpToAnotherHost) {
         std::vector<std::string> warnings;
         auto transport = make_transport(io, url);
         transport->set_warning_handler(
-            [&warnings](const std::string& text) { warnings.push_back(text); });
+            [&warnings](std::string_view text) { warnings.emplace_back(text); });
         if (with_token) {
             transport->set_bearer_token_provider([] { return std::string("secret"); });
         }
@@ -668,7 +668,7 @@ TEST(HttpClientModern, InvalidXMcpHeaderToolsExcluded) {
     RawServer raw(io, [&](const Recorded& request) { return modern_reply(request, tools); });
     auto transport = make_transport(io, raw.url());
     std::vector<std::string> warnings;
-    transport->set_warning_handler([&warnings](const std::string& text) { warnings.push_back(text); });
+    transport->set_warning_handler([&warnings](std::string_view text) { warnings.emplace_back(text); });
     mcp::Client client(transport, io.get_executor(), modern_options());
 
     std::vector<std::string> listed;

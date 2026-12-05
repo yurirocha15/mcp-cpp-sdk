@@ -32,7 +32,9 @@ struct SkillFile {
     /// other type as a base64 `blob`.
     std::optional<std::string> mime_type;
     /// Produces the bytes at each read. A skill with such a file is listed with
-    /// `"resources": "dynamic"` and no digests, because its content can change between reads.
+    /// `"resources": "dynamic"` and no digests, because its content can change between reads. It
+    /// runs where the file's resources/read handler runs, and an exception it throws answers that
+    /// read as a handler's exception does.
     std::function<std::string()> generate;
 };
 

@@ -206,7 +206,7 @@ struct OAuthDiscoveryClient::Impl {
     /// await like every other discovery failure, instead of throwing out of the call that merely
     /// builds the awaitable.
     static Task<ProtectedResourceMetadata> return_accepted_cached(
-        std::shared_ptr<ProtectedResourceMetadata> metadata, ProtectedResourceAcceptor accept) {
+        std::shared_ptr<ProtectedResourceMetadata> metadata, ProtectedResourceValidator accept) {
         if (accept) {
             accept(*metadata);
         }
@@ -216,7 +216,7 @@ struct OAuthDiscoveryClient::Impl {
     static Task<ProtectedResourceMetadata> discover_protected_resource(
         std::shared_ptr<Impl> owner, const std::string& resource_url,
         const std::optional<std::string>& challenge_metadata_url,
-        ProtectedResourceAcceptor accept = {}) {
+        ProtectedResourceValidator accept = {}) {
         // A challenge-supplied URL is its own cache key, so a server that moves its metadata is
         // never served an entry discovered through the well-known fallback.
         auto cache_key = challenge_metadata_url.value_or(resource_url);
@@ -377,9 +377,9 @@ Task<ProtectedResourceMetadata> OAuthDiscoveryClient::discover_protected_resourc
 
 Task<ProtectedResourceMetadata> OAuthDiscoveryClient::discover_protected_resource(
     const std::string& resource_url, const std::optional<std::string>& challenge_metadata_url,
-    ProtectedResourceAcceptor accept) {
+    ProtectedResourceValidator validate) {
     return Impl::discover_protected_resource(impl_, resource_url, challenge_metadata_url,
-                                             std::move(accept));
+                                             std::move(validate));
 }
 
 Task<AuthServerMetadata> OAuthDiscoveryClient::discover_auth_server(const std::string& issuer_url) {
