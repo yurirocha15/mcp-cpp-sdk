@@ -9,6 +9,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 ### Added
 
 - The Chocolatey package has an icon.
+- `set_tls()` on `HttpServerTransport` and `StreamableHttpSessionManager` also
+  works while listening, so new connections get a renewed certificate without a
+  restart.
 - `HttpClientTransport::set_max_message_bytes()` sets the largest response body,
   SSE line or SSE event the client accepts, 16 MiB by default.
 - `Server::run_http()` takes `HttpRunOptions` (loop threads, `on_start`,

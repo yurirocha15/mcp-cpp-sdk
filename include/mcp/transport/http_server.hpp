@@ -331,16 +331,20 @@ class MCP_API HttpServerTransport final : public ITransport {
      * before a request is read; one that does not is closed. With ClientAuth::eRequired, a client
      * must show a certificate from one of the named client authorities.
      *
-     * @throws TlsConfigError If the options cannot be used.
-     * @throws std::logic_error If listen() has already been called or the transport is closed.
+     * While the transport listens over TLS, a call replaces the settings for the connections
+     * accepted from then on, such as to serve a renewed certificate; open connections keep theirs.
+     *
+     * @throws TlsConfigError If the options cannot be used; the settings in use stay.
+     * @throws std::logic_error If the transport is closed, or it listens over plain TCP.
      */
     void set_tls(const TlsServerOptions& options);
 
     /**
      * @brief Accept connections over TLS with a context created before; see set_tls(). A null
-     * context serves plain TCP again.
+     * context serves plain TCP again, before listen() only.
      *
-     * @throws std::logic_error If listen() has already been called or the transport is closed.
+     * @throws std::logic_error If the transport is closed, or it listens and the call would switch
+     *         between TLS and plain TCP.
      */
     void set_tls(std::shared_ptr<const TlsServerContext> context);
 

@@ -152,8 +152,8 @@ policy's address checks apply only to an address written in a URL.
 Servers
 -------
 
-``HttpServerTransport`` and ``StreamableHttpSessionManager`` serve TLS once
-``set_tls()`` gives them ``mcp::TlsServerOptions``, before they listen.
+``HttpServerTransport`` and ``StreamableHttpSessionManager`` serve TLS when
+``set_tls()`` gives them ``mcp::TlsServerOptions`` before they listen.
 ``run_http()`` hands its manager to the configure callback, where the example
 sets them:
 
@@ -192,6 +192,23 @@ believes it checks clients when it does not.
 A server can also stay behind a reverse proxy that ends TLS for it, as
 :doc:`deployment` describes.
 
+Renewing the certificate
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+While a server listens over TLS, ``set_tls()`` may be called again, from any
+thread, for example with a renewed certificate. The connections accepted from
+then on use the new settings, client authorities and minimum version included,
+and open connections keep theirs. The new files are read and checked first, so
+a ``TlsConfigError`` leaves the settings in use. Switching between TLS and plain
+TCP while listening throws ``std::logic_error``. The example checks its
+certificate file once a minute, and its ``configure`` and ``on_drain_start``
+callbacks above start and stop the check:
+
+.. literalinclude:: ../../examples/features/tls_server.cpp
+   :language: cpp
+   :start-after: // ========== RELOAD ==========
+   :end-before: // ========== END RELOAD ==========
+
 WebSocket
 ---------
 
@@ -205,3 +222,6 @@ within its handshake timeout:
 
    const auto tls = mcp::TlsServerContext::create(options);  // once
    mcp::WebSocketServerTransport transport(std::move(socket), tls);  // per connection
+
+A transport keeps the context it was made with; transports made with a newer
+context serve a renewed certificate.

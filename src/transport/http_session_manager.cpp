@@ -378,7 +378,8 @@ struct StreamableHttpSessionManager::Impl {
     std::unordered_set<std::string> allowed_origins_;
     /// Set before listen(); read while serving.
     detail::HostPolicy host_policy_;
-    /// The TLS settings of new connections, or null for plain TCP. Set before listen().
+    /// The TLS settings of new connections, or null for plain TCP. Guarded by
+    /// configuration_mutex_: set_tls() may replace it while listening.
     std::shared_ptr<const TlsServerContext> tls_;
     /// TLS handshakes running, against the context's limit.
     std::atomic<std::size_t> pending_handshakes_{0};
@@ -898,13 +899,18 @@ struct StreamableHttpSessionManager::Impl {
         return connection_limits_;
     }
 
+    std::shared_ptr<const TlsServerContext> current_tls() const {
+        std::scoped_lock lock(configuration_mutex_);
+        return tls_;
+    }
+
     Task<void> handle_connection(const std::shared_ptr<Connection>& connection,
-                                 boost::asio::any_io_executor conn_strand) {
+                                 boost::asio::any_io_executor conn_strand,
+                                 std::chrono::milliseconds handshake_timeout) {
         namespace beast = boost::beast;
 
         auto& stream = *connection;
         if (stream.is_tls()) {
-            const auto handshake_timeout = detail::TlsContextAccess::limits(*tls_).handshake_timeout;
             const bool accepted = co_await detail::accept_tls_for_listener(
                 stream, conn_strand, handshake_timeout, pending_handshakes_);
             if (!accepted) {
@@ -2418,7 +2424,12 @@ void StreamableHttpSessionManager::set_tls(const TlsServerOptions& options) {
 
 void StreamableHttpSessionManager::set_tls(std::shared_ptr<const TlsServerContext> context) {
     std::scoped_lock lock(impl_->configuration_mutex_);
-    impl_->ensure_configurable();
+    if (!impl_->listening_started_ || impl_->closed.load(std::memory_order_acquire)) {
+        impl_->ensure_configurable();
+    } else if (!context || !impl_->tls_) {
+        throw std::logic_error(
+            "StreamableHttpSessionManager can switch between TLS and plain TCP only before listen()");
+    }
     impl_->tls_ = std::move(context);
 }
 
@@ -2784,9 +2795,14 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
             (void)socket.close(ignored);
             continue;
         }
-        if (impl->tls_) {
-            const auto limit = detail::resolved_max_pending_handshakes(
-                detail::TlsContextAccess::limits(*impl->tls_).max_pending_handshakes, max_connections);
+        // The connection keeps this context, whatever set_tls() installs during its handshake.
+        const auto tls = impl->current_tls();
+        std::chrono::milliseconds handshake_timeout{};
+        if (tls) {
+            const auto limits = detail::TlsContextAccess::limits(*tls);
+            handshake_timeout = limits.handshake_timeout;
+            const auto limit =
+                detail::resolved_max_pending_handshakes(limits.max_pending_handshakes, max_connections);
             if (!detail::take_handshake_slot(impl->pending_handshakes_, limit)) {
                 // As past the connection limit: a client that never finishes its handshake must
                 // not keep others from being accepted.
@@ -2799,10 +2815,9 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
         auto conn_strand = detail::make_strand_executor(impl->executor);
         auto native_handle = socket.release();
         boost::asio::ip::tcp::socket conn_socket(conn_strand, protocol, native_handle);
-        auto connection =
-            impl->tls_ ? std::make_shared<Impl::Connection>(
-                             std::move(conn_socket), detail::TlsContextAccess::native(*impl->tls_))
-                       : std::make_shared<Impl::Connection>(std::move(conn_socket));
+        auto connection = tls ? std::make_shared<Impl::Connection>(
+                                    std::move(conn_socket), detail::TlsContextAccess::native(*tls))
+                              : std::make_shared<Impl::Connection>(std::move(conn_socket));
         if (!impl->register_connection(connection)) {
             impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
             Impl::request_connection_close(connection);
@@ -2810,9 +2825,10 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
         }
         boost::asio::co_spawn(
             conn_strand,
-            [impl, connection, conn_strand]() mutable -> boost::asio::awaitable<void> {
+            [impl, connection, conn_strand,
+             handshake_timeout]() mutable -> boost::asio::awaitable<void> {
                 try {
-                    co_await impl->handle_connection(connection, conn_strand);
+                    co_await impl->handle_connection(connection, conn_strand, handshake_timeout);
                 } catch (...) {
                     impl->unregister_connection(connection);
                     impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
