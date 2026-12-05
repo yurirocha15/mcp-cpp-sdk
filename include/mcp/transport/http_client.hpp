@@ -2,6 +2,7 @@
 
 #include <mcp/core/export.hpp>
 #include <mcp/protocol/protocol.hpp>
+#include <mcp/transport/http_types.hpp>
 #include <mcp/transport/proxy.hpp>
 #include <mcp/transport/tls.hpp>
 #include <mcp/transport/transport.hpp>
@@ -134,7 +135,7 @@ class MCP_API HttpClientTransport final : public ITransport {
      * @throws std::invalid_argument If @p provider is set while the custom headers hold
      *         Authorization (see set_custom_headers()).
      */
-    void set_bearer_token_provider(std::function<std::string()> provider);
+    void set_bearer_token_provider(BearerTokenProvider provider);
 
     /**
      * @brief Send headers of the application's own, such as an API key or tracing headers, on
@@ -170,7 +171,7 @@ class MCP_API HttpClientTransport final : public ITransport {
      * one warning, on the thread that starts the first request that sends it. The handler must not
      * block.
      */
-    void set_warning_handler(std::function<void(const std::string&)> handler);
+    void set_warning_handler(WarningHandler handler);
 
     /**
      * @brief Limit the wait for the response to a request sent to a server of an older protocol.

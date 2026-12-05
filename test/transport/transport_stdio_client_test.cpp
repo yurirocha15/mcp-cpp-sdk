@@ -870,9 +870,9 @@ TEST(StdioClientSession, DoesNotRestartWhenThePolicyAllowsNone) {
     auto options = session_options();
     std::mutex mutex;
     std::vector<std::string> failures;
-    options.on_restart_failed = [&](const std::string& reason) {
+    options.on_restart_failed = [&](std::string_view reason) {
         std::lock_guard lock(mutex);
-        failures.push_back(reason);
+        failures.emplace_back(reason);
     };
     harness.run([&]() -> mcp::Task<void> {
         mcp::StdioClientSession session(harness.io.get_executor(), options);

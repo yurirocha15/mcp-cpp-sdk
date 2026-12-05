@@ -100,7 +100,9 @@ struct MetadataFetchPolicy {
     ///
     /// The hook can only widen: `denied_origins` is consulted first and still refuses, and the
     /// decision is made before host resolution, so an origin this hook rejects is never contacted.
-    std::function<bool(const std::string& origin)> origin_allowance;
+    /// It runs synchronously in validate_metadata_url(), so it must return promptly; an exception
+    /// it throws leaves validate_metadata_url() and fails the fetch that asked.
+    std::function<bool(std::string_view origin)> origin_allowance;
 
     /// Permit plain `http://` and loopback addresses. This is a narrow opt-out for loopback
     /// development and test fixtures only; it is never enabled implicitly and it does not relax

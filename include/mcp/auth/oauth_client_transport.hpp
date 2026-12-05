@@ -125,14 +125,14 @@ class MCP_API OAuthClientTransport final : public ITransport {
     [[nodiscard]] std::optional<DeprecatedFeature> deprecated_feature() const noexcept override;
 
     /**
-     * @brief Report to @p observer while a write waits for Authenticator::try_handle_challenge().
+     * @brief Report to @p handler while a write waits for Authenticator::try_handle_challenge().
      *
      * @details The challenge can run an interactive authorization, whose time is the user's and not
-     * the request's. The observer is told when a write begins and ends that wait, keyed by the
+     * the request's. The handler is told when a write begins and ends that wait, keyed by the
      * request's correlation key; Client uses it to stop the request's deadline while it lasts. A
      * refresh runs no such prompt and is not reported.
      */
-    void set_interaction_observer(InteractionObserver observer) override;
+    void set_interaction_handler(InteractionHandler handler) override;
 
    private:
     struct Impl;

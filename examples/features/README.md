@@ -255,7 +255,7 @@ done
 
 **Key APIs:**
 - `OAuthAuthorizationManager`
-- `AuthorizationCallback`
+- `AuthorizationHandler`
 - `MetadataFetchPolicy`
 - `OAuthClientTransport`
 - `make_auth_middleware()`

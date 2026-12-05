@@ -1171,7 +1171,7 @@ struct HttpClientTransport::Impl {
     }
 
     void warn(const std::string& text) const {
-        std::function<void(const std::string&)> handler;
+        WarningHandler handler;
         {
             std::scoped_lock lock(warning_mutex);
             handler = warning_handler;
@@ -1868,7 +1868,7 @@ struct HttpClientTransport::Impl {
     detail::ApplicationHeaderSettings header_settings;
     mutable std::mutex warning_mutex;
     /// Guarded by warning_mutex.
-    std::function<void(const std::string&)> warning_handler;
+    WarningHandler warning_handler;
     /// Set once the warning about Authorization over plain http:// has been given.
     mutable std::atomic<bool> plain_bearer_warned{false};
 };
@@ -1922,7 +1922,7 @@ void HttpClientTransport::set_reinitialize_on_expired_session(bool enabled) {
 /// Safe to call at any time, including mid-flight: a request already started keeps the provider it
 /// pinned, and the next one picks up the new value.
 
-void HttpClientTransport::set_bearer_token_provider(std::function<std::string()> provider) {
+void HttpClientTransport::set_bearer_token_provider(BearerTokenProvider provider) {
     impl_->header_settings.set_bearer_token_provider(std::move(provider));
 }
 
@@ -1930,7 +1930,7 @@ void HttpClientTransport::set_custom_headers(std::map<std::string, std::string> 
     impl_->header_settings.set_custom_headers(std::move(headers));
 }
 
-void HttpClientTransport::set_warning_handler(std::function<void(const std::string&)> handler) {
+void HttpClientTransport::set_warning_handler(WarningHandler handler) {
     std::scoped_lock lock(impl_->warning_mutex);
     impl_->warning_handler = std::move(handler);
 }

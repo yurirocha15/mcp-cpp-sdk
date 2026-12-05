@@ -623,7 +623,7 @@ LegacySseClientTransport::~LegacySseClientTransport() {
     }
 }
 
-void LegacySseClientTransport::set_bearer_token_provider(std::function<std::string()> provider) {
+void LegacySseClientTransport::set_bearer_token_provider(BearerTokenProvider provider) {
     impl_->header_settings.set_bearer_token_provider(std::move(provider));
 }
 

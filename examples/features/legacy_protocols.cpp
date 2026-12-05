@@ -32,6 +32,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace jsonrpc = mcp::constants::jsonrpc;
@@ -182,11 +183,11 @@ mcp::Task<bool> exercise_subscribe(const asio::any_io_executor& executor) {
     // The URIs each session subscribed to, by Context::session_key().
     auto subscriptions = std::make_shared<std::map<std::uint64_t, std::set<std::string>>>();
     auto ended = std::make_shared<bool>(false);
-    server->on_subscribe([subscriptions](const mcp::Context& ctx, const std::string& uri) {
-        (*subscriptions)[ctx.session_key()].insert(uri);
+    server->on_subscribe([subscriptions](const mcp::Context& ctx, std::string_view uri) {
+        (*subscriptions)[ctx.session_key()].emplace(uri);
     });
-    server->on_unsubscribe([subscriptions](const mcp::Context& ctx, const std::string& uri) {
-        (*subscriptions)[ctx.session_key()].erase(uri);
+    server->on_unsubscribe([subscriptions](const mcp::Context& ctx, std::string_view uri) {
+        (*subscriptions)[ctx.session_key()].erase(std::string(uri));
     });
     server->on_session_end([subscriptions, ended](std::uint64_t session_key) {
         subscriptions->erase(session_key);

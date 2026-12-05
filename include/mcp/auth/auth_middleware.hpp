@@ -10,8 +10,9 @@
 
 namespace mcp::auth {
 
-/// @brief Legacy callback used to validate a bearer token embedded in request metadata.
-using TokenValidator = std::function<Task<bool>(const std::string& token)>;
+/// @brief Validates a bearer token embedded in request metadata (legacy). The token stays valid
+/// until the returned task completes.
+using TokenValidator = std::function<Task<bool>(std::string_view token)>;
 
 /**
  * @brief Create legacy middleware that validates bearer tokens in request metadata.

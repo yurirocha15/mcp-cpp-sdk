@@ -716,7 +716,7 @@ void Client::Impl::dispatch_notification(const std::shared_ptr<Impl>& state,
         return;
     }
 
-    NotificationCallback callback;
+    NotificationHandler callback;
     {
         std::scoped_lock lock(state->handlers_mutex);
         auto iter = state->notification_handlers.find(method);

@@ -1357,7 +1357,7 @@ TEST(AuthOAuthHttpClientDefaultPolicyTest, PolicyLessClientRefusesAnHttpLoopback
 
     int resolver_calls = 0;
     client.set_host_resolver(
-        [&resolver_calls](const std::string&, const std::string&) -> std::vector<std::string> {
+        [&resolver_calls](std::string_view, std::string_view) -> std::vector<std::string> {
             ++resolver_calls;
             return {"127.0.0.1"};
         });
@@ -1461,7 +1461,7 @@ TEST(AuthOAuthHttpClientUrlTest, AnIpv6LiteralHostIsResolvedWithoutItsBrackets) 
         policy.allow_plain_http_loopback = true;
         client.set_metadata_policy(policy);
         client.set_host_resolver(
-            [&](const std::string& host, const std::string& service) -> std::vector<std::string> {
+            [&](std::string_view host, std::string_view service) -> std::vector<std::string> {
                 resolved_host = host;
                 resolved_port = service;
                 return {"127.0.0.1"};
@@ -1495,7 +1495,7 @@ TEST(AuthOAuthHttpClientUrlTest, TextAfterAnIpv6LiteralOtherThanAPortIsRefused) 
         policy.allowed_origins.push_back("http://[::1]");
         policy.allow_plain_http_loopback = true;
         client.set_metadata_policy(policy);
-        client.set_host_resolver([&](const std::string&, const std::string&) {
+        client.set_host_resolver([&](std::string_view, std::string_view) {
             resolved = true;
             return std::vector<std::string>{"127.0.0.1"};
         });
@@ -1728,10 +1728,10 @@ struct TwinFixture {
     std::string url;
     mcp::auth::MetadataFetchPolicy wide;
     mcp::auth::MetadataFetchPolicy narrow;
-    mcp::auth::HostResolver resolver_old = [](const std::string&, const std::string&) {
+    mcp::auth::HostResolver resolver_old = [](std::string_view, std::string_view) {
         return std::vector<std::string>{"127.0.0.1"};
     };
-    mcp::auth::HostResolver resolver_new = [](const std::string&, const std::string&) {
+    mcp::auth::HostResolver resolver_new = [](std::string_view, std::string_view) {
         return std::vector<std::string>{"127.0.0.2"};
     };
 };

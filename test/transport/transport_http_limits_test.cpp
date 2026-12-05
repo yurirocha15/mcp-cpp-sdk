@@ -1136,12 +1136,13 @@ TEST_F(SessionLimitsTest, ReadTimeoutTooLongForTheClockSetsNoDeadline) {
 // serving others.
 TEST_F(SessionLimitsTest, TokenCheckPastTheReadDeadlineEndsOnlyThatConnection) {
     manager_.set_connection_limits({0, std::chrono::milliseconds(200), 4096, 1U << 30});
-    manager_.set_async_bearer_token_validator([](std::string token) -> mcp::Task<mcp::TokenValidation> {
-        if (token == "slow") {
-            co_await pause(std::chrono::milliseconds(400));
-        }
-        co_return mcp::TokenValidation(true, "someone");
-    });
+    manager_.set_async_bearer_token_validator(
+        [](std::string_view token) -> mcp::Task<mcp::TokenValidation> {
+            if (token == "slow") {
+                co_await pause(std::chrono::milliseconds(400));
+            }
+            co_return mcp::TokenValidation(true, "someone");
+        });
     std::string late;
     Reply initialized;
     run([&]() -> mcp::Task<void> {

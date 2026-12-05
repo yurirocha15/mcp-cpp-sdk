@@ -243,7 +243,7 @@ the server then never answers still times out, and a slow prompt never makes
 2026-07-28. Only the request whose write is waiting is affected. A refresh runs
 no prompt and keeps the deadline running, and so does any transport other than
 ``OAuthClientTransport``; a transport of your own reports such a wait through
-``ITransport::set_interaction_observer()``.
+``ITransport::set_interaction_handler()``.
 
 Nothing bounds the callback itself, so an application whose prompt may never
 return must bound it, for example by throwing from the callback after its own
@@ -515,12 +515,12 @@ blocking the executor that is concurrently serving MCP traffic:
 .. code-block:: cpp
 
    manager.set_async_bearer_token_validator(
-       [](std::string token) -> mcp::Task<mcp::TokenValidation> {
-           co_return co_await introspect(std::move(token));
+       [](std::string_view token) -> mcp::Task<mcp::TokenValidation> {
+           co_return co_await introspect(token);
        });
 
-The token is passed by value because the validator may suspend, and a view into
-the request buffer is not guaranteed to survive that. A transport accepts one
+The token stays valid until the validator's task completes, across its
+suspensions. A transport accepts one
 validator: installing both throws ``std::logic_error``. A server that installs
 only the synchronous one pays nothing for the asynchronous path.
 

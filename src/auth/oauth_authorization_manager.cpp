@@ -73,7 +73,7 @@ void require_browser_safe_authorization_endpoint(const MetadataFetchPolicy& poli
     bool acceptable = !endpoint.empty() && std::ranges::all_of(endpoint, uri_character);
     if (acceptable) {
         auto any_origin = policy;
-        any_origin.origin_allowance = [](const std::string& /*origin*/) { return true; };
+        any_origin.origin_allowance = [](std::string_view /*origin*/) { return true; };
         switch (validate_metadata_url(any_origin, endpoint)) {
             case MetadataUrlDecision::eAllowed:
             case MetadataUrlDecision::eAddressLinkLocal:
@@ -218,7 +218,7 @@ struct OAuthAuthorizationManager::Impl {
     };
 
     Impl(const net::any_io_executor& executor, std::shared_ptr<TokenStore> store,
-         OAuthAuthorizationConfig authorization_config, AuthorizationCallback authorization_callback)
+         OAuthAuthorizationConfig authorization_config, AuthorizationHandler authorization_callback)
         : token_store(std::move(store)),
           flight_strand(net::make_strand(executor)),
           executor(executor),
@@ -542,7 +542,7 @@ struct OAuthAuthorizationManager::Impl {
     /// attempt. An issuer under a path of the origin is the one the request binds to; an issuer on
     /// another origin still fails the issuer check.
     static Task<void> discover_metadata(std::shared_ptr<ChallengeOperation> operation,
-                                        ProtectedResourceAcceptor accept) {
+                                        ProtectedResourceValidator accept) {
         auto& owner = *operation->owner;
         try {
             operation->resource_metadata = co_await operation->discovery->discover_protected_resource(
@@ -1015,8 +1015,8 @@ struct OAuthAuthorizationManager::Impl {
     net::strand<net::any_io_executor> flight_strand;
     net::any_io_executor executor;
     OAuthAuthorizationConfig config;
-    mcp::detail::DeprecationReporter deprecations{config.deprecation_handler};
-    AuthorizationCallback callback;
+    mcp::detail::DeprecationReporter deprecations{config.on_deprecation};
+    AuthorizationHandler callback;
     mutable std::mutex state_mutex;
     std::optional<AuthorizationRequest> last_request;
     std::optional<OAuthClientInformation> last_identity;
@@ -1137,10 +1137,10 @@ bool is_valid_client_metadata_url(const std::string& url) {
 OAuthAuthorizationManager::OAuthAuthorizationManager(const Executor& executor,
                                                      std::shared_ptr<TokenStore> token_store,
                                                      OAuthAuthorizationConfig config,
-                                                     AuthorizationCallback callback) {
-    if (!token_store || !callback) {
+                                                     AuthorizationHandler handler) {
+    if (!token_store || !handler) {
         throw std::invalid_argument(
-            "OAuthAuthorizationManager requires a token store and an authorization callback");
+            "OAuthAuthorizationManager requires a token store and an authorization handler");
     }
     if (config.client_identity.pre_registered &&
         (!config.client_id.empty() || config.client_secret || !config.client_issuer.empty())) {
@@ -1158,7 +1158,7 @@ OAuthAuthorizationManager::OAuthAuthorizationManager(const Executor& executor,
             sanitize_for_diagnostics(*metadata_url));
     }
     impl_ = std::make_shared<Impl>(executor.get(), std::move(token_store), std::move(config),
-                                   std::move(callback));
+                                   std::move(handler));
 }
 
 std::string OAuthAuthorizationManager::get_access_token() const {

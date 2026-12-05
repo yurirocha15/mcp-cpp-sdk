@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace mcp {
 
@@ -69,7 +70,7 @@ struct TaskOptions {
     std::size_t max_tasks{mcp::constants::tasks::g_DEFAULT_MAX_TASKS};
     /// Receives a warning about a configuration that works but is likely not what was meant.
     /// When unset, warnings are written to standard error.
-    std::function<void(const std::string&)> warning_handler;
+    std::function<void(std::string_view message)> on_warning;
 };
 
 }  // namespace mcp

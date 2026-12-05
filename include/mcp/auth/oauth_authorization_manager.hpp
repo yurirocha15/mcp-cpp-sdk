@@ -28,7 +28,7 @@ namespace mcp::auth {
  * unsolicited listener; carrying the user agent to the authorization endpoint and collecting the
  * redirect is entirely the application's responsibility.
  */
-using AuthorizationCallback = std::function<Task<AuthorizationResponse>(const AuthorizationRequest&)>;
+using AuthorizationHandler = std::function<Task<AuthorizationResponse>(const AuthorizationRequest&)>;
 
 /**
  * @brief Configuration for challenge-driven OAuth authorization.
@@ -81,7 +81,7 @@ struct OAuthAuthorizationConfig {
     /// on another origin. False refuses such servers.
     bool legacy_discovery_fallback{true};
     /// Receives the notice when this manager first registers a client dynamically.
-    DeprecationHandler deprecation_handler;
+    DeprecationHandler on_deprecation;
 };
 
 /**
@@ -101,13 +101,13 @@ class MCP_API OAuthAuthorizationManager : public Authenticator {
      * @param executor Executor used for asynchronous operations.
      * @param token_store Storage for the acquired access token.
      * @param config Client identity, redirect URI and outbound-request policy.
-     * @param callback Application consent step invoked once per authorization attempt.
+     * @param handler Application consent step invoked once per authorization attempt.
      * @throws std::invalid_argument When @p token_store or @p callback is empty, or when @p config
      *         sets `client_id`, `client_secret` or `client_issuer` together with
      *         `client_identity.pre_registered`.
      */
     OAuthAuthorizationManager(const Executor& executor, std::shared_ptr<TokenStore> token_store,
-                              OAuthAuthorizationConfig config, AuthorizationCallback callback);
+                              OAuthAuthorizationConfig config, AuthorizationHandler handler);
 
     /**
      * @brief Return the stored access token without network I/O.
