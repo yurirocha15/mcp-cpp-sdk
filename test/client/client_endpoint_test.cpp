@@ -338,7 +338,36 @@ TEST(ClientEndpointTest, ARequestMadeWhenTheServerExitsGoesToTheRestartedOne) {
     EXPECT_EQ(answered.get(), 0);
 }
 
-// stdio.mdx: "Active subscriptions/listen streams must also be re-established after restart."
+// The client stops reading while it answers more of the server's requests than
+// ClientOptions::max_incoming_request_bytes allows. An answer it writes once the process has exited
+// does not wait for the restart, which only the read side starts.
+TEST(ClientEndpointTest, AnAnswerWrittenAfterTheServerExitedLetsTheRestartBegin) {
+    mcp::ClientOptions options;
+    options.protocol = mcp::ClientProtocol::legacy();
+    options.max_incoming_request_bytes = 1;
+    options.request_timeout = std::chrono::seconds(5);
+    std::atomic<bool> exited{false};
+    auto process = test_server();
+    process.on_exit = [&exited](const mcp::ProcessExit&) { exited = true; };
+    mcp::Client client(
+        mcp::Endpoint::stdio(process, {.max_restarts = 1, .delay = std::chrono::milliseconds(10)}),
+        options);
+    client.on_elicitation([&exited](const mcp::ElicitRequestParams&) -> mcp::Task<mcp::ElicitResult> {
+        co_await wait_for(exited);
+        mcp::ElicitResult result;
+        result.action = mcp::ElicitAction::eAccept;
+        result.content = json{{"v", "late"}};
+        co_return result;
+    });
+    client.sync().connect("endpoint-test", "1.0");
+    EXPECT_EQ(failure_code([&] {
+                  client.sync().call_tool("ask", json{{"question", "q"}, {"crash_after_ms", 100}});
+              }),
+              mcp::constants::jsonrpc::g_CONNECTION_CLOSED);
+    EXPECT_EQ(failure_code([&] { static_cast<void>(client.sync().list_tools()); }), 0);
+}
+
+// stdio.mdx: "Active subscriptions/listen streams must also be re-established after restart.""
 // The open listen request goes to the new process again, and the same subscription goes on.
 TEST(ClientEndpointTest, AListenStreamGoesOnWithTheRestartedServer) {
     mcp::Client client(mcp::Endpoint::stdio(
