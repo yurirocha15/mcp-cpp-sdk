@@ -282,7 +282,7 @@ class ReportsFromAnotherThreadTransport final : public mcp::ITransport {
         read_signal_.expires_at(std::chrono::steady_clock::time_point::max());
     }
 
-    void set_interaction_observer(InteractionObserver observer) override {
+    void set_interaction_handler(InteractionHandler observer) override {
         observer_ = std::move(observer);
     }
 
@@ -342,7 +342,7 @@ class ReportsFromAnotherThreadTransport final : public mcp::ITransport {
     boost::asio::any_io_executor executor_;
     boost::asio::steady_timer read_signal_;
     std::chrono::milliseconds wait_;
-    InteractionObserver observer_;
+    InteractionHandler observer_;
     std::queue<std::string> incoming_;
     bool closed_{false};
 };

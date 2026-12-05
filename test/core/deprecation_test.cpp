@@ -107,14 +107,14 @@ mcp::Server make_server() {
 TEST(DeprecationNoticeTest, ReportsEachFeatureOncePerServer) {
     Received received;
     auto server = make_server();
-    server.set_deprecation_handler(received.handler());
+    server.on_deprecation(received.handler());
     (void)server.get_log_level();
     (void)server.get_log_level();
     EXPECT_EQ(received.features, std::vector<DeprecatedFeature>{DeprecatedFeature::eLogging});
 
     Received other;
     auto second = make_server();
-    second.set_deprecation_handler(other.handler());
+    second.on_deprecation(other.handler());
     (void)second.get_log_level();
     EXPECT_EQ(other.features, std::vector<DeprecatedFeature>{DeprecatedFeature::eLogging});
 }
@@ -123,8 +123,8 @@ TEST(DeprecationNoticeTest, AReplacedHandlerReceivesTheNotice) {
     Received first;
     Received second;
     auto server = make_server();
-    server.set_deprecation_handler(first.handler());
-    server.set_deprecation_handler(second.handler());
+    server.on_deprecation(first.handler());
+    server.on_deprecation(second.handler());
     (void)server.get_log_level();
     EXPECT_TRUE(first.features.empty());
     EXPECT_EQ(second.features, std::vector<DeprecatedFeature>{DeprecatedFeature::eLogging});
@@ -155,7 +155,7 @@ TEST(DeprecationNoticeTest, TheEnvironmentVariableSilencesStandardErrorOnly) {
 
     Received received;
     auto handled = make_server();
-    handled.set_deprecation_handler(received.handler());
+    handled.on_deprecation(received.handler());
     (void)handled.get_log_level();
     EXPECT_EQ(received.features, std::vector<DeprecatedFeature>{DeprecatedFeature::eLogging});
 }
@@ -172,7 +172,7 @@ TEST(DeprecationNoticeTest, ServerHandlersReportTheDeprecatedFeaturesTheyUse) {
     caps.logging = nlohmann::json::object();
     mcp::Server server(mcp::Implementation{"test-server", "1.0"}, std::move(caps));
     Received received;
-    server.set_deprecation_handler(received.handler());
+    server.on_deprecation(received.handler());
 
     server.add_tool<nlohmann::json, nlohmann::json>(
         "deprecated", "Uses deprecated features", nlohmann::json{{"type", "object"}},
@@ -231,7 +231,7 @@ TEST(DeprecationNoticeTest, ClientRegistrationsReportSamplingAndRootsOnce) {
     auto transport = std::make_shared<ScriptedTransport>(io_ctx.get_executor());
     Received received;
     mcp::ClientOptions options;
-    options.deprecation_handler = received.handler();
+    options.on_deprecation = received.handler();
     mcp::Client client(transport, io_ctx.get_executor(), std::move(options));
 
     client.set_roots({});
@@ -253,7 +253,7 @@ TEST(DeprecationNoticeTest, ClientRegistrationsReportSamplingAndRootsOnce) {
 TEST(DeprecationNoticeTest, ServerRootsObserverReportsRootsOnce) {
     mcp::Server server("deprecations", "1.0");
     Received received;
-    server.set_deprecation_handler(received.handler());
+    server.on_deprecation(received.handler());
     server.on_roots_list_changed([](std::string_view) {});
     server.on_roots_list_changed([](std::string_view) {});
     EXPECT_EQ(received.features, std::vector<DeprecatedFeature>{DeprecatedFeature::eRoots});
@@ -264,7 +264,7 @@ TEST(DeprecationNoticeTest, SetLogLevelReportsLoggingOnce) {
     auto transport = std::make_shared<ScriptedTransport>(io_ctx.get_executor());
     Received received;
     mcp::ClientOptions options;
-    options.deprecation_handler = received.handler();
+    options.on_deprecation = received.handler();
     mcp::Client client(transport, io_ctx.get_executor(), std::move(options));
 
     // The client is not connected, so nothing is sent; each call still uses the feature.

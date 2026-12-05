@@ -758,9 +758,11 @@ struct HttpServerTransport::Impl {
         if (token.empty()) {
             co_return Authorization{.refusal = make_unauthorized_response(request), .principal = {}};
         }
+        // The validator may suspend, and the request buffer that `token` views may not outlive it.
+        const auto owned_token = std::make_shared<const std::string>(token);
         std::optional<TokenValidation> validation;
         try {
-            validation = co_await async_bearer_token_validator(std::string(token));
+            validation = co_await async_bearer_token_validator(*owned_token);
         } catch (...) {
             co_return Authorization{
                 .refusal = make_validator_failure_response(request),

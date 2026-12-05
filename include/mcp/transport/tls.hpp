@@ -49,7 +49,8 @@ struct TlsClientOptions {
     std::filesystem::path client_certificate_file;
     /// PEM file of the client certificate's private key.
     std::filesystem::path client_key_file;
-    /// Returns the passphrase of an encrypted client key. Called while the context is created.
+    /// Returns the passphrase of an encrypted client key. Called on the thread that creates the
+    /// context; an exception it throws makes TlsClientContext::create() throw TlsConfigError.
     std::function<std::string()> key_password;
     /// The lowest TLS version accepted.
     TlsVersion min_version{TlsVersion::eTls12};
@@ -108,7 +109,8 @@ struct TlsServerOptions {
     std::filesystem::path private_key_file;
     /// The private key as PEM text.
     std::string private_key_pem;
-    /// Returns the passphrase of an encrypted key. Called while the context is created.
+    /// Returns the passphrase of an encrypted key. Called on the thread that creates the context;
+    /// an exception it throws makes TlsServerContext::create() throw TlsConfigError.
     std::function<std::string()> key_password;
     /// Whether clients must show a certificate (mutual TLS).
     ClientAuth client_auth{ClientAuth::eNone};

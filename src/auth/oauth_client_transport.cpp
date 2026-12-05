@@ -92,7 +92,7 @@ struct OAuthClientTransport::Impl {
                 return;
             }
             try {
-                ITransport::InteractionObserver observer;
+                ITransport::InteractionHandler observer;
                 {
                     std::scoped_lock lock(owner_->observer_mutex);
                     observer = owner_->interaction_observer;
@@ -508,7 +508,7 @@ struct OAuthClientTransport::Impl {
     /// The inner transport when it is a LegacySseClientTransport.
     std::shared_ptr<const mcp::LegacySseClientTransport> legacy_sse_inner;
     std::mutex observer_mutex;
-    ITransport::InteractionObserver interaction_observer;
+    ITransport::InteractionHandler interaction_observer;
 };
 
 OAuthClientTransport::OAuthClientTransport(std::shared_ptr<ITransport> inner,
@@ -553,9 +553,9 @@ std::optional<DeprecatedFeature> OAuthClientTransport::deprecated_feature() cons
     return impl_->inner->deprecated_feature();
 }
 
-void OAuthClientTransport::set_interaction_observer(InteractionObserver observer) {
+void OAuthClientTransport::set_interaction_handler(InteractionHandler handler) {
     std::scoped_lock lock(impl_->observer_mutex);
-    impl_->interaction_observer = std::move(observer);
+    impl_->interaction_observer = std::move(handler);
 }
 
 Task<void> OAuthClientTransport::write_message(std::string_view message) {

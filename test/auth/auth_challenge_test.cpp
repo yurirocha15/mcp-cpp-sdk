@@ -361,7 +361,7 @@ TEST(AuthMetadataPolicyTest, AllowListEntryCaseDoesNotHaveToMatchTheUrl) {
 TEST(AuthMetadataPolicyTest, OriginAllowanceCallbackReceivesTheCanonicalOrigin) {
     mcp::auth::MetadataFetchPolicy policy;
     std::string observed;
-    policy.origin_allowance = [&observed](const std::string& origin) {
+    policy.origin_allowance = [&observed](std::string_view origin) {
         observed = origin;
         return true;
     };

@@ -988,8 +988,8 @@ struct Client::Impl {
     /// the strand only.
     std::vector<std::weak_ptr<boost::asio::steady_timer>> poll_pauses;
     ClientOptions options;
-    /// See ClientOptions::deprecation_handler; reporting from const members is no change of state.
-    mutable detail::DeprecationReporter deprecations{options.deprecation_handler};
+    /// See ClientOptions::on_deprecation; reporting from const members is no change of state.
+    mutable detail::DeprecationReporter deprecations{options.on_deprecation};
     detail::ResponseCache response_cache{options.response_cache};
     /// See ClientOptions::notification_rate_limit.
     detail::TokenBucket progress_bucket{options.notification_rate_limit};
@@ -1011,7 +1011,7 @@ struct Client::Impl {
     std::map<std::string, std::shared_ptr<detail::SubscriptionState>, std::less<>> subscriptions;
 
     mutable std::mutex handlers_mutex;
-    std::map<std::string, NotificationCallback, std::less<>> notification_handlers;
+    std::map<std::string, NotificationHandler, std::less<>> notification_handlers;
     /// The progress routes of the requests in flight, by the correlation key of their token.
     std::map<std::string, std::shared_ptr<ProgressRouteState>, std::less<>> progress_routes;
     std::atomic<int64_t> next_progress_token{1};

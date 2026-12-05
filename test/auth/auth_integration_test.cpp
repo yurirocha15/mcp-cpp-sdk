@@ -136,11 +136,10 @@ TEST(AuthMiddlewareTest, ChecksTheTokenOfEachCall) {
     mcp::Server server(std::move(info), std::move(caps));
 
     int validated = 0;
-    server.use(
-        mcp::auth::make_auth_middleware([&validated](const std::string& token) -> mcp::Task<bool> {
-            ++validated;
-            co_return token == "valid_token";
-        }));
+    server.use(mcp::auth::make_auth_middleware([&validated](std::string_view token) -> mcp::Task<bool> {
+        ++validated;
+        co_return token == "valid_token";
+    }));
 
     server.add_tool<json, json>("echo", "Echoes input", json{{"type", "object"}},
                                 [](const json& args) -> json { return args; });
@@ -215,7 +214,7 @@ TEST(AuthMiddlewareTest, RejectsResourceAndPromptRequestsWithAJsonRpcError) {
     mcp::Server server(std::move(info), std::move(caps));
 
     server.use(mcp::auth::make_auth_middleware(
-        [](const std::string& token) -> mcp::Task<bool> { co_return token == "valid_token"; }));
+        [](std::string_view token) -> mcp::Task<bool> { co_return token == "valid_token"; }));
 
     int handler_calls = 0;
     mcp::Resource resource;

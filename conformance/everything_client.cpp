@@ -437,7 +437,7 @@ RedirectLeg split_http_url(const std::string& url) {
 }
 
 /// True for an origin served on this machine's loopback interface.
-bool is_loopback_origin(const std::string& origin) {
+bool is_loopback_origin(std::string_view origin) {
     constexpr std::string_view scheme = "http://";
     if (!origin.starts_with(scheme)) {
         return false;
@@ -445,11 +445,11 @@ bool is_loopback_origin(const std::string& origin) {
     auto authority = origin.substr(scheme.size());
     if (authority.starts_with("[")) {
         const auto closing = authority.find(']');
-        if (closing == std::string::npos) {
+        if (closing == std::string_view::npos) {
             return false;
         }
         authority = authority.substr(1, closing - 1);
-    } else if (const auto colon = authority.find(':'); colon != std::string::npos) {
+    } else if (const auto colon = authority.find(':'); colon != std::string_view::npos) {
         authority = authority.substr(0, colon);
     }
     if (authority == "localhost") {
@@ -492,7 +492,7 @@ mcp::Task<mcp::auth::AuthorizationResponse> run_redirect_leg(boost::asio::any_io
     co_return mcp::auth::parse_authorization_response(leg->location);
 }
 
-mcp::auth::AuthorizationCallback make_authorization_callback(boost::asio::any_io_executor executor) {
+mcp::auth::AuthorizationHandler make_authorization_callback(boost::asio::any_io_executor executor) {
     return [executor](const mcp::auth::AuthorizationRequest& request)
                -> mcp::Task<mcp::auth::AuthorizationResponse> {
         return run_redirect_leg(

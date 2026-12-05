@@ -1226,7 +1226,7 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     std::atomic<std::chrono::milliseconds::rep>& reverse_request_timeout_ms =
         registry->reverse_request_timeout_ms;
 
-    CompletionHandler& completion_handler = registry->completion_handler;
+    CompletionProvider& completion_handler = registry->completion_handler;
 
     /// A registered tool as tools/list describes it. The tool's own schemas are unset: they are
     /// listed from their compiled form, which servers that register the same schema share.
@@ -1343,7 +1343,7 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
             mcp::detail::constants::server::g_DEFAULT_MAX_IN_FLIGHT_BYTES};
         std::atomic<std::chrono::milliseconds::rep> reverse_request_timeout_ms{
             mcp::detail::constants::server::g_DEFAULT_REVERSE_REQUEST_TIMEOUT.count()};
-        CompletionHandler completion_handler;
+        CompletionProvider completion_handler;
         std::vector<ListedTool> tools;
         /// The tools as JSON text, comma-separated, in registration order: what a tools/list that
         /// lists them all sends, without building the tools again. Built by the first such list

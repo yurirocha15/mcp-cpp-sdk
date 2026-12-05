@@ -30,7 +30,8 @@ struct HttpEndpointOptions {
     std::function<void(HttpClientTransport&)> configure;
     /// Makes the authenticator whose tokens the client sends, given the executor the client runs
     /// on; the client then talks to the server through an auth::OAuthClientTransport. Unset sends
-    /// no authorization.
+    /// no authorization. Called after configure, while the Client is constructed: an exception it
+    /// throws leaves the constructor, and a null result makes it throw std::invalid_argument.
     std::function<std::shared_ptr<auth::Authenticator>(const Executor&)> authenticator;
 };
 

@@ -26,8 +26,8 @@ namespace mcp {
 /// result directly.
 using SyncTypeErasedHandler = std::function<nlohmann::json(Context&, const nlohmann::json&)>;
 
-/// @brief Completion handler: takes CompleteParams, returns CompleteResult.
-using CompletionHandler = std::function<Task<CompleteResult>(const CompleteParams&)>;
+/// @brief Provides the completions for a `completion/complete` request.
+using CompletionProvider = std::function<Task<CompleteResult>(const CompleteParams&)>;
 
 namespace detail {
 

@@ -101,7 +101,7 @@ void Client::start(std::shared_ptr<ITransport> transport, const Executor& execut
     check_options(options);
     impl_ = std::make_shared<Impl>(std::move(transport), executor.get(), std::move(options));
     impl_->executor = executor;
-    impl_->transport->set_interaction_observer(
+    impl_->transport->set_interaction_handler(
         [state = std::weak_ptr<Impl>(impl_)](std::string_view key, bool waiting) {
             if (const auto alive = state.lock()) {
                 // A transport may report from any thread; the request's timer belongs to the strand.
@@ -379,26 +379,26 @@ Task<void> Client::cancel(const RequestId& request_id, const std::optional<std::
     return send_notification(methods::g_NOTIFICATIONS_CANCELLED, nlohmann::json(std::move(params)));
 }
 
-void Client::on_notification(const std::string& method, NotificationCallback callback) {
+void Client::on_notification(const std::string& method, NotificationHandler handler) {
     std::scoped_lock lock(impl_->handlers_mutex);
-    impl_->notification_handlers[method] = std::move(callback);
+    impl_->notification_handlers[method] = std::move(handler);
 }
 
-void Client::on_progress(ProgressCallback callback) {
+void Client::on_progress(ProgressHandler handler) {
     on_notification(std::string(methods::g_NOTIFICATIONS_PROGRESS),
-                    [callback = std::move(callback)](const nlohmann::json& params) {
+                    [handler = std::move(handler)](const nlohmann::json& params) {
                         ProgressNotificationParams progress;
                         try {
                             params.get_to(progress);
                         } catch (const std::exception& error) {
                             // Reported through ClientOptions::on_protocol_error by the read loop.
                             // Naming the cause here separates a notification the peer sent wrong
-                            // from a bug in the application's own progress callback.
+                            // from a bug in the application's own progress handler.
                             throw McpError(mcp::constants::jsonrpc::g_INVALID_PARAMS,
                                            "Malformed progress notification params: " +
                                                detail::sanitize_for_diagnostics(error.what()));
                         }
-                        callback(progress);
+                        handler(progress);
                     });
 }
 
@@ -407,7 +407,7 @@ void Client::on_request(const std::string& method, RequestHandler handler) {
     impl_->request_handlers[method] = std::move(handler);
 }
 
-void Client::on_elicitation(std::function<Task<ElicitResult>(const ElicitRequestParams&)> handler) {
+void Client::on_elicitation(ElicitationHandler handler) {
     const bool validate = impl_->options.validate_elicitation_content;
     on_request(
         std::string(methods::g_ELICITATION_CREATE),
@@ -420,10 +420,10 @@ void Client::on_elicitation(std::function<Task<ElicitResult>(const ElicitRequest
         });
 }
 
-void Client::on_elicitation_complete(ElicitationCompleteCallback callback) {
+void Client::on_elicitation_complete(ElicitationCompleteHandler handler) {
     on_notification(std::string(methods::g_NOTIFICATIONS_ELICITATION_COMPLETE),
                     [state = std::weak_ptr<Impl>(impl_),
-                     callback = std::move(callback)](const nlohmann::json& params) {
+                     handler = std::move(handler)](const nlohmann::json& params) {
                         ElicitationCompleteNotificationParams completed;
                         try {
                             params.get_to(completed);
@@ -435,13 +435,12 @@ void Client::on_elicitation_complete(ElicitationCompleteCallback callback) {
                         }
                         const auto owner = state.lock();
                         if (owner && owner->take_url_elicitation(completed.elicitationId)) {
-                            callback(completed);
+                            handler(completed);
                         }
                     });
 }
 
-void Client::on_sampling(
-    std::function<Task<CreateMessageResult>(const CreateMessageRequestParams&)> handler) {
+void Client::on_sampling(SamplingHandler handler) {
     impl_->deprecations.report(DeprecatedFeature::eSampling);
     on_request(std::string(methods::g_SAMPLING_CREATE_MESSAGE),
                [handler = std::move(handler)](const nlohmann::json& params) -> Task<nlohmann::json> {
@@ -489,7 +488,7 @@ void Client::set_roots(const std::vector<Root>& roots, bool notify) {
     }
 }
 
-void Client::on_roots_list(std::function<Task<ListRootsResult>(const nlohmann::json&)> handler) {
+void Client::on_roots_list(RootsListHandler handler) {
     impl_->deprecations.report(DeprecatedFeature::eRoots);
     on_request(std::string(methods::g_ROOTS_LIST),
                [handler = std::move(handler)](const nlohmann::json& params) -> Task<nlohmann::json> {
