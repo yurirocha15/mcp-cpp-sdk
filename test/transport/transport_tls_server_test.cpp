@@ -52,6 +52,8 @@ struct Certs {
     Issued other_ca = issue(CertSpec{.common_name = "Other CA", .authority = true});
     Issued server = issue(
         CertSpec{.common_name = "test server", .alt_names = {"DNS:localhost", "IP:127.0.0.1"}}, &ca);
+    Issued renewed = issue(
+        CertSpec{.common_name = "renewed server", .alt_names = {"DNS:localhost", "IP:127.0.0.1"}}, &ca);
     Issued client = issue(CertSpec{.common_name = "client", .client = true}, &ca);
     Issued foreign_client = issue(CertSpec{.common_name = "foreign client", .client = true}, &other_ca);
 };
@@ -65,6 +67,13 @@ mcp::TlsServerOptions server_options() {
     mcp::TlsServerOptions options;
     options.certificate_chain_pem = certs().server.cert_pem;
     options.private_key_pem = certs().server.key_pem;
+    return options;
+}
+
+mcp::TlsServerOptions renewed_options() {
+    mcp::TlsServerOptions options;
+    options.certificate_chain_pem = certs().renewed.cert_pem;
+    options.private_key_pem = certs().renewed.key_pem;
     return options;
 }
 
@@ -197,6 +206,32 @@ void open_sse_stream(RawTlsClient& client) {
     }
 }
 
+/// Whether @p client's handshake showed the certificate of @p issued.
+bool shows(RawTlsClient& client, const Issued& issued) {
+    const mcp_test::tls::CertPtr shown(SSL_get1_peer_certificate(client.stream().native_handle()),
+                                       &X509_free);
+    return shown != nullptr && X509_cmp(shown.get(), issued.cert.get()) == 0;
+}
+
+/// Checks that a connection to @p port accepted after @p renew shows the renewed certificate,
+/// while one accepted before keeps the first and still gets answers.
+void expect_renewal_for_new_connections(unsigned short port, const std::function<void()>& renew) {
+    RawTlsClient before(port);
+    ASSERT_FALSE(before.handshake());
+    renew();
+    RawTlsClient after(port);
+    ASSERT_FALSE(after.handshake());
+    EXPECT_TRUE(shows(before, certs().server));
+    EXPECT_TRUE(shows(after, certs().renewed));
+
+    asio::write(
+        before.stream(),
+        asio::buffer(request_bytes(http::request<http::string_body>{http::verb::get, "/mcp", 11})));
+    std::array<char, 512> chunk{};
+    const auto bytes = before.stream().read_some(asio::buffer(chunk));
+    EXPECT_EQ(std::string(chunk.data(), bytes).rfind("HTTP/1.1 ", 0), 0U);
+}
+
 }  // namespace
 
 TEST(TlsServerTest, TheSessionManagerServesBothProtocolsOverTls) {
@@ -270,6 +305,25 @@ TEST(TlsServerTest, TheSettingsAreFixedOnceTheServerListens) {
     const ManagerHost host(nullptr);
     EXPECT_THROW(host.manager().set_tls(server_options()), std::logic_error);
     EXPECT_THROW(host.manager().set_allowed_hosts({"example.com"}), std::logic_error);
+
+    const ManagerHost tls_host(
+        [](mcp::StreamableHttpSessionManager& manager) { manager.set_tls(server_options()); });
+    EXPECT_THROW(tls_host.manager().set_tls(nullptr), std::logic_error);
+}
+
+TEST(TlsServerTest, TheSessionManagerServesARenewedCertificateToNewConnections) {
+    const ManagerHost host(
+        [](mcp::StreamableHttpSessionManager& manager) { manager.set_tls(server_options()); });
+    expect_renewal_for_new_connections(host.port(),
+                                       [&host] { host.manager().set_tls(renewed_options()); });
+}
+
+TEST(TlsServerTest, TheHttpServerTransportServesARenewedCertificateToNewConnections) {
+    const TransportHost host(
+        [](mcp::HttpServerTransport& transport) { transport.set_tls(server_options()); });
+    expect_renewal_for_new_connections(host.port(), [&host] {
+        host.transport().set_tls(mcp::TlsServerContext::create(renewed_options()));
+    });
 }
 
 TEST(TlsServerTest, RequiresAClientCertificateFromTheNamedAuthorities) {
