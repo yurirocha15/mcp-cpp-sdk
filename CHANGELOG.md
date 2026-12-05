@@ -125,6 +125,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - With `Endpoint::stdio()` and a restart policy, a request made from
   `StdioProcessOptions::on_exit` waits for the restarted server instead of
   failing with connection closed.
+- A middleware sees the request's `Context::principal()` for
+  `resources/subscribe` and `resources/unsubscribe`, instead of an empty string.
 
 ### Migrating from 0.4.0
 

@@ -406,9 +406,9 @@ Task<std::string> Server::Impl::dispatch_request_wire(
         } else if (method == methods::g_RESOURCES_TEMPLATES_LIST) {
             co_return co_await handle_resource_templates_list_wire(json_msg, legacy_scope);
         } else if (method == methods::g_RESOURCES_SUBSCRIBE) {
-            co_return co_await handle_subscribe_wire(json_msg);
+            co_return co_await handle_subscribe_wire(json_msg, legacy_scope);
         } else if (method == methods::g_RESOURCES_UNSUBSCRIBE) {
-            co_return co_await handle_unsubscribe_wire(json_msg);
+            co_return co_await handle_unsubscribe_wire(json_msg, legacy_scope);
         } else if (method == methods::g_PROMPTS_LIST) {
             co_return co_await handle_prompts_list_wire(json_msg, legacy_scope);
         } else if (method == methods::g_PROMPTS_GET) {
@@ -1155,7 +1155,8 @@ Task<std::string> Server::Impl::handle_resource_templates_list_wire(const nlohma
                                CacheTarget::eResourceTemplatesList);
 }
 
-Task<std::string> Server::Impl::handle_subscribe_wire(const nlohmann::json& json_msg) {
+Task<std::string> Server::Impl::handle_subscribe_wire(const nlohmann::json& json_msg,
+                                                      const RequestScope& scope) {
     auto params =
         deserialize_request_params<ResourceSubscribeParams>(json_msg, methods::g_RESOURCES_SUBSCRIBE);
     auto handler = build_middleware_chain([this, uri = std::move(params.uri)](
@@ -1194,12 +1195,14 @@ Task<std::string> Server::Impl::handle_subscribe_wire(const nlohmann::json& json
         }
         co_return nlohmann::json::object();
     });
-    auto ctx = make_context();
+    auto ctx = make_context(scope.cancelled, std::nullopt, scope.meta, scope.session_request,
+                            scope.notifications, scope.principal, scope.mrtr, scope.related_request);
     nlohmann::json handler_result = co_await handler(ctx, json_msg.at("params"));
     co_return make_result_wire(json_msg.at("id").get<RequestId>(), handler_result);
 }
 
-Task<std::string> Server::Impl::handle_unsubscribe_wire(const nlohmann::json& json_msg) {
+Task<std::string> Server::Impl::handle_unsubscribe_wire(const nlohmann::json& json_msg,
+                                                        const RequestScope& scope) {
     auto params = deserialize_request_params<ResourceUnsubscribeParams>(
         json_msg, methods::g_RESOURCES_UNSUBSCRIBE);
     auto handler =
@@ -1214,7 +1217,8 @@ Task<std::string> Server::Impl::handle_unsubscribe_wire(const nlohmann::json& js
             }
             co_return nlohmann::json::object();
         });
-    auto ctx = make_context();
+    auto ctx = make_context(scope.cancelled, std::nullopt, scope.meta, scope.session_request,
+                            scope.notifications, scope.principal, scope.mrtr, scope.related_request);
     nlohmann::json handler_result = co_await handler(ctx, json_msg.at("params"));
     co_return make_result_wire(json_msg.at("id").get<RequestId>(), handler_result);
 }

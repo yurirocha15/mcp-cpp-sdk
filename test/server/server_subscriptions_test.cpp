@@ -21,13 +21,15 @@ namespace server_subscriptions_test {
 
 class ServerSubscriptionsTest : public ::testing::Test {
    protected:
-    /// Runs @p server on a session that sends @p requests after the initialize handshake, and
-    /// returns what the server writes, the initialize response first, up to the answer to the last
-    /// request.
+    /// Runs @p server on a session that sends @p requests, at least one, after the initialize
+    /// handshake, and returns what the server writes, the initialize response first, up to the
+    /// answer to the last request. The transport authenticates the requests as @p principal.
     std::vector<nlohmann::json> run_session(mcp::Server& server,
-                                            const std::vector<nlohmann::json>& requests) {
+                                            const std::vector<nlohmann::json>& requests,
+                                            std::string principal = {}) {
         auto transport = std::make_shared<ScriptedTransport>(io_ctx_.get_executor());
         auto* raw_transport = transport.get();
+        raw_transport->set_principal(std::move(principal));
         std::vector<nlohmann::json> written;
         raw_transport->set_on_write(
             [&written, raw_transport, last_id = requests.back().at("id")](std::string_view msg) {
@@ -263,25 +265,37 @@ TEST_F(ServerSubscriptionsTest, NotifyResourceUpdatedNotSentForUnsubscribedUri) 
     EXPECT_EQ(responses[1]["id"], "2");
 }
 
-TEST_F(ServerSubscriptionsTest, TheCallbacksGetTheSessionOfTheRequest) {
+TEST_F(ServerSubscriptionsTest, TheCallbacksGetTheSessionAndPrincipalOfTheRequest) {
     auto server = make_subscription_server();
     std::vector<std::uint64_t> keys;
-    server->on_subscribe([&keys](const mcp::Context& ctx, const std::string& /*uri*/) {
+    std::vector<std::string> principals;
+    const auto record = [&keys, &principals](const mcp::Context& ctx, const std::string& /*uri*/) {
         keys.push_back(ctx.session_key());
-    });
-    server->on_unsubscribe([&keys](const mcp::Context& ctx, const std::string& /*uri*/) {
-        keys.push_back(ctx.session_key());
+        principals.emplace_back(ctx.principal());
+    };
+    server->on_subscribe(record);
+    server->on_unsubscribe(record);
+    std::vector<std::string> middleware_principals;
+    server->use([&middleware_principals](mcp::Context& ctx, const nlohmann::json& params,
+                                         mcp::TypeErasedHandler next) -> mcp::Task<nlohmann::json> {
+        if (params.contains("uri")) {
+            middleware_principals.emplace_back(ctx.principal());
+        }
+        co_return co_await next(ctx, params);
     });
 
-    const auto written =
-        run_session(*server, {resource_request("2", "resources/subscribe", "file:///a.txt"),
-                              resource_request("3", "resources/unsubscribe", "file:///a.txt"),
-                              make_tool_call_request("4", "session_key")});
+    const auto written = run_session(*server,
+                                     {resource_request("2", "resources/subscribe", "file:///a.txt"),
+                                      resource_request("3", "resources/unsubscribe", "file:///a.txt"),
+                                      make_tool_call_request("4", "session_key")},
+                                     "alice");
 
     ASSERT_EQ(written.size(), 4U);
     const auto session_key = written[3]["result"]["structuredContent"]["key"].get<std::uint64_t>();
     EXPECT_NE(session_key, 0U);
     EXPECT_EQ(keys, (std::vector<std::uint64_t>{session_key, session_key}));
+    EXPECT_EQ(principals, (std::vector<std::string>{"alice", "alice"}));
+    EXPECT_EQ(middleware_principals, (std::vector<std::string>{"alice", "alice"}));
 }
 
 // The callback's RequestError answers the request, and the session gets no updates of the resource.

@@ -1591,8 +1591,9 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
                                                  const RequestScope& scope);
     Task<std::string> handle_resource_templates_list_wire(const nlohmann::json& json_msg,
                                                           const RequestScope& scope);
-    Task<std::string> handle_subscribe_wire(const nlohmann::json& json_msg);
-    Task<std::string> handle_unsubscribe_wire(const nlohmann::json& json_msg);
+    Task<std::string> handle_subscribe_wire(const nlohmann::json& json_msg, const RequestScope& scope);
+    Task<std::string> handle_unsubscribe_wire(const nlohmann::json& json_msg,
+                                              const RequestScope& scope);
     Task<std::string> handle_prompts_list_wire(const nlohmann::json& json_msg,
                                                const RequestScope& scope);
     Task<std::string> handle_prompts_get_wire(const nlohmann::json& json_msg,
