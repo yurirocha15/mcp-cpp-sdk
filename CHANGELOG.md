@@ -6,6 +6,36 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 ## [Unreleased]
 
+### Highlights
+
+- **Deprecations of 2026-07-28.** The APIs of Roots, Sampling, Logging,
+  dynamic client registration and `includeContext` other than `"none"` carry
+  `[[deprecated]]`, and the first use of a deprecated feature reaches an
+  `on_deprecation` handler, or prints one line on standard error without one.
+- **URL elicitation.** A server handler answers with the -32042 URL
+  elicitation required error and tells the client when the elicitation
+  completes; the client reads both.
+- **HTTP+SSE.** Clients and servers speak the deprecated HTTP+SSE transport of
+  2024-11-05, for peers that predate Streamable HTTP.
+- **Graceful HTTP shutdown.** `Server::run_http()` takes `HttpRunOptions` with
+  loop threads, start, drain and shutdown callbacks and timeouts, and answers
+  the requests it is serving at shutdown, within the shutdown timeout.
+- **Certificate renewal.** `set_tls()` works while a server listens, so new
+  connections get a renewed certificate without a restart.
+- **Sessions and handlers.** `Server::on_session_end()`, subscription callbacks
+  that see the request's `Context`, `Context::session_key()`,
+  `client_capabilities()` and `progress_token()`, `mcp::RequestError` for a
+  handler's own JSON-RPC error, and `Client::is_closed()`.
+- **HTTP client.** Custom request headers, such as an API key, on every
+  request, a limit on response size, and a set number of idle connections kept
+  for later requests.
+- **Performance.** The client parses each message once, requests take fewer
+  copies, scans and system calls, and an idle Streamable HTTP session of
+  2025-11-25 or earlier takes about a third of the heap it did.
+- **One callback convention.** The callbacks of the public API follow one
+  convention for names, aliases and parameters; the migration notes list what
+  was renamed.
+
 ### Added
 
 - The Chocolatey package has an icon.
@@ -156,6 +186,7 @@ Versioning; a `0.x` version is a stable release unless its version has an
   `StdioSessionOptions::on_restart_failed` take their text as `std::string_view`.
 - `auth::TokenValidator` and `AsyncBearerTokenValidator` take the token as
   `std::string_view`, which stays valid until their task completes.
+- `mcp::constants::event_store::g_MAX_BYTES` is renamed `g_DEFAULT_MAX_BYTES`.
 
 ## [0.4.0] - 2026-11-26
 
