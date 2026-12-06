@@ -22,7 +22,7 @@ and the non-experimental features of the tier assessment.
 - Releases are project-stable `0.x` versions. The tier rules ask for `1.0.0` or
   later.
 
-## Next release: 0.5.0
+## Work items
 
 Each item is Planned, In progress or Done.
 
@@ -48,6 +48,10 @@ Each item is Planned, In progress or Done.
 | Give the subscription callbacks the request's session and principal, report each session's end, and tell when a `Client` is closed for good | Done |
 | Serve a renewed TLS certificate to new connections without a restart | Done |
 | One naming and parameter convention for the callbacks of the public API | Done |
+| Less memory for each idle 2025-11-25 session | Done |
+| Change a running server's tools, prompts and resources as one update, removals included, so that no list shows half of it | Planned |
+| An event loop per I/O thread in `run_http()`, so that the handlers of one request stay on one thread | Planned |
+| Refuse an encrypted key without `key_password` with `TlsConfigError`, instead of OpenSSL asking for its passphrase on the terminal | Planned |
 
 ### Conformance
 
@@ -95,15 +99,6 @@ merged.
 | A `CONTRIBUTING.md` in the repository root that points to the contributing guide | Done |
 | Publish an SDK release within 30 days of each specification release | Done |
 | Adopt the Tier 1 windows of triage within two business days and P0 resolution within seven days, once `MAINTENANCE.md` shows the capacity | Planned |
-
-## After 0.5.0
-
-| Work item | State |
-|---|---|
-| Change a running server's tools, prompts and resources as one update, removals included, so that no list shows half of it | Planned |
-| An event loop per I/O thread in `run_http()`, so that the handlers of one request stay on one thread | Planned |
-| Less memory for each idle 2025-11-25 session | Planned |
-| Refuse an encrypted key without `key_password` with `TlsConfigError`, instead of OpenSSL asking for its passphrase on the terminal | Planned |
 
 ## Stable 1.0 release
 
