@@ -89,7 +89,7 @@ Uninstall
 
    .. code-block:: bash
 
-      sudo dnf remove mcp-cpp-sdk-static mcp-cpp-sdk-devel mcp-cpp-sdk0.4.0-libs
+      sudo dnf remove mcp-cpp-sdk-static mcp-cpp-sdk-devel mcp-cpp-sdk0.5.0-libs
 
 2. Remove the repository:
 

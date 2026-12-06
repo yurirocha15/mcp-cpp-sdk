@@ -5,7 +5,7 @@ An installed SDK is found with ``find_package``:
 
 .. code-block:: cmake
 
-   find_package(mcp-cpp-sdk 0.4.0 EXACT CONFIG REQUIRED)
+   find_package(mcp-cpp-sdk 0.5.0 EXACT CONFIG REQUIRED)
    target_link_libraries(my_application PRIVATE mcp::sdk)
 
 The package exports three targets:

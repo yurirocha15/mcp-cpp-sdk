@@ -6,6 +6,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-08
+
 ### Highlights
 
 - **Deprecations of 2026-07-28.** The APIs of Roots, Sampling, Logging,

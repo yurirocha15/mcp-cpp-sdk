@@ -19,7 +19,7 @@ archive.
    .. code-block:: bash
 
       curl --fail --location --remote-name \
-        https://github.com/yurirocha15/mcp-cpp-sdk/releases/download/v0.4.0/release-signing-key.asc
+        https://github.com/yurirocha15/mcp-cpp-sdk/releases/download/v0.5.0/release-signing-key.asc
       gpg --show-keys --with-fingerprint release-signing-key.asc
       gpg --import release-signing-key.asc
 
