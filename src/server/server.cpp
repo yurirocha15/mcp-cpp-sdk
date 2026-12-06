@@ -439,8 +439,8 @@ std::uint64_t Server::dropped_notifications() const {
     return impl_->dropped_notifications->load(std::memory_order_relaxed);
 }
 
-void Server::report_deprecated(DeprecatedFeature feature) const {
-    impl_->registry->deprecations->report(feature);
+std::shared_ptr<detail::DeprecationReporter> Server::deprecation_reporter() const {
+    return impl_->registry->deprecations;
 }
 
 void Server::on_deprecation(DeprecationHandler handler) {

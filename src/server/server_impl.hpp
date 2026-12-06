@@ -21,7 +21,6 @@
 #include "mcp/detail/server/run_control.hpp"
 #include "mcp/detail/text/diagnostic_text.hpp"
 #include "mcp/detail/text/encoding.hpp"
-#include "mcp/detail/transport/session_pipe.hpp"
 #include "mrtr.hpp"
 #include "task_run.hpp"
 
@@ -849,8 +848,6 @@ struct Server::PendingRequest {
 struct Server::Session {
     std::shared_ptr<ITransport> transport;
     MemoryTransport* memory_transport = nullptr;
-    /// The transport, when a StreamableHttpSessionManager hands this session its messages as JSON.
-    detail::SessionPipe* session_pipe = nullptr;
     const HttpServerTransport* http_transport = nullptr;
     std::unique_ptr<boost::asio::any_io_executor> strand;
     std::shared_ptr<detail::SerializedTransportWriter> writer;
@@ -1469,11 +1466,29 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     static Task<void> wait_for_dispatches(Session& session);
     static Task<void> run(std::shared_ptr<Impl> impl, std::shared_ptr<ITransport> transport,
                           boost::asio::any_io_executor executor);
-    /// Serves @p session until its transport ends: registers it, reads it, then ends it.
+    /// Builds a session of @p impl on @p transport, served on a strand of @p executor, and
+    /// registers it.
+    /// @throws std::runtime_error When a session is registered already.
+    static std::shared_ptr<Session> open_session(const std::shared_ptr<Impl>& impl,
+                                                 std::shared_ptr<ITransport> transport,
+                                                 const boost::asio::any_io_executor& executor);
+    /// Reads @p session until its transport ends, then ends it.
     Task<void> run_session(std::shared_ptr<Session> session);
     /// The read loop of @p session: reads each message and starts its dispatch, until the
     /// transport closes.
     Task<void> read_session(std::shared_ptr<Session> session);
+    /// Takes a message that detail::PushedSession hands @p session, on its strand, as the read loop
+    /// takes one it read. Dropped once the session is ending.
+    void accept_message(const std::shared_ptr<Session>& session, nlohmann::json json_msg,
+                        std::shared_ptr<const std::string> principal);
+    /// Dispatches @p json_msg, of @p message_bytes, in the background for @p principal.
+    void start_dispatch(const std::shared_ptr<Session>& session, nlohmann::json json_msg,
+                        std::shared_ptr<const std::string> principal, std::size_t message_bytes);
+    /// Ends @p session, which detail::PushedSession served. The frame owns @p server, the handle
+    /// of this implementation, so that it is destroyed once the end is over, or with the frame
+    /// when the event loop is destroyed first.
+    static Task<void> end_pushed_session(std::shared_ptr<Impl> impl, std::shared_ptr<Session> session,
+                                         std::unique_ptr<Server> server);
     /// A message read while @p session is at its limit: a request is refused, and anything else,
     /// such as an answer to the server's own request, is dispatched in place for @p principal, the
     /// sender the transport named.
@@ -1482,6 +1497,8 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     /// Ends @p session once its read loop has: stops its work, closes its transport and waits for
     /// its dispatches.
     Task<void> end_session(std::shared_ptr<Session> session);
+    /// Unregisters a session when it is destroyed, unless its end did first.
+    class SessionRegistration;
     /// Whether a message of @p message_bytes must not start another dispatch in the background.
     bool session_is_full(const Session& session, std::size_t message_bytes) const;
     /// Writes @p answer, made by the read loop itself, without holding up reading while it can.

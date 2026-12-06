@@ -1,6 +1,7 @@
 #include "accept_retry.hpp"
 #include "mcp/detail/async/strand_executor.hpp"
 #include "mcp/detail/constants.hpp"
+#include "mcp/detail/deprecation_reporter.hpp"
 #include "mcp/detail/json/jsonrpc_envelope.hpp"
 #include "mcp/detail/json/peer_json.hpp"
 #include "mcp/detail/net/beast_string.hpp"
@@ -708,19 +709,15 @@ struct StreamableHttpSessionManager::Impl {
         return modern_server_;
     }
 
-    std::shared_ptr<detail_session_mgr::SessionRuntime> create_session(
-        const boost::asio::any_io_executor& conn_strand, std::string principal) {
+    std::shared_ptr<detail_session_mgr::SessionRuntime> create_session(std::string principal) {
         if (closed.load(std::memory_order_acquire)) {
             return nullptr;
         }
 
         auto session_id = detail_session_mgr::generate_session_id();
 
-        // The session's Server and its endpoint share a strand of the session's own. With the
-        // endpoint on the strand of the connection that created the session, a handler that
-        // blocks would hold up every other session created on that connection. The server's read
-        // loop also waits for a request in place, not through a coroutine spawned onto another
-        // strand for every read.
+        // On the strand of the connection that created the session, a handler that blocks would
+        // hold up every other session created on that connection.
         auto session_strand = detail::make_strand_executor(executor);
         auto server = build_server(executor);
 
@@ -732,7 +729,6 @@ struct StreamableHttpSessionManager::Impl {
         // so a session the client ended routes nothing more.
         const std::weak_ptr<detail_session_mgr::SessionRuntime> weak_runtime = runtime;
         runtime->pipe = std::make_shared<detail::SessionPipe>(
-            session_strand,
             [weak_runtime, json_only = json_only_mode_,
              max_queued = stream_options_.max_queued_notifications,
              max_queued_bytes = stream_options_.max_queued_bytes,
@@ -749,6 +745,7 @@ struct StreamableHttpSessionManager::Impl {
                 }
             },
             detail::SessionPipe::WriteGate{}, runtime->principal);
+        runtime->pipe->serve(std::move(server), session_strand);
 
         std::size_t max_sessions = 0;
         {
@@ -769,14 +766,6 @@ struct StreamableHttpSessionManager::Impl {
             }
             sessions.emplace(session_id, runtime);
         }
-
-        boost::asio::co_spawn(
-            conn_strand,
-            [srv = std::move(server), transport = std::shared_ptr<ITransport>(runtime->pipe),
-             exec = session_strand]() mutable -> boost::asio::awaitable<void> {
-                co_await srv->run(std::move(transport), exec);
-            },
-            boost::asio::detached);
         return runtime;
     }
 
@@ -1311,21 +1300,22 @@ struct StreamableHttpSessionManager::Impl {
         limits.max_bytes = stream_options_.max_queued_bytes;
         limits.max_messages = stream_options_.max_queued_notifications;
         limits.counters = stream_counters_;
+        const auto deprecations = server->deprecation_reporter();
         std::shared_ptr<detail::LegacySseSession> session;
         {
             // Under the lock Streamable HTTP sessions are added under, so the two kinds share
             // SessionLimits::max_sessions.
             std::unique_lock lock(sessions_mutex_);
             limits.max_sessions = max_sessions > sessions.size() ? max_sessions - sessions.size() : 0;
-            session = legacy_sse_->open(executor, conn_strand, std::move(principal), limits);
+            session = legacy_sse_->open(executor, conn_strand, std::move(principal), limits,
+                                        std::move(server));
         }
         if (!session) {
             return detail_session_mgr::make_error_response(
                 request, http::status::service_unavailable,
                 closed.load(std::memory_order_acquire) ? "Transport closed" : "Too many sessions");
         }
-        server->report_deprecated(DeprecatedFeature::eHttpSse);
-        detail::LegacySseSessions::start(session, std::move(server));
+        deprecations->report(DeprecatedFeature::eHttpSse);
         return session;
     }
 
@@ -1722,7 +1712,7 @@ struct StreamableHttpSessionManager::Impl {
 
     std::variant<std::shared_ptr<detail_session_mgr::SessionRuntime>, StringResponse>
     resolve_session_for_post(const detail::IncomingRequest& request, const nlohmann::json& request_json,
-                             const boost::asio::any_io_executor& conn_strand, std::string principal) {
+                             std::string principal) {
         if (closed.load(std::memory_order_acquire)) {
             return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
                                                            "Transport closed");
@@ -1739,7 +1729,7 @@ struct StreamableHttpSessionManager::Impl {
                 return detail_session_mgr::make_error_response(
                     request, http::status::service_unavailable, "Too many sessions");
             }
-            auto created = create_session(conn_strand, std::move(principal));
+            auto created = create_session(std::move(principal));
             if (created == nullptr && !closed.load(std::memory_order_acquire)) {
                 return detail_session_mgr::make_error_response(
                     request, http::status::service_unavailable, "Too many sessions");
@@ -1890,7 +1880,7 @@ struct StreamableHttpSessionManager::Impl {
         }
 
         auto session_var = resolve_session_for_post(
-            request, request_json, conn_strand,
+            request, request_json,
             detail::request_principal(principal_id, request_authorization(request)));
         if (std::holds_alternative<StringResponse>(session_var)) {
             co_return std::get<StringResponse>(session_var);

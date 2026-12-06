@@ -237,15 +237,13 @@ LegacySseSessions::LegacySseSessions(LegacySseOptions options) : options_(std::m
 
 std::shared_ptr<LegacySseSession> LegacySseSessions::open(
     const boost::asio::any_io_executor& executor, const boost::asio::any_io_executor& stream_executor,
-    std::string principal, const Limits& limits) {
+    std::string principal, const Limits& limits, std::unique_ptr<Server> server) {
     auto session = std::make_shared<LegacySseSession>(
         generate_secure_session_id(), std::move(principal), stream_executor, limits.max_messages,
         limits.max_bytes, limits.counters);
-    session->server_strand = make_strand_executor(executor);
     // Weak, so a removed session routes nothing more.
     const std::weak_ptr<LegacySseSession> weak = session;
     session->pipe = std::make_shared<SessionPipe>(
-        session->server_strand,
         [weak](std::string message, const std::string* related_request) {
             if (auto alive = weak.lock()) {
                 alive->route(std::move(message), related_request != nullptr);
@@ -257,6 +255,7 @@ std::shared_ptr<LegacySseSession> LegacySseSessions::open(
             }
         },
         [weak] { return LegacySseSession::wait_for_room(weak); }, session->principal);
+    session->pipe->serve(std::move(server), make_strand_executor(executor));
     {
         std::unique_lock lock(mutex_);
         if (closed_ || sessions_.size() >= limits.max_sessions) {
@@ -267,17 +266,6 @@ std::shared_ptr<LegacySseSession> LegacySseSessions::open(
         sessions_.emplace(session->id, session);
     }
     return session;
-}
-
-void LegacySseSessions::start(const std::shared_ptr<LegacySseSession>& session,
-                              std::unique_ptr<Server> server) {
-    boost::asio::co_spawn(
-        session->signal()->get_executor(),
-        [srv = std::move(server), transport = std::shared_ptr<ITransport>(session->pipe),
-         exec = session->server_strand]() mutable -> boost::asio::awaitable<void> {
-            co_await srv->run(std::move(transport), exec);
-        },
-        boost::asio::detached);
 }
 
 std::shared_ptr<LegacySseSession> LegacySseSessions::find(const std::string& id) const {

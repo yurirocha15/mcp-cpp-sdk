@@ -1,5 +1,7 @@
 #include "server_impl.hpp"
 
+#include "mcp/detail/server/pushed_session.hpp"
+
 namespace methods = mcp::constants::methods;
 namespace transport_writer = mcp::detail::constants::transport_writer;
 
@@ -215,19 +217,49 @@ Task<void> Server::run(std::shared_ptr<ITransport> transport, const Executor& ex
     return Impl::run(impl_, std::move(transport), executor.get());
 }
 
+class Server::Impl::SessionRegistration {
+   public:
+    SessionRegistration(Impl& impl, std::shared_ptr<Session> session)
+        : impl_(impl), session_(std::move(session)) {}
+    SessionRegistration(const SessionRegistration&) = delete;
+    SessionRegistration& operator=(const SessionRegistration&) = delete;
+    SessionRegistration(SessionRegistration&&) = delete;
+    SessionRegistration& operator=(SessionRegistration&&) = delete;
+    // The end of a session unregisters it. When the event loop is destroyed while the session is
+    // served, as run_stdio() and run_http() destroy theirs once the shutdown deadline passes, the
+    // session is unregistered here instead, so that ~Server does not reach the destroyed loop.
+    ~SessionRegistration() {
+        {
+            std::scoped_lock lock(impl_.session_mutex);
+            if (impl_.session != session_) {
+                return;
+            }
+        }
+        // Before the Server is free for another run, whose session the report would end.
+        impl_.report_session_end();
+        std::scoped_lock lock(impl_.session_mutex);
+        if (impl_.session == session_) {
+            impl_.session.reset();
+        }
+    }
+
+   private:
+    Impl& impl_;
+    std::shared_ptr<Session> session_;
+};
+
 Task<void> Server::Impl::run(std::shared_ptr<Impl> impl, std::shared_ptr<ITransport> transport,
                              boost::asio::any_io_executor executor) {
     if (!transport) {
         throw std::invalid_argument("Server transport must not be null");
     }
-    impl->serving.store(true, std::memory_order_release);
 
     // stop() closes the transport on the run's executor, which ends the read loop below.
     const auto registration = impl->run_control->add(
         [transport, executor] { boost::asio::post(executor, [transport] { transport->close(); }); });
 
-    auto session = std::make_shared<Session>();
-    session->transport = std::move(transport);
+    auto session = open_session(impl, std::move(transport), executor);
+    const SessionRegistration registered(*impl, session);
     // Binds an HttpServerTransport to this server while it runs, and leaves it unbound however the
     // run ends, so a transport that outlives the run does not dispatch into a server that is not
     // running.
@@ -240,8 +272,6 @@ Task<void> Server::Impl::run(std::shared_ptr<Impl> impl, std::shared_ptr<ITransp
             }
         }
     } unbinder{.transport = session->transport};
-    session->memory_transport = dynamic_cast<MemoryTransport*>(session->transport.get());
-    session->session_pipe = dynamic_cast<detail::SessionPipe*>(session->transport.get());
     // HttpServerTransport is the one transport that can end a session (on HTTP DELETE) and start a
     // new one while run() keeps reading from it, so its count of ended sessions tells a new client
     // apart from the one that initialized. Other transports never end a session this way. A
@@ -261,70 +291,47 @@ Task<void> Server::Impl::run(std::shared_ptr<Impl> impl, std::shared_ptr<ITransp
                                 .dispatch_executor = executor,
                             });
     }
+    auto strand = *session->strand;
+    // The read loop and teardown both own session state, so run both on the session strand.
+    co_await mcp::detail::spawn_awaitable(strand, impl->run_session(std::move(session)));
+}
+
+std::shared_ptr<Server::Session> Server::Impl::open_session(
+    const std::shared_ptr<Impl>& impl, std::shared_ptr<ITransport> transport,
+    const boost::asio::any_io_executor& executor) {
+    impl->serving.store(true, std::memory_order_release);
+    auto session = std::make_shared<Session>();
+    session->transport = std::move(transport);
+    session->memory_transport = dynamic_cast<MemoryTransport*>(session->transport.get());
     session->strand =
         std::make_unique<boost::asio::any_io_executor>(detail::make_strand_executor(executor));
     session->writer =
         std::make_shared<detail::SerializedTransportWriter>(session->transport, *session->strand);
     session->drain_timer = std::make_shared<boost::asio::steady_timer>(*session->strand);
     session->drain_timer->expires_at(std::chrono::steady_clock::time_point::max());
-    auto strand = *session->strand;
-    // The read loop and teardown both own session state, so run both on the session strand.
-    co_await mcp::detail::spawn_awaitable(strand, impl->run_session(std::move(session)));
-}
-
-Task<void> Server::Impl::run_session(std::shared_ptr<Session> new_session) {
-    auto session = std::move(new_session);
     {
-        std::scoped_lock lock(session_mutex);
-        if (this->session) {
+        std::scoped_lock lock(impl->session_mutex);
+        if (impl->session) {
             throw std::runtime_error("Server already has an active session");
         }
-        this->session = session;
+        impl->session = session;
     }
-    // The end below unregisters the session. When the event loop is destroyed while this coroutine
-    // waits, as run_stdio() and run_http() destroy theirs once the shutdown deadline passes, the
-    // session is unregistered here instead, so that ~Server does not reach the destroyed loop.
-    class Unregister {
-       public:
-        Unregister(Impl& impl, const std::shared_ptr<Session>& session)
-            : impl_(impl), session_(session) {}
-        Unregister(const Unregister&) = delete;
-        Unregister& operator=(const Unregister&) = delete;
-        Unregister(Unregister&&) = delete;
-        Unregister& operator=(Unregister&&) = delete;
-        ~Unregister() {
-            {
-                std::scoped_lock lock(impl_.session_mutex);
-                if (impl_.session != session_) {
-                    return;
-                }
-            }
-            // Before the Server is free for another run, whose session the report would end.
-            impl_.report_session_end();
-            std::scoped_lock lock(impl_.session_mutex);
-            if (impl_.session == session_) {
-                impl_.session.reset();
-            }
-        }
 
-       private:
-        Impl& impl_;
-        const std::shared_ptr<Session>& session_;
-    };
-    const Unregister unregister(*this, session);
-
-    lifecycle.store(Impl::LifecycleState::eUninitialized, std::memory_order_relaxed);
-    shutdown_requested.store(false, std::memory_order_relaxed);
+    impl->lifecycle.store(Impl::LifecycleState::eUninitialized, std::memory_order_relaxed);
+    impl->shutdown_requested.store(false, std::memory_order_relaxed);
     // The next client on a reused Server starts from the default, not from what the last one chose.
-    log_level.store(g_default_log_level, std::memory_order_relaxed);
+    impl->log_level.store(g_default_log_level, std::memory_order_relaxed);
     {
-        std::scoped_lock lock(client_capabilities_mutex);
-        negotiated_version.clear();
-        client_capabilities = nlohmann::json::object();
-        declared_client_capabilities.reset();
-        session_key = 0;
+        std::scoped_lock lock(impl->client_capabilities_mutex);
+        impl->negotiated_version.clear();
+        impl->client_capabilities = nlohmann::json::object();
+        impl->declared_client_capabilities.reset();
+        impl->session_key = 0;
     }
+    return session;
+}
 
+Task<void> Server::Impl::run_session(std::shared_ptr<Session> session) {
     co_await read_session(session);
     co_await end_session(session);
 }
@@ -343,13 +350,6 @@ Task<void> Server::Impl::read_session(std::shared_ptr<Session> session) {
                         break;
                     }
                     json_msg = std::move(*message);
-                } else if (session->session_pipe != nullptr) {
-                    auto message = co_await session->session_pipe->next_message();
-                    if (!message) {
-                        break;
-                    }
-                    json_msg = std::move(*message);
-                    principal = session->session_pipe->principal();
                 } else {
                     auto incoming = co_await session->transport->read_incoming();
                     json_msg = detail::parse_peer_json(incoming.message);
@@ -375,31 +375,68 @@ Task<void> Server::Impl::read_session(std::shared_ptr<Session> session) {
                 co_await handle_past_limit(*session, std::move(json_msg), std::move(principal));
                 continue;
             }
-            session->active_dispatches.fetch_add(1, std::memory_order_relaxed);
-            session->active_dispatch_bytes.fetch_add(message_bytes, std::memory_order_relaxed);
-            boost::asio::co_spawn(
-                *session->strand,
-                [impl = shared_from_this(), session, message_bytes, json_msg = std::move(json_msg),
-                 principal = std::move(principal)]() mutable -> boost::asio::awaitable<void> {
-                    try {
-                        co_await impl->dispatch_on_strand(std::move(json_msg), std::move(principal));
-                    } catch (...) {
-                        // A failed request must not terminate the detached dispatcher.
-                    }
-
-                    session->active_dispatch_bytes.fetch_sub(message_bytes, std::memory_order_relaxed);
-                    const auto remaining =
-                        session->active_dispatches.fetch_sub(1, std::memory_order_acq_rel) - 1;
-                    if (remaining == 0 && session->stopping.load(std::memory_order_acquire)) {
-                        session->drain_timer->expires_at(std::chrono::steady_clock::now());
-                    }
-                    co_return;
-                },
-                boost::asio::detached);
+            start_dispatch(session, std::move(json_msg), std::move(principal), message_bytes);
         }
     } catch (const std::exception&) {
         // Closing a transport is the normal way to stop a session.
     }
+}
+
+void Server::Impl::accept_message(const std::shared_ptr<Session>& session, nlohmann::json json_msg,
+                                  std::shared_ptr<const std::string> principal) {
+    if (session->stopping.load(std::memory_order_acquire)) {
+        return;
+    }
+    const std::size_t message_bytes = detail::json_memory_cost(json_msg);
+    if (!session_is_full(*session, message_bytes)) {
+        start_dispatch(session, std::move(json_msg), std::move(principal), message_bytes);
+        return;
+    }
+    // Nothing waits for the next message here, so the refusal is not awaited either.
+    boost::asio::co_spawn(
+        *session->strand,
+        [impl = shared_from_this(), session, json_msg = std::move(json_msg),
+         principal = std::move(principal)]() mutable -> boost::asio::awaitable<void> {
+            try {
+                co_await impl->handle_past_limit(*session, std::move(json_msg), std::move(principal));
+            } catch (const std::exception&) {
+                // The answer could not be written: the session is ending.
+            }
+        },
+        boost::asio::detached);
+}
+
+void Server::Impl::start_dispatch(const std::shared_ptr<Session>& session, nlohmann::json json_msg,
+                                  std::shared_ptr<const std::string> principal,
+                                  std::size_t message_bytes) {
+    session->active_dispatches.fetch_add(1, std::memory_order_relaxed);
+    session->active_dispatch_bytes.fetch_add(message_bytes, std::memory_order_relaxed);
+    boost::asio::co_spawn(
+        *session->strand,
+        [impl = shared_from_this(), session, message_bytes, json_msg = std::move(json_msg),
+         principal = std::move(principal)]() mutable -> boost::asio::awaitable<void> {
+            try {
+                co_await impl->dispatch_on_strand(std::move(json_msg), std::move(principal));
+            } catch (...) {
+                // A failed request must not terminate the detached dispatcher.
+            }
+
+            session->active_dispatch_bytes.fetch_sub(message_bytes, std::memory_order_relaxed);
+            const auto remaining =
+                session->active_dispatches.fetch_sub(1, std::memory_order_acq_rel) - 1;
+            if (remaining == 0 && session->stopping.load(std::memory_order_acquire)) {
+                session->drain_timer->expires_at(std::chrono::steady_clock::now());
+            }
+            co_return;
+        },
+        boost::asio::detached);
+}
+
+Task<void> Server::Impl::end_pushed_session(std::shared_ptr<Impl> impl,
+                                            std::shared_ptr<Session> session,
+                                            std::unique_ptr<Server> /*server*/) {
+    const SessionRegistration registered(*impl, session);
+    co_await impl->end_session(session);
 }
 
 Task<void> Server::Impl::handle_past_limit(Session& session, nlohmann::json json_msg,
@@ -890,5 +927,40 @@ Task<void> Server::Impl::notify_resource_updated_on_strand(std::shared_ptr<Sessi
     auto wire = std::make_shared<const std::string>(mcp::detail::dump_json(json_msg));
     co_await write_unrelated(session->transport, *session->writer, std::move(wire));
 }
+
+namespace detail {
+
+PushedSession::PushedSession(std::unique_ptr<Server> server, std::shared_ptr<ITransport> transport,
+                             const boost::asio::any_io_executor& strand)
+    : server_(std::move(server)),
+      impl_(server_->impl_),
+      session_(Server::Impl::open_session(server_->impl_, std::move(transport), strand)) {}
+
+void PushedSession::push(nlohmann::json message, std::shared_ptr<const std::string> principal) const {
+    auto impl = impl_.lock();
+    auto session = session_.lock();
+    if (!impl || !session) {
+        return;
+    }
+    auto strand = *session->strand;
+    boost::asio::post(
+        strand, [impl = std::move(impl), session = std::move(session), message = std::move(message),
+                 principal = std::move(principal)]() mutable {
+            impl->accept_message(session, std::move(message), std::move(principal));
+        });
+}
+
+void PushedSession::end() {
+    // The Server keeps both alive: the implementation, and the session registered with it.
+    auto impl = server_->impl_;
+    auto session = session_.lock();
+    auto strand = *session->strand;
+    boost::asio::co_spawn(
+        strand,
+        Server::Impl::end_pushed_session(std::move(impl), std::move(session), std::move(server_)),
+        boost::asio::detached);
+}
+
+}  // namespace detail
 
 }  // namespace mcp

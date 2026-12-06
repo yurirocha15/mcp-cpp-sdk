@@ -56,7 +56,6 @@ class LegacySseSession {
     const std::string principal;
 
     std::shared_ptr<SessionPipe> pipe;
-    boost::asio::any_io_executor server_strand;
 
     /// Queues a message for the stream. Dropped once the session has ended.
     void push(std::string message);
@@ -148,13 +147,13 @@ class LegacySseSessions {
         std::shared_ptr<StreamCounters> counters;
     };
 
-    /// Opens a session whose Server runs on a strand of @p executor of its own. Null when the table
-    /// holds @p limits.max_sessions sessions, or once closed.
+    /// Opens a session served by @p server on a strand of @p executor of its own. Null when the
+    /// table holds @p limits.max_sessions sessions, or once closed.
+    /// @throws std::runtime_error When @p server already has a session.
     std::shared_ptr<LegacySseSession> open(const boost::asio::any_io_executor& executor,
                                            const boost::asio::any_io_executor& stream_executor,
-                                           std::string principal, const Limits& limits);
-
-    static void start(const std::shared_ptr<LegacySseSession>& session, std::unique_ptr<Server> server);
+                                           std::string principal, const Limits& limits,
+                                           std::unique_ptr<Server> server);
 
     [[nodiscard]] std::shared_ptr<LegacySseSession> find(const std::string& id) const;
 

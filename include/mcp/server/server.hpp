@@ -48,6 +48,8 @@ namespace mcp {
 class StreamableHttpSessionManager;
 
 namespace detail {
+class DeprecationReporter;
+class PushedSession;
 class RunControl;
 }  // namespace detail
 
@@ -1268,10 +1270,11 @@ class MCP_API Server {
 
     friend class SyncServer;
     friend class StreamableHttpSessionManager;
+    friend class detail::PushedSession;
 
-    /// Reports @p feature to this server's deprecation handler, once for the servers sharing its
-    /// registry.
-    void report_deprecated(DeprecatedFeature feature) const;
+    /// Reports each deprecated feature to this server's deprecation handler, once for the servers
+    /// sharing its registry.
+    [[nodiscard]] std::shared_ptr<detail::DeprecationReporter> deprecation_reporter() const;
 
     /// The runs of this server in progress, which the run forms register with.
     [[nodiscard]] std::shared_ptr<detail::RunControl> run_control() const;

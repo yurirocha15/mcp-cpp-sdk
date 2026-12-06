@@ -8,6 +8,7 @@
 #include "mcp/transport/http_beast.hpp"
 #include "mcp/transport/http_client.hpp"
 #include "mcp/transport/http_session_manager.hpp"
+#include "mcp/transport/memory.hpp"
 #include "support/spawn.hpp"
 
 #include <gtest/gtest.h>
@@ -751,6 +752,43 @@ TEST_F(SessionManagerTest, InitializeCreatesSession) {
     EXPECT_TRUE(body.contains("result"));
     EXPECT_EQ(body["result"]["protocolVersion"],
               std::string(mcp::constants::protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+}
+
+// A Server that already serves a session cannot serve another; the initialize fails at once.
+TEST_F(SessionManagerTest, AFactoryServerThatServesASessionFailsTheInitialize) {
+    const unsigned short port = 19911;
+    auto busy = std::make_unique<mcp::Server>("busy", "1.0.0");
+    auto [client_end, server_end] = mcp::make_memory_transport_pair(io_ctx_.get_executor());
+    mcp_test::spawn_detached(io_ctx_, busy->run(server_end, io_ctx_.get_executor()));
+    mcp::StreamableHttpSessionManager manager(
+        io_ctx_.get_executor(), "127.0.0.1", port,
+        [&busy](const mcp::Executor&) -> std::unique_ptr<mcp::Server> { return std::move(busy); });
+    mcp_test::spawn_detached(io_ctx_, manager.listen());
+
+    bool timed_out = false;
+    asio::steady_timer watchdog(io_ctx_.get_executor(), g_hang_guard);
+    watchdog.async_wait([&](const boost::system::error_code& error) {
+        if (!error) {
+            timed_out = true;
+            manager.close();
+        }
+    });
+
+    bool answered = false;
+    mcp_test::spawn_detached(io_ctx_, [&]() -> mcp::Task<void> {
+        try {
+            answered = (co_await do_initialize(io_ctx_.get_executor(), port)).status == 200;
+        } catch (const boost::system::system_error&) {
+            // The connection closed without an answer.
+        }
+        watchdog.cancel();
+        manager.close();
+        client_end->close();
+    });
+    io_ctx_.run();
+
+    EXPECT_FALSE(timed_out);
+    EXPECT_FALSE(answered);
 }
 
 TEST_F(SessionManagerTest, InitializeNegotiatesOlderSupportedProtocolVersion) {

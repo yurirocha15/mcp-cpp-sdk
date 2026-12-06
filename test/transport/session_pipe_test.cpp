@@ -1,6 +1,7 @@
 #include "mcp/detail/transport/session_pipe.hpp"
 #include "mcp/core/async.hpp"
 #include "mcp/detail/async/strand_executor.hpp"
+#include "mcp/server/server.hpp"
 #include "mcp/transport/transport.hpp"
 #include "support/spawn.hpp"
 
@@ -14,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -37,8 +39,8 @@ class SessionPipeTest : public ::testing::Test {
     boost::asio::any_io_executor strand_{mcp::detail::make_strand_executor(io_.get_executor())};
     std::vector<Routed> routed_;
     int closes_{0};
+    int sessions_ended_{0};
     std::shared_ptr<mcp::detail::SessionPipe> pipe_{std::make_shared<mcp::detail::SessionPipe>(
-        strand_,
         [this](std::string message, const std::string* related_request) {
             routed_.push_back({std::move(message), related_request != nullptr
                                                        ? std::optional<std::string>(*related_request)
@@ -46,65 +48,75 @@ class SessionPipeTest : public ::testing::Test {
         },
         [this] { ++closes_; })};
 
-    /// Reads from the pipe on its strand until it ends, collecting what it reads.
-    void read_all(std::vector<json>& read) {
-        mcp_test::spawn_detached(strand_, [this, &read]() -> mcp::Task<void> {
-            while (auto message = co_await pipe_->next_message()) {
-                read.push_back(std::move(*message));
-            }
-        });
+    /// Serves the pipe with a Server that counts the ends of its sessions. A test that serves
+    /// closes the pipe, which ends the session and destroys the Server.
+    void serve() {
+        auto server = std::make_unique<mcp::Server>("session-pipe-test", "1.0.0");
+        server->on_session_end([this](std::uint64_t) { ++sessions_ended_; });
+        pipe_->serve(std::move(server), strand_);
+    }
+
+    /// Runs the loop until the session has nothing left to do.
+    void run_until_idle() {
+        io_.restart();
+        io_.run();
+    }
+
+    /// The ids of the answers routed so far, in order.
+    [[nodiscard]] std::vector<int> answered() const {
+        std::vector<int> ids;
+        for (const auto& routed : routed_) {
+            ids.push_back(json::parse(routed.message).at("id").get<int>());
+        }
+        return ids;
     }
 };
 
+json ping(int id) { return json{{"jsonrpc", "2.0"}, {"id", id}, {"method", "ping"}}; }
+
 }  // namespace
 
-TEST_F(SessionPipeTest, MessagesDeliveredBeforeTheReaderWaitsAreReadInOrder) {
-    pipe_->deliver(json{{"n", 1}});
-    pipe_->deliver(json{{"n", 2}});
+TEST_F(SessionPipeTest, MessagesDeliveredTogetherAreTakenInOrder) {
+    serve();
+    for (int id = 1; id <= 3; ++id) {
+        pipe_->deliver(ping(id));
+    }
+    run_until_idle();
+    EXPECT_EQ(answered(), (std::vector<int>{1, 2, 3}));
     pipe_->close();
-    std::vector<json> read;
-    read_all(read);
-    io_.run();
-    ASSERT_EQ(read.size(), 2U);
-    EXPECT_EQ(read[0]["n"], 1);
-    EXPECT_EQ(read[1]["n"], 2);
+    run_until_idle();
 }
 
-TEST_F(SessionPipeTest, DeliveryWakesAWaitingReader) {
-    std::vector<json> read;
-    read_all(read);
-    mcp_test::spawn_detached(io_.get_executor(), [this, &read]() -> mcp::Task<void> {
-        // The reader is waiting by the time each message comes.
-        boost::asio::steady_timer pause(io_.get_executor());
-        for (int n = 1; n <= 3; ++n) {
-            pause.expires_after(std::chrono::milliseconds(5));
-            co_await pause.async_wait(boost::asio::use_awaitable);
-            EXPECT_EQ(read.size(), static_cast<std::size_t>(n - 1));
-            pipe_->deliver(json{{"n", n}});
-        }
-        pause.expires_after(std::chrono::milliseconds(5));
-        co_await pause.async_wait(boost::asio::use_awaitable);
-        pipe_->close();
-    });
-    io_.run();
-    ASSERT_EQ(read.size(), 3U);
-    EXPECT_EQ(read[2]["n"], 3);
+TEST_F(SessionPipeTest, AMessageDeliveredToAnIdleSessionIsTaken) {
+    serve();
+    for (int id = 1; id <= 3; ++id) {
+        pipe_->deliver(ping(id));
+        run_until_idle();
+        EXPECT_EQ(answered().size(), static_cast<std::size_t>(id));
+    }
+    pipe_->close();
+    run_until_idle();
 }
 
-TEST_F(SessionPipeTest, CloseEndsTheReaderAfterWhatWasDeliveredAndRefusesMore) {
-    pipe_->deliver(json{{"n", 1}});
+// The initialize delivered before close() begins the session that close() ends.
+TEST_F(SessionPipeTest, CloseEndsTheSessionAfterWhatWasDeliveredAndRefusesMore) {
+    serve();
+    pipe_->deliver(json{{"jsonrpc", "2.0"},
+                        {"id", 1},
+                        {"method", "initialize"},
+                        {"params",
+                         {{"protocolVersion", "2025-11-25"},
+                          {"capabilities", json::object()},
+                          {"clientInfo", {{"name", "client"}, {"version", "1.0.0"}}}}}});
     pipe_->close();
     try {
-        pipe_->deliver(json{{"n", 2}});
+        pipe_->deliver(ping(2));
         ADD_FAILURE() << "deliver() accepted a message after close()";
     } catch (const mcp::TransportError& error) {
         EXPECT_EQ(error.kind(), mcp::TransportError::Kind::eClosed);
     }
-    std::vector<json> read;
-    read_all(read);
-    io_.run();
-    ASSERT_EQ(read.size(), 1U);
-    EXPECT_EQ(read[0]["n"], 1);
+    run_until_idle();
+    EXPECT_EQ(sessions_ended_, 1);
 }
 
 TEST_F(SessionPipeTest, WritesReachTheRouterInOrderWithTheirRequest) {
@@ -150,7 +162,6 @@ class GatedSessionPipeTest : public ::testing::Test {
     int gate_entries_{0};
     std::vector<std::string> routed_;
     std::shared_ptr<mcp::detail::SessionPipe> pipe_{std::make_shared<mcp::detail::SessionPipe>(
-        strand_,
         [this](std::string message, const std::string*) {
             routed_.push_back(std::move(message));
             arrival_signal_.cancel();
