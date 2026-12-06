@@ -170,8 +170,8 @@ polling loop or opening a file watch) when a client expresses interest.
 
 .. literalinclude:: ../../examples/features/legacy_protocols.cpp
    :language: cpp
-   :start-after: auto unsubscribed = std::make_shared<std::vector<std::string>>();
-   :end-before: auto transport = start_server(server, executor);
+   :start-after: docs-begin: legacy-subscription-callbacks
+   :end-before: docs-end: legacy-subscription-callbacks
    :dedent: 4
    :linenos:
    :caption: Handling resource subscriptions and unsubscriptions.

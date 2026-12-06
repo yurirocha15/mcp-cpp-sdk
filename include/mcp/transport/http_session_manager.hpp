@@ -175,19 +175,22 @@ class MCP_API StreamableHttpSessionManager {
     void set_allowed_hosts(const std::vector<std::string>& hosts);
 
     /**
-     * @brief Accept connections over TLS with these settings, before listen() starts; see
-     * HttpServerTransport::set_tls().
+     * @brief Accept connections over TLS with these settings; see HttpServerTransport::set_tls().
      *
-     * @throws TlsConfigError If the options cannot be used.
-     * @throws std::logic_error If listen() has already been called or the manager is closed.
+     * While the manager listens over TLS, a call replaces the settings for the connections
+     * accepted from then on, such as to serve a renewed certificate; open connections keep theirs.
+     *
+     * @throws TlsConfigError If the options cannot be used; the settings in use stay.
+     * @throws std::logic_error If the manager is closed, or it listens over plain TCP.
      */
     void set_tls(const TlsServerOptions& options);
 
     /**
-     * @brief Accept connections over TLS with a context created before. A null context serves
-     * plain TCP again.
+     * @brief Accept connections over TLS with a context created before; see set_tls(). A null
+     * context serves plain TCP again, before listen() only.
      *
-     * @throws std::logic_error If listen() has already been called or the manager is closed.
+     * @throws std::logic_error If the manager is closed, or it listens and the call would switch
+     *         between TLS and plain TCP.
      */
     void set_tls(std::shared_ptr<const TlsServerContext> context);
 

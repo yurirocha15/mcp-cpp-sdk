@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace mcp {
 
@@ -35,7 +36,7 @@ struct StdioSessionOptions {
     std::function<Task<void>(Client&, const ConnectResult&)> on_connected;
     /// Runs when a restart does not succeed: the last start failed, or the policy allows no more.
     /// The text says why. The session then has no running server.
-    std::function<void(const std::string&)> on_restart_failed;
+    std::function<void(std::string_view reason)> on_restart_failed;
 };
 
 /**

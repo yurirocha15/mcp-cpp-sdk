@@ -236,9 +236,14 @@ struct RestartingStdioTransport::State {
         return true;
     }
 
-    /// Waits until a process is ready for the client's messages, or the transport is closed.
-    static Task<void> wait_until_ready(std::shared_ptr<State> self) {
-        while (!self->ready && !self->closed.load(std::memory_order_acquire)) {
+    /// Waits until a process is ready for the client's messages, or the transport is closed. For a
+    /// request, a process that has exited is not, although the read side may not have seen its end
+    /// yet, as when StdioProcessOptions::on_exit makes a request. An answer or a notification does
+    /// not wait for that: the client may stop reading until its answers are written, and only the
+    /// read side starts the next process.
+    static Task<void> wait_until_ready(std::shared_ptr<State> self, bool request) {
+        while ((!self->ready || (request && self->current->exit_status())) &&
+               !self->closed.load(std::memory_order_acquire)) {
             boost::system::error_code ignored;
             co_await self->ready_wake.async_wait(
                 boost::asio::redirect_error(boost::asio::use_awaitable, ignored));
@@ -246,7 +251,9 @@ struct RestartingStdioTransport::State {
     }
 
     static Task<void> write(std::shared_ptr<State> self, std::shared_ptr<std::string> message) {
-        co_await wait_until_ready(self);
+        const auto scanned = scan_jsonrpc_envelope(*message);
+        co_await wait_until_ready(
+            self, scanned && !scanned->method.empty() && !canonical_id(scanned->id).empty());
         if (self->closed.load(std::memory_order_acquire)) {
             throw TransportError(TransportError::Kind::eClosed, "transport closed");
         }

@@ -180,8 +180,7 @@ class MCP_API Client {
      * @throws McpError If the peer returns an error response or the request times out.
      */
     // [gcc11-sso: string_view]
-    Task<nlohmann::json> send_request(std::string_view method,
-                                      const std::optional<nlohmann::json>& params,
+    Task<nlohmann::json> send_request(std::string_view method, std::optional<nlohmann::json> params,
                                       const RequestOptions& request_options = {});
 
     /**
@@ -237,6 +236,16 @@ class MCP_API Client {
 
     /// @brief Close the client, stopping the read loop and releasing resources.
     void close();
+
+    /**
+     * @brief Whether the client is closed for good and takes no more requests.
+     *
+     * @details It becomes true when close() is called, connect() fails or reading from the
+     * transport ends, and stays true. A request fails with mcp::constants::jsonrpc::g_CONNECTION_CLOSED
+     * then, and also when one exchange fails while the client stays open, such as one HTTP request.
+     * Safe from any thread.
+     */
+    [[nodiscard]] bool is_closed() const noexcept;
 
     /**
      * @brief Call a tool on the server.
@@ -430,7 +439,7 @@ class MCP_API Client {
      * callback that on_notification() registers for them. Fails with McpError
      * (mcp::constants::jsonrpc::g_METHOD_NOT_FOUND) without sending anything in a modern session,
      * where RequestOptions::log_level sets the level of each request. The first call reports
-     * Logging, see ClientOptions::deprecation_handler.
+     * Logging, see ClientOptions::on_deprecation.
      *
      * @param level The least severe level the server sends.
      * @param request_options Per-request options, such as a deadline or a CancellationToken.
@@ -465,35 +474,35 @@ class MCP_API Client {
     Task<void> cancel(const RequestId& request_id,
                       const std::optional<std::string>& reason = std::nullopt);
 
-    /// @brief Type for notification callback: receives the notification params JSON.
-    using NotificationCallback = std::function<void(const nlohmann::json&)>;
+    /// @brief Handles a notification: receives its params JSON.
+    using NotificationHandler = std::function<void(const nlohmann::json&)>;
 
     /// @brief Type for request handler: receives params JSON, returns result JSON.
     using RequestHandler = std::function<Task<nlohmann::json>(const nlohmann::json&)>;
 
     /**
-     * @brief Register a callback for incoming notifications from the server.
+     * @brief Register a handler for incoming notifications from the server.
      *
      * @details When the server sends a notification with the given method,
-     * the callback is invoked with the notification's params JSON.
+     * the handler is invoked with the notification's params JSON.
      *
      * @param method The notification method to listen for (e.g. "notifications/progress").
-     * @param callback The callback to invoke when the notification arrives.
+     * @param handler The handler to invoke when the notification arrives.
      */
-    void on_notification(const std::string& method, NotificationCallback callback);
+    void on_notification(const std::string& method, NotificationHandler handler);
 
-    /// @brief Callback invoked for a deserialized progress notification.
-    using ProgressCallback = std::function<void(const ProgressNotificationParams&)>;
+    /// @brief Handles a deserialized progress notification.
+    using ProgressHandler = std::function<void(const ProgressNotificationParams&)>;
 
     /**
-     * @brief Register a callback for progress notifications.
+     * @brief Register a handler for progress notifications.
      *
      * @details A notification whose token belongs to a request in flight with
-     * RequestOptions::on_progress set goes to that request's callback instead.
+     * RequestOptions::on_progress set goes to that request's handler instead.
      *
-     * @param callback The callback invoked when a notifications/progress message arrives.
+     * @param handler The handler invoked when a notifications/progress message arrives.
      */
-    void on_progress(ProgressCallback callback);
+    void on_progress(ProgressHandler handler);
 
     /**
      * @brief Register a handler for incoming requests from the server (reverse RPC).
@@ -507,6 +516,9 @@ class MCP_API Client {
      */
     void on_request(const std::string& method, RequestHandler handler);
 
+    /// @brief Answers an elicitation request from the server.
+    using ElicitationHandler = std::function<Task<ElicitResult>(const ElicitRequestParams&)>;
+
     /**
      * @brief Register a handler for incoming elicitation requests from the server.
      *
@@ -516,25 +528,28 @@ class MCP_API Client {
      *
      * @param handler Async handler: receives ElicitRequestParams, returns ElicitResult.
      */
-    void on_elicitation(std::function<Task<ElicitResult>(const ElicitRequestParams&)> handler);
+    void on_elicitation(ElicitationHandler handler);
 
-    /// @brief Callback invoked when the server says a URL-mode elicitation has completed.
-    using ElicitationCompleteCallback =
+    /// @brief Handles the server's word that a URL-mode elicitation has completed.
+    using ElicitationCompleteHandler =
         std::function<void(const ElicitationCompleteNotificationParams&)>;
 
     /**
-     * @brief Register a callback for `notifications/elicitation/complete` (2025-11-25).
+     * @brief Register a handler for `notifications/elicitation/complete` (2025-11-25).
      *
-     * @details The callback runs once for each URL-mode elicitation the server sent, to the handler
+     * @details The handler runs once for each URL-mode elicitation the server sent, to the handler
      * of on_elicitation() or in a mcp::constants::jsonrpc::g_URL_ELICITATION_REQUIRED error (see
      * url_elicitations_required()), when the server says it has completed. A notification naming an
      * id the client did not receive, or one it was already told of, is ignored. The client
-     * remembers the ids of the last 1024 URL-mode elicitations. Registering replaces a callback
+     * remembers the ids of the last 1024 URL-mode elicitations. Registering replaces a handler
      * that on_notification() set for this method.
      *
-     * @param callback Receives the notification's parameters.
+     * @param handler Receives the notification's parameters.
      */
-    void on_elicitation_complete(ElicitationCompleteCallback callback);
+    void on_elicitation_complete(ElicitationCompleteHandler handler);
+
+    /// @brief Answers a sampling request from the server.
+    using SamplingHandler = std::function<Task<CreateMessageResult>(const CreateMessageRequestParams&)>;
 
     /**
      * @brief Register a handler for sampling requests from the server.
@@ -554,8 +569,7 @@ class MCP_API Client {
         "SEP-2577: Sampling is deprecated since protocol revision 2026-07-28; earliest "
         "removal: first revision released on or after 2027-07-28; integrate directly with "
         "LLM provider APIs")
-    void on_sampling(
-        std::function<Task<CreateMessageResult>(const CreateMessageRequestParams&)> handler);
+    void on_sampling(SamplingHandler handler);
 
     /**
      * @brief Set static roots and auto-register the roots/list handler.
@@ -576,6 +590,9 @@ class MCP_API Client {
         "through tool parameters, resource URIs or server configuration")
     void set_roots(const std::vector<Root>& roots, bool notify = false);
 
+    /// @brief Answers a roots/list request from the server.
+    using RootsListHandler = std::function<Task<ListRootsResult>(const nlohmann::json&)>;
+
     /**
      * @brief Register a dynamic handler for roots/list requests.
      *
@@ -587,7 +604,7 @@ class MCP_API Client {
         "SEP-2577: Roots is deprecated since protocol revision 2026-07-28; earliest "
         "removal: first revision released on or after 2027-07-28; pass directories or files "
         "through tool parameters, resource URIs or server configuration")
-    void on_roots_list(std::function<Task<ListRootsResult>(const nlohmann::json&)> handler);
+    void on_roots_list(RootsListHandler handler);
 
    private:
     friend class SyncClient;

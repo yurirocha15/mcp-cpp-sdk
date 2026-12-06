@@ -97,7 +97,9 @@ TEST_F(E2EFeaturesTest, SubscriptionsAndTheLogLevelReachTheServer) {
     capabilities.logging = nlohmann::json::object();
     mcp::Server server({"test-server", "1.0"}, capabilities);
     std::vector<std::string> subscribed;
-    server.on_subscribe([&subscribed](const std::string& uri) { subscribed.push_back(uri); });
+    server.on_subscribe([&subscribed](const mcp::Context& /*ctx*/, std::string_view uri) {
+        subscribed.emplace_back(uri);
+    });
 
     std::vector<std::string> updated;
     std::optional<mcp::LoggingLevel> level;

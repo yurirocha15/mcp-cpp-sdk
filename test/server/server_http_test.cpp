@@ -2,6 +2,7 @@
 #include "mcp/core/async.hpp"
 #include "mcp/core/runtime.hpp"
 #include "mcp/detail/signal.hpp"
+#include "mcp/server/request_error.hpp"
 #include "mcp/server/server.hpp"
 #include "mcp/server/url_elicitation.hpp"
 #include "mcp/transport/http_client.hpp"
@@ -701,6 +702,49 @@ TEST_F(ServerHttpTest, NotifyReachesEachLegacySession) {
     second.close();
     server_->stop();
     server_thread.join();
+}
+
+// A session of run_http() that its client deletes is reported ended, with the key its requests
+// carried, and not again when the server stops.
+TEST_F(ServerHttpTest, OnSessionEndReportsALegacySessionItsClientDeletes) {
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "session_key", "Answers with the session key", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& ctx, nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            co_return nlohmann::json{{"key", ctx.session_key()}};
+        });
+    std::mutex ended_mutex;
+    std::vector<std::uint64_t> ended;
+    server_->on_session_end([&](std::uint64_t session_key) {
+        const std::scoped_lock lock(ended_mutex);
+        ended.push_back(session_key);
+    });
+    const auto ended_keys = [&] {
+        const std::scoped_lock lock(ended_mutex);
+        return ended;
+    };
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0);
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto port = wait_for_port(*server_);
+
+    mcp::ClientOptions options;
+    options.protocol = mcp::ClientProtocol::legacy();
+    mcp::Client client(mcp::Endpoint::http("http://127.0.0.1:" + std::to_string(port) + "/mcp"),
+                       options);
+    client.sync().connect("client", "1.0");
+    const auto answer = client.sync().call_tool("session_key", nlohmann::json::object());
+    ASSERT_TRUE(answer.structuredContent.has_value());
+    const auto session_key = answer.structuredContent->at("key").get<std::uint64_t>();
+    ASSERT_NE(session_key, 0U);
+    client.close();
+
+    EXPECT_TRUE(eventually([&] { return !ended_keys().empty(); }));
+    server_->stop();
+    server_thread.join();
+    EXPECT_EQ(ended_keys(), std::vector<std::uint64_t>{session_key});
 }
 
 // notifications/elicitation/complete goes to the session that sent the elicitation: two clients of
@@ -2909,6 +2953,66 @@ TEST_F(ServerHttpTest, RunHttpPastTheDeadlineClosesThePortAndTheConnections) {
     release.set_value();
     client_thread.join();
     pool.join();
+}
+
+// A URL-mode elicitation the client did not declare is refused before its id is recorded, also from a
+// handler on the handler executor, so that another session can use the same id.
+TEST_F(ServerHttpTest, ARefusedUrlElicitationLeavesItsIdToAnotherSession) {
+    asio::thread_pool pool(1);
+    server_->set_handler_executor(pool.get_executor());
+    server_->add_tool<nlohmann::json, nlohmann::json>(
+        "sign_in", "Asks a URL-mode elicitation with the id flow", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& ctx, nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            mcp::ElicitRequestURLParams params;
+            params.message = "Please sign in";
+            params.url = "https://example.com/sign-in";
+            params.elicitationId = "flow";
+            nlohmann::json outcome;
+            try {
+                const auto answer = co_await ctx.elicit(params);
+                outcome = {{"action", nlohmann::json(answer.action)}};
+            } catch (const mcp::RequestError& error) {
+                outcome = {{"refused", error.code()}};
+            }
+            co_return outcome;
+        });
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0);
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    const auto endpoint =
+        mcp::Endpoint::http("http://127.0.0.1:" + std::to_string(wait_for_port(*server_)) + "/mcp");
+    mcp::ClientOptions options;
+    options.protocol = mcp::ClientProtocol::legacy();
+    mcp::Client form_only(endpoint, options);
+    mcp::Client with_url(endpoint, options);
+    for (auto* client : {&form_only, &with_url}) {
+        client->on_elicitation([](const mcp::ElicitRequestParams&) -> mcp::Task<mcp::ElicitResult> {
+            mcp::ElicitResult answer;
+            answer.action = mcp::ElicitAction::eAccept;
+            co_return answer;
+        });
+    }
+    // The handler alone declares form mode.
+    form_only.sync().connect("form-only", "1.0");
+    mcp::ClientCapabilities capabilities;
+    capabilities.elicitation = mcp::ClientCapabilities::ElicitationCapability{
+        .form = nlohmann::json::object(), .url = nlohmann::json::object()};
+    with_url.sync().connect(mcp::Implementation{"with-url", "1.0"}, capabilities);
+    const auto told = [](mcp::Client& client) {
+        return client.sync()
+            .call_tool("sign_in", nlohmann::json::object())
+            .structuredContent.value_or(nlohmann::json());
+    };
+
+    EXPECT_EQ(
+        told(form_only),
+        (nlohmann::json{{"refused", mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY}}));
+    EXPECT_EQ(told(with_url), (nlohmann::json{{"action", "accept"}}));
+    form_only.close();
+    with_url.close();
 }
 
 }  // namespace server_http_test

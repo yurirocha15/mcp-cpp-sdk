@@ -1364,7 +1364,7 @@ TEST(ClientEra, PerRequestLogLevelInMeta) {
 TEST(ClientEra, PerRequestLogLevelReportsTheLoggingDeprecationOnce) {
     std::vector<mcp::DeprecatedFeature> notices;
     auto options = auto_options();
-    options.deprecation_handler = [&notices](const mcp::DeprecationNotice& notice) {
+    options.on_deprecation = [&notices](const mcp::DeprecationNotice& notice) {
         notices.push_back(notice.feature);
     };
     Harness harness(std::move(options));

@@ -207,7 +207,7 @@ struct ClientOptions {
      * @details The first call to on_sampling(), set_roots() or on_roots_list(), and the first
      * modern request with RequestOptions::log_level set, report their feature once for the client.
      */
-    DeprecationHandler deprecation_handler;
+    DeprecationHandler on_deprecation;
 };
 
 }  // namespace mcp

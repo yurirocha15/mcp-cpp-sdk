@@ -7,7 +7,7 @@ namespace mcp {
 
 Task<nlohmann::json> Client::Impl::task_request(std::shared_ptr<Impl> state, std::string_view method,
                                                 nlohmann::json params, RequestOptions request_options) {
-    co_return co_await request(state, method, params, request_options, true);
+    co_return co_await request(state, method, std::move(params), request_options, true);
 }
 
 Task<DetailedTask> Client::Impl::task_state(std::shared_ptr<Impl> state, nlohmann::json params,
@@ -93,7 +93,7 @@ Task<CallToolResult> Client::Impl::call_tool_following(std::shared_ptr<Impl> sta
     }
     const auto route = route_progress(state, params, request_options);
     nlohmann::json reply =
-        co_await request(state, methods::g_TOOLS_CALL, params, request_options, true);
+        co_await request(state, methods::g_TOOLS_CALL, std::move(params), request_options, true);
     if (is_task_result(reply)) {
         nlohmann::json task_params = {{"taskId", nlohmann::json()}};
         try {
@@ -139,7 +139,7 @@ Task<std::variant<CallToolResult, TaskHandle>> Client::Impl::start_tool(
     }
     const auto route = route_progress(state, params, request_options);
     nlohmann::json reply =
-        co_await request(state, methods::g_TOOLS_CALL, params, request_options, true);
+        co_await request(state, methods::g_TOOLS_CALL, std::move(params), request_options, true);
     if (is_task_result(reply)) {
         try {
             co_return std::variant<CallToolResult, TaskHandle>(

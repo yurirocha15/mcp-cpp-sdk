@@ -255,7 +255,7 @@ done
 
 **Key APIs:**
 - `OAuthAuthorizationManager`
-- `AuthorizationCallback`
+- `AuthorizationHandler`
 - `MetadataFetchPolicy`
 - `OAuthClientTransport`
 - `make_auth_middleware()`
@@ -430,9 +430,10 @@ done
 **What it demonstrates:**
 - `run_http()` ending TLS itself, with the server's certificate chain and key read from PEM files
 - Mutual TLS: with `CLIENT_CA_FILE`, a client must show a certificate that authority issued
+- Renewal: once the certificate file changes, the connections accepted afterwards get the new certificate
 
 **Key APIs:**
-- `TlsServerOptions` / `StreamableHttpSessionManager::set_tls()`
+- `TlsServerOptions` / `StreamableHttpSessionManager::set_tls()`, also while listening
 
 **Run:** `./build/release/example-feature-tls-server [CERT_FILE KEY_FILE [CLIENT_CA_FILE]]`
 

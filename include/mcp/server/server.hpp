@@ -48,6 +48,8 @@ namespace mcp {
 class StreamableHttpSessionManager;
 
 namespace detail {
+class DeprecationReporter;
+class PushedSession;
 class RunControl;
 }  // namespace detail
 
@@ -421,11 +423,11 @@ class MCP_API Server {
     void use(Middleware mw);
 
     /**
-     * @brief Register a completion handler for completion/complete requests.
+     * @brief Register the provider that answers completion/complete requests.
      *
-     * @param handler The handler that provides completion results.
+     * @param provider Returns the completions for each request.
      */
-    void set_completion_provider(CompletionHandler handler);
+    void set_completion_provider(CompletionProvider provider);
 
     /**
      * @brief Set which checks apply to tool calls.
@@ -458,7 +460,7 @@ class MCP_API Server {
      *
      * @param handler Receives each notice; an empty handler restores standard error.
      */
-    void set_deprecation_handler(DeprecationHandler handler);
+    void on_deprecation(DeprecationHandler handler);
 
     /**
      * @brief Run tool, resource, prompt and extension method handlers on @p executor instead of
@@ -1084,22 +1086,54 @@ class MCP_API Server {
     /// @brief The number of subscriptions/listen streams currently open on this server.
     [[nodiscard]] std::size_t subscription_count() const;
 
-    /// @brief Callback invoked when a client subscribes to or unsubscribes from a resource URI.
-    using SubscriptionHandler = std::function<void(const std::string& uri)>;
+    /// @brief Handles a client's subscribe to or unsubscribe from a resource URI.
+    /// @details @p ctx is the request's; Context::session_key() names the session that sent it.
+    using SubscriptionHandler = std::function<void(const Context& ctx, std::string_view uri)>;
 
     /**
-     * @brief Register a callback invoked after a successful resource subscription.
+     * @brief Register a handler for each resources/subscribe, before the subscription is
+     *        recorded.
      *
-     * @param handler Callback receiving the subscribed resource URI.
+     * @details An exception it throws refuses the subscription: nothing is recorded, and the
+     * request is answered as a handler's exception is, a RequestError with its own code and data.
+     * It runs on the thread that serves the request.
+     *
+     * @param handler Receives the request's Context and the resource URI.
      */
-    void on_subscribe(const SubscriptionHandler& handler);
+    void on_subscribe(SubscriptionHandler handler);
 
     /**
-     * @brief Register a callback invoked after a successful resource unsubscription.
+     * @brief Register a handler for each resources/unsubscribe, before the subscription is
+     *        removed.
      *
-     * @param handler Callback receiving the unsubscribed resource URI.
+     * @details It runs whether or not the session held a subscription to the URI. An exception it
+     * throws answers the request as a handler's exception does and leaves the subscription. It runs
+     * on the thread that serves the request.
+     *
+     * @param handler Receives the request's Context and the resource URI.
      */
-    void on_unsubscribe(const SubscriptionHandler& handler);
+    void on_unsubscribe(SubscriptionHandler handler);
+
+    /// @brief Handles the end of a session, with the Context::session_key() of its requests.
+    using SessionEndHandler = std::function<void(std::uint64_t session_key)>;
+
+    /**
+     * @brief Register a callback for the end of each session that began with an initialize request.
+     *
+     * @details It runs once for each such session, however the session ends: its transport closes,
+     * its HTTP session is deleted or expires, the server stops, or the Server is destroyed. It runs
+     * on the thread that ends the session, once the requests the session was serving have ended,
+     * except in these cases. It runs at once when the session's teardown fails or the Server is
+     * destroyed. A server run on one HttpServerTransport reports a deleted session when the next
+     * one begins, or when it stops, while a request of that session may still run. When the
+     * session's event loop is destroyed first, it runs on the thread that destroys the loop: past
+     * the shutdown deadline, run_stdio() and run_http() destroy theirs on a thread of their own
+     * once the handlers on the set_handler_executor() executor have returned, after they returned
+     * themselves. 2026-07-28 requests belong to no session. An exception it throws is ignored.
+     *
+     * @param handler The callback; an empty one removes it.
+     */
+    void on_session_end(SessionEndHandler handler);
 
     /// @brief Callback invoked when a subscriptions/listen stream opens or closes.
     using ListenHandler = std::function<void(const ListenEvent&)>;
@@ -1118,26 +1152,30 @@ class MCP_API Server {
      */
     void on_listen(ListenHandler handler);
 
+    /// @brief Handles a client's notifications/roots/list_changed, with the Context::principal() of
+    /// the session that sent it.
+    using RootsListChangedHandler = std::function<void(std::string_view principal)>;
+
     /**
-     * @brief Register a callback for the notifications/roots/list_changed that clients send.
+     * @brief Register a handler for the notifications/roots/list_changed that clients send.
      *
      * @deprecated Protocol revision 2026-07-28 deprecates roots (SEP-2577); the specification may
      * remove it in the first revision released on or after 2027-07-28. See the Deprecations guide.
      *
      * @details A client that declared `roots.listChanged` sends the notification when its roots
      * change, in a session of 2025-11-25 or earlier; revision 2026-07-28 has no such notification.
-     * The callback receives the principal of the session that sent it, as Context::principal()
+     * The handler receives the principal of the session that sent it, as Context::principal()
      * gives it, once for each notification after the session is initialized. An exception it
      * throws is ignored. A handler that needs the new roots asks for them with
      * Context::request_roots().
      *
-     * @param handler The callback; an empty one removes it.
+     * @param handler The handler; an empty one removes it.
      */
     MCP_DEPRECATED(
         "SEP-2577: Roots is deprecated since protocol revision 2026-07-28; earliest "
         "removal: first revision released on or after 2027-07-28; pass directories or files "
         "through tool parameters, resource URIs or server configuration")
-    void on_roots_list_changed(std::function<void(std::string_view principal)> handler);
+    void on_roots_list_changed(RootsListChangedHandler handler);
 
     /**
      * @brief Get the currently active server log level.
@@ -1232,10 +1270,11 @@ class MCP_API Server {
 
     friend class SyncServer;
     friend class StreamableHttpSessionManager;
+    friend class detail::PushedSession;
 
-    /// Reports @p feature to this server's deprecation handler, once for the servers sharing its
-    /// registry.
-    void report_deprecated(DeprecatedFeature feature) const;
+    /// Reports each deprecated feature to this server's deprecation handler, once for the servers
+    /// sharing its registry.
+    [[nodiscard]] std::shared_ptr<detail::DeprecationReporter> deprecation_reporter() const;
 
     /// The runs of this server in progress, which the run forms register with.
     [[nodiscard]] std::shared_ptr<detail::RunControl> run_control() const;

@@ -356,6 +356,8 @@ jobs:
       with:
         files: build/sanitize/coverage.xml
         disable_search: true
+        # The report is gcovr's; without noop the uploader also runs gcov over the whole build.
+        plugins: noop
         # Pull requests from forks get no OIDC token; Codecov takes their upload without one.
         use_oidc: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) }}
         fail_ci_if_error: true

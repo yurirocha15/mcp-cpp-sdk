@@ -141,7 +141,8 @@ Task<nlohmann::json> Client::Impl::resume_input_required(std::shared_ptr<Impl> s
         if (request_state) {
             (*round_params)["requestState"] = *request_state;
         }
-        auto reply = co_await request_wire(state, *method, round_params, request_options, false);
+        auto reply =
+            co_await request_wire(state, *method, std::move(round_params), request_options, false);
         const auto type = reply.is_object() ? reply.find("resultType") : reply.end();
         if (!reply.is_object() || type == reply.end() || !type->is_string() ||
             *type != "input_required") {

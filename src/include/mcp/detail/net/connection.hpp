@@ -11,10 +11,16 @@
 #include <boost/beast/websocket/teardown.hpp>
 #include <boost/system/error_code.hpp>
 
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <utility>
 #include <variant>
+
+#ifndef _WIN32
+#include <sys/socket.h>
+#include <sys/types.h>
+#endif
 
 namespace mcp::detail {
 
@@ -164,6 +170,17 @@ inline bool closed_by_peer(Connection& connection) {
     if (!socket.is_open()) {
         return true;
     }
+#ifndef _WIN32
+    if (!connection.is_tls()) {
+        // A peek leaves the socket's blocking mode alone; changing it costs a system call each way.
+        char byte = 0;
+        ssize_t peeked = 0;
+        do {
+            peeked = ::recv(socket.native_handle(), &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+        } while (peeked < 0 && errno == EINTR);
+        return peeked >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK);
+    }
+#endif
     boost::system::error_code error;
     const bool was_non_blocking = socket.non_blocking();
     socket.non_blocking(true, error);

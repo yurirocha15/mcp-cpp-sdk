@@ -621,7 +621,7 @@ TEST(ClientSyncTest, ATaskIsDrivenThroughItsBlockingHandle) {
     mcp::TaskOptions tasks;
     tasks.store = std::make_shared<mcp::InMemoryTaskStore>();
     tasks.poll_interval = std::chrono::milliseconds(5);
-    tasks.warning_handler = [](const std::string&) {};
+    tasks.on_warning = [](std::string_view) {};
     server.enable_tasks(tasks);
     server.set_tool_task_mode("ask", mcp::ToolTaskMode::eAuto);
     server.set_tool_task_mode("cancellable", mcp::ToolTaskMode::eAuto);

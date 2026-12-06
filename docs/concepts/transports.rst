@@ -296,6 +296,15 @@ applies to every read, and a chunked body counts by its decoded size. The answer
 initialize are read whole, so for them the limit holds the body, an SSE answer's framing
 included. Through ``HttpEndpointOptions::configure`` it is set before the client connects.
 
+``set_custom_headers()`` adds headers of the application's own, such as an API key or a
+tracing header, to every request ``HttpClientTransport`` sends to the server: the POSTs, the
+GET event streams and the session's DELETE. A request keeps the headers set when it started.
+The headers the transport sets itself or that frame the message, such as ``Host``,
+``Accept`` and the ``Mcp-*`` headers, are refused; the API reference of
+``set_custom_headers()`` lists them. ``Authorization`` is allowed, but not together with a
+bearer token provider, which ``auth::OAuthClientTransport`` also installs.
+``LegacySseClientTransport::set_custom_headers()`` does the same for the HTTP+SSE transport.
+
 A request of protocol revision 2026-07-28 needs no session. ``HttpClientTransport``
 sends it as a POST of its own, with the ``MCP-Protocol-Version``, ``Mcp-Method``
 and ``Mcp-Name`` headers (and ``Mcp-Param-*`` headers for tools that ask for

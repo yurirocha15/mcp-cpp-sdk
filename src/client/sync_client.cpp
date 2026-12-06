@@ -58,11 +58,10 @@ ConnectResult SyncClient::connect(const Implementation& client_info,
         client_->impl_->blocking_loop, [&] { return client_->connect(client_info, capabilities); });
 }
 
-nlohmann::json SyncClient::send_request(std::string_view method,
-                                        const std::optional<nlohmann::json>& params,
+nlohmann::json SyncClient::send_request(std::string_view method, std::optional<nlohmann::json> params,
                                         const RequestOptions& request_options) {
     return detail::run_blocking<nlohmann::json>(client_->impl_->blocking_loop, [&] {
-        return client_->send_request(method, params, request_options);
+        return client_->send_request(method, std::move(params), request_options);
     });
 }
 

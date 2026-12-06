@@ -280,7 +280,8 @@ inline constexpr int g_TIMEOUT_SECONDS = 30;
 /// The default of HttpClientTransport::set_response_timeout().
 inline constexpr std::chrono::milliseconds g_DEFAULT_RESPONSE_TIMEOUT = std::chrono::minutes(10);
 
-/// The buffer a response body is read into, a part at a time.
+/// How much of a response one read takes: the room made in the read buffer first, without which
+/// Beast reads 512 bytes at a time, and the size of the parts a body is copied out in.
 inline constexpr std::size_t g_READ_CHUNK_BYTES = 8192;
 
 /// First status code of an error response (400 Bad Request).
@@ -323,6 +324,35 @@ inline constexpr std::size_t g_DEFAULT_MAX_IDLE_CONNECTIONS = 4;
 
 /// How long a kept connection waits for its next request before it is closed.
 inline constexpr std::chrono::seconds g_IDLE_CONNECTION_TIMEOUT{90};
+
+/// Header fields that the client transports set themselves, that frame a message, or that ask
+/// for what the transports do not do (an interim 100 response, a compressed body), so
+/// set_custom_headers() refuses them, compared without regard to case.
+inline constexpr std::array<std::string_view, 15> g_RESERVED_HEADERS = {
+    "Host",
+    "Content-Length",
+    "Content-Type",
+    "Transfer-Encoding",
+    "Connection",
+    "Expect",
+    "Accept",
+    "Accept-Encoding",
+    "Cache-Control",
+    "Proxy-Authorization",
+    "MCP-Protocol-Version",
+    "Mcp-Session-Id",
+    "Last-Event-ID",
+    "Mcp-Method",
+    "Mcp-Name",
+};
+
+/// The longest header name or value set_custom_headers() takes: Boost.Beast keeps the size of
+/// each, plus two, in 16 bits.
+inline constexpr std::size_t g_MAX_CUSTOM_HEADER_BYTES = 65533;
+
+/// The prefix of the headers that mirror a tool's arguments, which set_custom_headers() refuses
+/// too.
+inline constexpr std::string_view g_RESERVED_HEADER_PREFIX = "Mcp-Param-";
 
 }  // namespace http_client
 

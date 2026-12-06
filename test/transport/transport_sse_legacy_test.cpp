@@ -35,6 +35,7 @@
 #include <functional>
 #include <future>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -299,6 +300,7 @@ class ScriptedPeer {
         std::string authorization;
         std::string accept;
         std::string body;
+        std::string api_key;
     };
 
     ScriptedPeer() : acceptor_(io_, {asio::ip::make_address("127.0.0.1"), 0}) {}
@@ -420,7 +422,8 @@ class ScriptedPeer {
                 requests_.push_back({std::string(request.method_string()),
                                      std::string(request.target()),
                                      std::string(request[http::field::authorization]),
-                                     std::string(request[http::field::accept]), request.body()});
+                                     std::string(request[http::field::accept]), request.body(),
+                                     std::string(request["X-Api-Key"])});
             }
             if (request.method() == http::verb::get) {
                 if (get_status != 200) {
@@ -835,6 +838,46 @@ TEST_F(LegacySseTransportTest, OAuthTransportConnectsToAManagerThatChecksTheToke
         EXPECT_EQ(connected.protocolVersion, "2025-11-25");
     });
     client.close();
+}
+
+// The event stream's GET and the first POST carry the headers set before the first write; the
+// second POST carries the set that replaced them.
+TEST_F(LegacySseTransportTest, ClientSendsTheCustomHeadersSetWhenEachRequestStarts) {
+    IoThread io;
+    ScriptedPeer peer;
+    peer.start();
+    mcp::LegacySseClientTransport transport(io.executor(), peer.url());
+    transport.set_custom_headers({{"X-Api-Key", "first"}});
+    write_one(io, transport, "{}");
+    transport.set_custom_headers({{"X-Api-Key", "second"}});
+    write_one(io, transport, "{}");
+    ASSERT_TRUE(peer.wait_for_requests(3));
+    const auto requests = peer.requests();
+    EXPECT_EQ(requests[0].method, "GET");
+    EXPECT_EQ(requests[0].api_key, "first");
+    EXPECT_EQ(requests[1].method, "POST");
+    EXPECT_EQ(requests[1].api_key, "first");
+    EXPECT_EQ(requests[2].method, "POST");
+    EXPECT_EQ(requests[2].api_key, "second");
+}
+
+// OAuthClientTransport installs a bearer token provider on the transport it wraps, so it is refused
+// too while the custom headers hold Authorization.
+TEST_F(LegacySseTransportTest, AuthorizationComesFromTheHeadersOrTheBearerProviderNotBoth) {
+    IoThread io;
+    auto transport =
+        std::make_shared<mcp::LegacySseClientTransport>(io.executor(), "http://127.0.0.1:9/sse");
+    const std::map<std::string, std::string> basic = {{"Authorization", "Basic dXNlcjpwYXNz"}};
+    const auto provider = [] { return std::string("token"); };
+    auto authenticator = std::make_shared<RenewableTokenAuthenticator>();
+
+    transport->set_custom_headers(basic);
+    EXPECT_THROW(transport->set_bearer_token_provider(provider), std::invalid_argument);
+    EXPECT_THROW(mcp::auth::OAuthClientTransport(transport, authenticator), std::invalid_argument);
+
+    transport->set_custom_headers({});
+    transport->set_bearer_token_provider(provider);
+    EXPECT_THROW(transport->set_custom_headers(basic), std::invalid_argument);
 }
 
 /// What a session's Server saw of its client's principal: from a tool call, and from the roots
@@ -1670,13 +1713,13 @@ TEST_F(LegacySseTransportTest, ReportsTheDeprecationOnceOnEachSide) {
     Recorded server_side;
     ManagerHarness harness({}, [&server_side](const mcp::Executor&) -> std::unique_ptr<mcp::Server> {
         auto server = make_echo_server({});
-        server->set_deprecation_handler(server_side.handler());
+        server->on_deprecation(server_side.handler());
         return server;
     });
 
     Recorded client_side;
     mcp::ClientOptions options;
-    options.deprecation_handler = client_side.handler();
+    options.on_deprecation = client_side.handler();
     mcp::Client client(
         mcp::Endpoint::legacy_sse("http://127.0.0.1:" + std::to_string(harness.port()) + "/sse"),
         options);
@@ -1706,7 +1749,7 @@ TEST_F(LegacySseTransportTest, ARefusedSessionDoesNotReportTheDeprecation) {
         },
         [&server_side](const mcp::Executor&) -> std::unique_ptr<mcp::Server> {
             auto server = make_echo_server({});
-            server->set_deprecation_handler(server_side.handler());
+            server->on_deprecation(server_side.handler());
             return server;
         });
     SseStream first(harness.port());
@@ -1719,7 +1762,7 @@ TEST_F(LegacySseTransportTest, ARefusedSessionDoesNotReportTheDeprecation) {
 TEST_F(LegacySseTransportTest, ServersOfRunHttpShareOneReport) {
     Recorded server_side;
     ServedHarness harness(
-        [&server_side](mcp::Server& server) { server.set_deprecation_handler(server_side.handler()); });
+        [&server_side](mcp::Server& server) { server.on_deprecation(server_side.handler()); });
     for (int index = 0; index < 2; ++index) {
         mcp::Client client(mcp::Endpoint::legacy_sse(harness.url()));
         client.sync().connect("legacy-sse-client", "1.0.0");

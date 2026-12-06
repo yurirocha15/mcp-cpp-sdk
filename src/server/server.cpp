@@ -27,8 +27,16 @@ Server::Impl::~Impl() {
 }
 
 std::unique_ptr<Server> Server::session_server() const {
+    auto impl = std::make_shared<Impl>(impl_->registry);
+    impl->direct_counters = impl_->direct_counters;
+    impl->mrtr_counters = impl_->mrtr_counters;
+    {
+        std::scoped_lock lock(impl_->mrtr_mutex);
+        impl->mrtr_options = impl_->mrtr_options;
+        impl->mrtr_codec = impl_->mrtr_codec;
+    }
     // The constructor is private, which std::make_unique cannot reach.
-    return std::unique_ptr<Server>(new Server(std::make_shared<Impl>(impl_->registry)));
+    return std::unique_ptr<Server>(new Server(std::move(impl)));
 }
 
 std::shared_ptr<detail::RunControl> Server::run_control() const { return impl_->run_control; }
@@ -50,6 +58,10 @@ Server::~Server() {
         impl_->abandon_tasks();
     }
     reset_session();
+    if (impl_) {
+        // The session's run may end later, when what the callback uses is gone with the Server.
+        impl_->report_session_end();
+    }
 }
 
 void Server::Impl::forget_tools_text() {
@@ -411,11 +423,11 @@ void Server::register_resource_template(const ResourceTemplate& tmpl, TypeErased
 
 void Server::use(Middleware mw) { impl_->middlewares.push_back(std::move(mw)); }
 
-void Server::set_completion_provider(CompletionHandler handler) {
-    if (handler && !impl_->capabilities.completions) {
+void Server::set_completion_provider(CompletionProvider provider) {
+    if (provider && !impl_->capabilities.completions) {
         impl_->capabilities.completions = nlohmann::json::object();
     }
-    impl_->completion_handler = std::move(handler);
+    impl_->completion_handler = std::move(provider);
 }
 
 void Server::set_handler_executor(const Executor& executor) {
@@ -435,11 +447,11 @@ std::uint64_t Server::dropped_notifications() const {
     return impl_->dropped_notifications->load(std::memory_order_relaxed);
 }
 
-void Server::report_deprecated(DeprecatedFeature feature) const {
-    impl_->registry->deprecations->report(feature);
+std::shared_ptr<detail::DeprecationReporter> Server::deprecation_reporter() const {
+    return impl_->registry->deprecations;
 }
 
-void Server::set_deprecation_handler(DeprecationHandler handler) {
+void Server::on_deprecation(DeprecationHandler handler) {
     impl_->registry->deprecations->set_handler(std::move(handler));
 }
 
@@ -537,15 +549,21 @@ ProtocolRejectionStats Server::protocol_rejection_stats() const {
     };
 }
 
-void Server::on_subscribe(const SubscriptionHandler& handler) { impl_->subscribe_handler = handler; }
+void Server::on_subscribe(SubscriptionHandler handler) {
+    impl_->subscribe_handler = std::move(handler);
+}
 
-void Server::on_unsubscribe(const SubscriptionHandler& handler) {
-    impl_->unsubscribe_handler = handler;
+void Server::on_unsubscribe(SubscriptionHandler handler) {
+    impl_->unsubscribe_handler = std::move(handler);
 }
 
 void Server::on_listen(ListenHandler handler) { impl_->listen_handler = std::move(handler); }
 
-void Server::on_roots_list_changed(std::function<void(std::string_view principal)> handler) {
+void Server::on_session_end(SessionEndHandler handler) {
+    impl_->registry->session_end_handler = std::move(handler);
+}
+
+void Server::on_roots_list_changed(RootsListChangedHandler handler) {
     impl_->registry->deprecations->report(DeprecatedFeature::eRoots);
     impl_->registry->roots_list_changed_handler = std::move(handler);
 }
@@ -689,24 +707,20 @@ void Server::Impl::reset_session(const std::shared_ptr<Session>& session) {
     // posted there and never waited on: waiting would deadlock on the session strand itself, and
     // would never return when the io_context is stopped or was never run.
     session->stopping.store(true, std::memory_order_release);
-    if (session->strand) {
-        // Guarded for the same reason as the close below: queueing the hand-off allocates, and an
-        // exception escaping ~Server would terminate the process.
-        try {
-            boost::asio::post(*session->strand, [impl = shared_from_this(), session] {
-                impl->abandon_session_work(session);
-            });
-        } catch (const std::exception&) {
-        }
+    // Guarded for the same reason as the close below: queueing the hand-off allocates, and an
+    // exception escaping ~Server would terminate the process.
+    try {
+        boost::asio::post(session->strand, [impl = shared_from_this(), session] {
+            impl->abandon_session_work(session);
+        });
+    } catch (const std::exception&) {
     }
-    if (session->transport) {
-        // Unregistering the session below is what frees the Server for reuse, and it must happen
-        // even for a transport that cannot close cleanly. This also runs from ~Server, where an
-        // escaping exception would terminate the process.
-        try {
-            session->transport->close();
-        } catch (const std::exception&) {
-        }
+    // Unregistering the session below is what frees the Server for reuse, and it must happen even
+    // for a transport that cannot close cleanly. This also runs from ~Server, where an escaping
+    // exception would terminate the process.
+    try {
+        session->transport->close();
+    } catch (const std::exception&) {
     }
 
     {

@@ -640,15 +640,18 @@ TEST_F(ClientNotificationsTest, MalformedJsonIsReportedWithTheParseError) {
 }
 
 // A message nested past the limit is reported with the depth error, whatever else is wrong with
-// its text, since the depth is checked before the text is parsed.
+// its text, since the depth is checked before nlohmann::json reads the text. A byte order mark
+// makes the fast parser leave the text to nlohmann::json.
 TEST_F(ClientNotificationsTest, OverDeepMessageIsReportedWithTheDepthError) {
     const std::string too_deep = std::string(129, '[') + std::string(129, ']');
     const std::string too_deep_and_truncated = std::string(129, '[');
-    const auto outcome =
-        deliver_raw_messages(io_ctx_, {too_deep, too_deep_and_truncated}, [](mcp::Client&) {});
+    const std::string too_deep_after_byte_order_mark = "\xEF\xBB\xBF" + too_deep;
+    const auto outcome = deliver_raw_messages(
+        io_ctx_, {too_deep, too_deep_and_truncated, too_deep_after_byte_order_mark},
+        [](mcp::Client&) {});
 
     EXPECT_TRUE(outcome.survived) << "the session died on a deep message: " << outcome.failure;
-    ASSERT_EQ(outcome.reported.size(), 2U);
+    ASSERT_EQ(outcome.reported.size(), 3U);
     for (const auto& error : outcome.reported) {
         EXPECT_EQ(error.code, mcp::constants::jsonrpc::g_PARSE_ERROR);
         EXPECT_EQ(error.message,

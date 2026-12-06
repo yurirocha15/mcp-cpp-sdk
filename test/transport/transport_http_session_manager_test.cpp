@@ -8,6 +8,7 @@
 #include "mcp/transport/http_beast.hpp"
 #include "mcp/transport/http_client.hpp"
 #include "mcp/transport/http_session_manager.hpp"
+#include "mcp/transport/memory.hpp"
 #include "support/spawn.hpp"
 
 #include <gtest/gtest.h>
@@ -751,6 +752,43 @@ TEST_F(SessionManagerTest, InitializeCreatesSession) {
     EXPECT_TRUE(body.contains("result"));
     EXPECT_EQ(body["result"]["protocolVersion"],
               std::string(mcp::constants::protocol::g_LATEST_LEGACY_PROTOCOL_VERSION));
+}
+
+// A Server that already serves a session cannot serve another; the initialize fails at once.
+TEST_F(SessionManagerTest, AFactoryServerThatServesASessionFailsTheInitialize) {
+    const unsigned short port = 19911;
+    auto busy = std::make_unique<mcp::Server>("busy", "1.0.0");
+    auto [client_end, server_end] = mcp::make_memory_transport_pair(io_ctx_.get_executor());
+    mcp_test::spawn_detached(io_ctx_, busy->run(server_end, io_ctx_.get_executor()));
+    mcp::StreamableHttpSessionManager manager(
+        io_ctx_.get_executor(), "127.0.0.1", port,
+        [&busy](const mcp::Executor&) -> std::unique_ptr<mcp::Server> { return std::move(busy); });
+    mcp_test::spawn_detached(io_ctx_, manager.listen());
+
+    bool timed_out = false;
+    asio::steady_timer watchdog(io_ctx_.get_executor(), g_hang_guard);
+    watchdog.async_wait([&](const boost::system::error_code& error) {
+        if (!error) {
+            timed_out = true;
+            manager.close();
+        }
+    });
+
+    bool answered = false;
+    mcp_test::spawn_detached(io_ctx_, [&]() -> mcp::Task<void> {
+        try {
+            answered = (co_await do_initialize(io_ctx_.get_executor(), port)).status == 200;
+        } catch (const boost::system::system_error&) {
+            // The connection closed without an answer.
+        }
+        watchdog.cancel();
+        manager.close();
+        client_end->close();
+    });
+    io_ctx_.run();
+
+    EXPECT_FALSE(timed_out);
+    EXPECT_FALSE(answered);
 }
 
 TEST_F(SessionManagerTest, InitializeNegotiatesOlderSupportedProtocolVersion) {
@@ -2641,7 +2679,7 @@ TEST_F(SessionManagerTest, AsyncBearerValidatorCanSuspendBeforeDeciding) {
                                               make_echo_server_factory());
     std::atomic<int> validator_calls{0};
     manager.set_async_bearer_token_validator(
-        [&validator_calls](std::string token) -> mcp::Task<mcp::TokenValidation> {
+        [&validator_calls](std::string_view token) -> mcp::Task<mcp::TokenValidation> {
             validator_calls.fetch_add(1, std::memory_order_relaxed);
             asio::steady_timer timer(co_await asio::this_coro::executor);
             timer.expires_after(std::chrono::milliseconds(1));
@@ -2688,10 +2726,11 @@ TEST_F(SessionManagerTest, ThrowingBearerValidatorIsAnsweredWithAServerError) {
     const unsigned short sync_port = 19155;
     mcp::StreamableHttpSessionManager async_manager(io_ctx_.get_executor(), "127.0.0.1", async_port,
                                                     make_echo_server_factory());
-    async_manager.set_async_bearer_token_validator([](std::string) -> mcp::Task<mcp::TokenValidation> {
-        throw std::runtime_error("introspection endpoint unreachable");
-        co_return false;
-    });
+    async_manager.set_async_bearer_token_validator(
+        [](std::string_view) -> mcp::Task<mcp::TokenValidation> {
+            throw std::runtime_error("introspection endpoint unreachable");
+            co_return false;
+        });
     mcp::StreamableHttpSessionManager sync_manager(io_ctx_.get_executor(), "127.0.0.1", sync_port,
                                                    make_echo_server_factory());
     sync_manager.set_bearer_token_validator(
@@ -2742,14 +2781,14 @@ TEST_F(SessionManagerTest, OnlyOneBearerValidatorMayBeInstalled) {
                                               make_echo_server_factory());
     manager.set_bearer_token_validator([](std::string_view) { return true; });
     EXPECT_THROW(manager.set_async_bearer_token_validator(
-                     [](std::string) -> mcp::Task<mcp::TokenValidation> { co_return true; }),
+                     [](std::string_view) -> mcp::Task<mcp::TokenValidation> { co_return true; }),
                  std::logic_error);
     manager.close();
 
     mcp::StreamableHttpSessionManager async_first(io_ctx_.get_executor(), "127.0.0.1", 0,
                                                   make_echo_server_factory());
     async_first.set_async_bearer_token_validator(
-        [](std::string) -> mcp::Task<mcp::TokenValidation> { co_return true; });
+        [](std::string_view) -> mcp::Task<mcp::TokenValidation> { co_return true; });
     EXPECT_THROW(async_first.set_bearer_token_validator([](std::string_view) { return true; }),
                  std::logic_error);
     async_first.close();
@@ -2836,7 +2875,7 @@ TEST_F(SessionManagerTest, SdkClientDiscoversAuthorizationFromTheSdkServersOwnCh
             auto http_client =
                 std::make_shared<mcp::auth::OAuthHttpClient>(co_await asio::this_coro::executor);
             http_client->set_metadata_policy(policy);
-            http_client->set_host_resolver([](const std::string&, const std::string&) {
+            http_client->set_host_resolver([](std::string_view, std::string_view) {
                 return std::vector<std::string>{"127.0.0.1"};
             });
             mcp::auth::OAuthDiscoveryClient discovery(http_client);

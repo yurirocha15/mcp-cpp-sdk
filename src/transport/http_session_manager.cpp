@@ -1,6 +1,7 @@
 #include "accept_retry.hpp"
 #include "mcp/detail/async/strand_executor.hpp"
 #include "mcp/detail/constants.hpp"
+#include "mcp/detail/deprecation_reporter.hpp"
 #include "mcp/detail/json/jsonrpc_envelope.hpp"
 #include "mcp/detail/json/peer_json.hpp"
 #include "mcp/detail/net/beast_string.hpp"
@@ -378,7 +379,8 @@ struct StreamableHttpSessionManager::Impl {
     std::unordered_set<std::string> allowed_origins_;
     /// Set before listen(); read while serving.
     detail::HostPolicy host_policy_;
-    /// The TLS settings of new connections, or null for plain TCP. Set before listen().
+    /// The TLS settings of new connections, or null for plain TCP. Guarded by
+    /// configuration_mutex_: set_tls() may replace it while listening.
     std::shared_ptr<const TlsServerContext> tls_;
     /// TLS handshakes running, against the context's limit.
     std::atomic<std::size_t> pending_handshakes_{0};
@@ -707,19 +709,15 @@ struct StreamableHttpSessionManager::Impl {
         return modern_server_;
     }
 
-    std::shared_ptr<detail_session_mgr::SessionRuntime> create_session(
-        const boost::asio::any_io_executor& conn_strand, std::string principal) {
+    std::shared_ptr<detail_session_mgr::SessionRuntime> create_session(std::string principal) {
         if (closed.load(std::memory_order_acquire)) {
             return nullptr;
         }
 
         auto session_id = detail_session_mgr::generate_session_id();
 
-        // The session's Server and its endpoint share a strand of the session's own. With the
-        // endpoint on the strand of the connection that created the session, a handler that
-        // blocks would hold up every other session created on that connection. The server's read
-        // loop also waits for a request in place, not through a coroutine spawned onto another
-        // strand for every read.
+        // On the strand of the connection that created the session, a handler that blocks would
+        // hold up every other session created on that connection.
         auto session_strand = detail::make_strand_executor(executor);
         auto server = build_server(executor);
 
@@ -731,7 +729,6 @@ struct StreamableHttpSessionManager::Impl {
         // so a session the client ended routes nothing more.
         const std::weak_ptr<detail_session_mgr::SessionRuntime> weak_runtime = runtime;
         runtime->pipe = std::make_shared<detail::SessionPipe>(
-            session_strand,
             [weak_runtime, json_only = json_only_mode_,
              max_queued = stream_options_.max_queued_notifications,
              max_queued_bytes = stream_options_.max_queued_bytes,
@@ -748,6 +745,7 @@ struct StreamableHttpSessionManager::Impl {
                 }
             },
             detail::SessionPipe::WriteGate{}, runtime->principal);
+        runtime->pipe->serve(std::move(server), session_strand);
 
         std::size_t max_sessions = 0;
         {
@@ -768,14 +766,6 @@ struct StreamableHttpSessionManager::Impl {
             }
             sessions.emplace(session_id, runtime);
         }
-
-        boost::asio::co_spawn(
-            conn_strand,
-            [srv = std::move(server), transport = std::shared_ptr<ITransport>(runtime->pipe),
-             exec = session_strand]() mutable -> boost::asio::awaitable<void> {
-                co_await srv->run(std::move(transport), exec);
-            },
-            boost::asio::detached);
         return runtime;
     }
 
@@ -898,13 +888,18 @@ struct StreamableHttpSessionManager::Impl {
         return connection_limits_;
     }
 
+    std::shared_ptr<const TlsServerContext> current_tls() const {
+        std::scoped_lock lock(configuration_mutex_);
+        return tls_;
+    }
+
     Task<void> handle_connection(const std::shared_ptr<Connection>& connection,
-                                 boost::asio::any_io_executor conn_strand) {
+                                 boost::asio::any_io_executor conn_strand,
+                                 std::chrono::milliseconds handshake_timeout) {
         namespace beast = boost::beast;
 
         auto& stream = *connection;
         if (stream.is_tls()) {
-            const auto handshake_timeout = detail::TlsContextAccess::limits(*tls_).handshake_timeout;
             const bool accepted = co_await detail::accept_tls_for_listener(
                 stream, conn_strand, handshake_timeout, pending_handshakes_);
             if (!accepted) {
@@ -1139,7 +1134,10 @@ struct StreamableHttpSessionManager::Impl {
                 if (token.empty()) {
                     validation = TokenValidation(false);
                 } else if (async_bearer_token_validator_) {
-                    validation = co_await async_bearer_token_validator_(std::string(token));
+                    // The request buffer that `token` views may not outlive the validator's
+                    // suspension.
+                    const auto owned_token = std::make_shared<const std::string>(token);
+                    validation = co_await async_bearer_token_validator_(*owned_token);
                 } else {
                     validation = bearer_token_validator_(token);
                 }
@@ -1302,21 +1300,22 @@ struct StreamableHttpSessionManager::Impl {
         limits.max_bytes = stream_options_.max_queued_bytes;
         limits.max_messages = stream_options_.max_queued_notifications;
         limits.counters = stream_counters_;
+        const auto deprecations = server->deprecation_reporter();
         std::shared_ptr<detail::LegacySseSession> session;
         {
             // Under the lock Streamable HTTP sessions are added under, so the two kinds share
             // SessionLimits::max_sessions.
             std::unique_lock lock(sessions_mutex_);
             limits.max_sessions = max_sessions > sessions.size() ? max_sessions - sessions.size() : 0;
-            session = legacy_sse_->open(executor, conn_strand, std::move(principal), limits);
+            session = legacy_sse_->open(executor, conn_strand, std::move(principal), limits,
+                                        std::move(server));
         }
         if (!session) {
             return detail_session_mgr::make_error_response(
                 request, http::status::service_unavailable,
                 closed.load(std::memory_order_acquire) ? "Transport closed" : "Too many sessions");
         }
-        server->report_deprecated(DeprecatedFeature::eHttpSse);
-        detail::LegacySseSessions::start(session, std::move(server));
+        deprecations->report(DeprecatedFeature::eHttpSse);
         return session;
     }
 
@@ -1713,7 +1712,7 @@ struct StreamableHttpSessionManager::Impl {
 
     std::variant<std::shared_ptr<detail_session_mgr::SessionRuntime>, StringResponse>
     resolve_session_for_post(const detail::IncomingRequest& request, const nlohmann::json& request_json,
-                             const boost::asio::any_io_executor& conn_strand, std::string principal) {
+                             std::string principal) {
         if (closed.load(std::memory_order_acquire)) {
             return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
                                                            "Transport closed");
@@ -1730,7 +1729,7 @@ struct StreamableHttpSessionManager::Impl {
                 return detail_session_mgr::make_error_response(
                     request, http::status::service_unavailable, "Too many sessions");
             }
-            auto created = create_session(conn_strand, std::move(principal));
+            auto created = create_session(std::move(principal));
             if (created == nullptr && !closed.load(std::memory_order_acquire)) {
                 return detail_session_mgr::make_error_response(
                     request, http::status::service_unavailable, "Too many sessions");
@@ -1881,7 +1880,7 @@ struct StreamableHttpSessionManager::Impl {
         }
 
         auto session_var = resolve_session_for_post(
-            request, request_json, conn_strand,
+            request, request_json,
             detail::request_principal(principal_id, request_authorization(request)));
         if (std::holds_alternative<StringResponse>(session_var)) {
             co_return std::get<StringResponse>(session_var);
@@ -2200,7 +2199,8 @@ struct StreamableHttpSessionManager::Impl {
         const bool established = session->established.load(std::memory_order_acquire);
         bool is_response = false;
         std::string request_id_key;
-        if (const auto envelope = detail::scan_jsonrpc_envelope(message)) {
+        if (const auto envelope =
+                detail::scan_jsonrpc_envelope(message, detail::EnvelopeScan::eOwnAnswer)) {
             if (!established) {
                 session->established.store(envelope->has_result, std::memory_order_release);
             }
@@ -2417,7 +2417,12 @@ void StreamableHttpSessionManager::set_tls(const TlsServerOptions& options) {
 
 void StreamableHttpSessionManager::set_tls(std::shared_ptr<const TlsServerContext> context) {
     std::scoped_lock lock(impl_->configuration_mutex_);
-    impl_->ensure_configurable();
+    if (!impl_->listening_started_ || impl_->closed.load(std::memory_order_acquire)) {
+        impl_->ensure_configurable();
+    } else if (!context || !impl_->tls_) {
+        throw std::logic_error(
+            "StreamableHttpSessionManager can switch between TLS and plain TCP only before listen()");
+    }
     impl_->tls_ = std::move(context);
 }
 
@@ -2783,9 +2788,14 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
             (void)socket.close(ignored);
             continue;
         }
-        if (impl->tls_) {
-            const auto limit = detail::resolved_max_pending_handshakes(
-                detail::TlsContextAccess::limits(*impl->tls_).max_pending_handshakes, max_connections);
+        // The connection keeps this context, whatever set_tls() installs during its handshake.
+        const auto tls = impl->current_tls();
+        std::chrono::milliseconds handshake_timeout{};
+        if (tls) {
+            const auto limits = detail::TlsContextAccess::limits(*tls);
+            handshake_timeout = limits.handshake_timeout;
+            const auto limit =
+                detail::resolved_max_pending_handshakes(limits.max_pending_handshakes, max_connections);
             if (!detail::take_handshake_slot(impl->pending_handshakes_, limit)) {
                 // As past the connection limit: a client that never finishes its handshake must
                 // not keep others from being accepted.
@@ -2798,10 +2808,9 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
         auto conn_strand = detail::make_strand_executor(impl->executor);
         auto native_handle = socket.release();
         boost::asio::ip::tcp::socket conn_socket(conn_strand, protocol, native_handle);
-        auto connection =
-            impl->tls_ ? std::make_shared<Impl::Connection>(
-                             std::move(conn_socket), detail::TlsContextAccess::native(*impl->tls_))
-                       : std::make_shared<Impl::Connection>(std::move(conn_socket));
+        auto connection = tls ? std::make_shared<Impl::Connection>(
+                                    std::move(conn_socket), detail::TlsContextAccess::native(*tls))
+                              : std::make_shared<Impl::Connection>(std::move(conn_socket));
         if (!impl->register_connection(connection)) {
             impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);
             Impl::request_connection_close(connection);
@@ -2809,9 +2818,10 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
         }
         boost::asio::co_spawn(
             conn_strand,
-            [impl, connection, conn_strand]() mutable -> boost::asio::awaitable<void> {
+            [impl, connection, conn_strand,
+             handshake_timeout]() mutable -> boost::asio::awaitable<void> {
                 try {
-                    co_await impl->handle_connection(connection, conn_strand);
+                    co_await impl->handle_connection(connection, conn_strand, handshake_timeout);
                 } catch (...) {
                     impl->unregister_connection(connection);
                     impl->budget_->connections.fetch_sub(1, std::memory_order_relaxed);

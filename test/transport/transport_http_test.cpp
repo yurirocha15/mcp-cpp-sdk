@@ -31,6 +31,7 @@
 #include <boost/beast/http.hpp>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <exception>
 #include <future>
 #include <mcp/core/constants.hpp>
@@ -2572,7 +2573,7 @@ TEST_F(HttpTransportTest, AsyncBearerValidatorCanSuspendBeforeDeciding) {
     auto server = std::make_shared<mcp::HttpServerTransport>(io_ctx_.get_executor(), "127.0.0.1", 0);
     std::atomic<int> validator_calls{0};
     server->set_async_bearer_token_validator(
-        [&validator_calls](std::string token) -> mcp::Task<mcp::TokenValidation> {
+        [&validator_calls](std::string_view token) -> mcp::Task<mcp::TokenValidation> {
             validator_calls.fetch_add(1, std::memory_order_relaxed);
             // Suspends before deciding, as an introspection call does.
             asio::steady_timer timer(co_await asio::this_coro::executor);
@@ -2606,10 +2607,11 @@ TEST_F(HttpTransportTest, AsyncBearerValidatorCanSuspendBeforeDeciding) {
 TEST_F(HttpTransportTest, ThrowingBearerValidatorIsAnsweredWithAServerError) {
     auto async_server =
         std::make_shared<mcp::HttpServerTransport>(io_ctx_.get_executor(), "127.0.0.1", 0);
-    async_server->set_async_bearer_token_validator([](std::string) -> mcp::Task<mcp::TokenValidation> {
-        throw std::runtime_error("introspection endpoint unreachable");
-        co_return false;
-    });
+    async_server->set_async_bearer_token_validator(
+        [](std::string_view) -> mcp::Task<mcp::TokenValidation> {
+            throw std::runtime_error("introspection endpoint unreachable");
+            co_return false;
+        });
     auto sync_server =
         std::make_shared<mcp::HttpServerTransport>(io_ctx_.get_executor(), "127.0.0.1", 0);
     sync_server->set_bearer_token_validator(
@@ -2645,13 +2647,13 @@ TEST_F(HttpTransportTest, OnlyOneBearerValidatorMayBeInstalled) {
     mcp::HttpServerTransport sync_first(io_ctx_.get_executor(), "127.0.0.1", 0);
     sync_first.set_bearer_token_validator([](std::string_view) { return true; });
     EXPECT_THROW(sync_first.set_async_bearer_token_validator(
-                     [](std::string) -> mcp::Task<mcp::TokenValidation> { co_return true; }),
+                     [](std::string_view) -> mcp::Task<mcp::TokenValidation> { co_return true; }),
                  std::logic_error);
     sync_first.close();
 
     mcp::HttpServerTransport async_first(io_ctx_.get_executor(), "127.0.0.1", 0);
     async_first.set_async_bearer_token_validator(
-        [](std::string) -> mcp::Task<mcp::TokenValidation> { co_return true; });
+        [](std::string_view) -> mcp::Task<mcp::TokenValidation> { co_return true; });
     EXPECT_THROW(async_first.set_bearer_token_validator([](std::string_view) { return true; }),
                  std::logic_error);
     async_first.close();
@@ -3343,6 +3345,54 @@ TEST_F(HttpTransportTest, ANewSessionDoesNotReceiveTheEndedSessionsSubscriptionU
     ASSERT_NE(subscribed.body.find("\"result\""), std::string::npos) << subscribed.body;
     ASSERT_FALSE(second_init_event.empty());
     EXPECT_EQ(replay.body.find("notifications/resources/updated"), std::string::npos) << replay.body;
+}
+
+// One HttpServerTransport serves one session at a time; the session a client deleted is reported
+// ended when the next client initializes, with the key its requests carried.
+TEST_F(HttpTransportTest, ADeletedSessionIsReportedEndedWhenTheNextOneBegins) {
+    mcp::ServerCapabilities caps;
+    caps.tools = mcp::ServerCapabilities::ToolsCapability{};
+    mcp::Server server(mcp::Implementation{"test-server", "1.0"}, std::move(caps));
+    std::uint64_t first_key = 0;
+    server.add_tool<nlohmann::json, nlohmann::json>(
+        "session_key", "Records the session key", nlohmann::json{{"type", "object"}},
+        [&first_key](mcp::Context& ctx, nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            first_key = ctx.session_key();
+            co_return nlohmann::json::object();
+        });
+    std::vector<std::uint64_t> ended;
+    server.on_session_end([&ended](std::uint64_t session_key) { ended.push_back(session_key); });
+    auto transport = run_on_http_transport(io_ctx_, server);
+    const auto port = std::to_string(transport->port());
+
+    std::vector<std::uint64_t> ended_once_the_next_began;
+    mcp_test::spawn_then(
+        io_ctx_,
+        [&]() -> mcp::Task<void> {
+            const auto executor = io_ctx_.get_executor();
+            auto first =
+                co_await session_send(executor, port, http::verb::post, session_initialize_body(), "");
+            (void)co_await session_send(executor, port, http::verb::post,
+                                        std::string(g_session_initialized), first.session_id);
+            (void)co_await session_send(
+                executor, port, http::verb::post,
+                R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"session_key","arguments":{}}})",
+                first.session_id);
+            (void)co_await session_send(executor, port, http::verb::delete_, "", first.session_id);
+            (void)co_await session_send(executor, port, http::verb::post, session_initialize_body(),
+                                        "");
+            ended_once_the_next_began = ended;
+            transport->close();
+        },
+        [](const std::exception_ptr&) {});
+
+    io_ctx_.run();
+
+    ASSERT_NE(first_key, 0U);
+    EXPECT_EQ(ended_once_the_next_began, std::vector<std::uint64_t>{first_key});
+    // The second session ends when the server stops, and the first is not reported again.
+    ASSERT_EQ(ended.size(), 2U);
+    EXPECT_NE(ended[1], first_key);
 }
 
 // A handler still running when its client ends the session sends nothing more: neither its log

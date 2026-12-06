@@ -14,6 +14,7 @@
 #include <boost/asio/io_context.hpp>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -115,7 +116,8 @@ TEST_F(ElicitationTest, FormElicitationRoundtrip) {
     tool_call_request["method"] = "tools/call";
     tool_call_request["params"] = {{"name", "ask_user"}, {"arguments", {{"text", "hello"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"elicitation", nlohmann::json::object()}}).dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tool_call_request.dump());
 
@@ -204,7 +206,9 @@ TEST_F(ElicitationTest, URLElicitationRoundtrip) {
     tool_call_request["method"] = "tools/call";
     tool_call_request["params"] = {{"name", "oauth_tool"}, {"arguments", {{"text", "go"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"elicitation", {{"url", nlohmann::json::object()}}}})
+            .dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tool_call_request.dump());
 
@@ -292,7 +296,8 @@ TEST_F(ElicitationTest, ClientDeclinesElicitation) {
     tool_call_request["method"] = "tools/call";
     tool_call_request["params"] = {{"name", "needs_input"}, {"arguments", {{"text", "test"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"elicitation", nlohmann::json::object()}}).dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tool_call_request.dump());
 
@@ -376,7 +381,8 @@ TEST_F(ElicitationTest, ClientCancelsElicitation) {
     tool_call_request["method"] = "tools/call";
     tool_call_request["params"] = {{"name", "needs_input"}, {"arguments", {{"text", "test"}}}};
 
-    raw_transport->enqueue_message(make_initialize_request("initialize").dump());
+    raw_transport->enqueue_message(
+        make_initialize_request("initialize", {{"elicitation", nlohmann::json::object()}}).dump());
     raw_transport->enqueue_message(make_initialized_notification().dump());
     raw_transport->enqueue_message(tool_call_request.dump());
 
@@ -512,8 +518,9 @@ std::pair<bool, std::vector<std::string>> complete_in_session(boost::asio::io_co
             raw_transport->enqueue_message(nlohmann::json{
                 {"jsonrpc", "2.0"}, {"id", message.at("id")}, {"result", {{"action", "accept"}}}}
                                                .dump());
-        } else if (message.contains("result") && message.value("id", "") == "call") {
-            sent = message["result"]["structuredContent"].value("sent", false);
+        } else if (message.value("id", "") == "call") {
+            sent = message.contains("result") &&
+                   message["result"]["structuredContent"].value("sent", false);
             raw_transport->close();
         }
     });
@@ -608,10 +615,11 @@ TEST_F(ElicitationLegacy, UrlModeGeneratesElicitationIdWhenUnset) {
                               {"method", "tools/call"},
                               {"params", {{"name", "oauth"}, {"arguments", nlohmann::json::object()}}}};
     };
-    auto written = run_scripted(io_ctx_, *server,
-                                {make_initialize_request("initialize"), make_initialized_notification(),
-                                 call("req-1"), call("req-2")},
-                                4);
+    auto written = run_scripted(
+        io_ctx_, *server,
+        {make_initialize_request("initialize", {{"elicitation", {{"url", nlohmann::json::object()}}}}),
+         make_initialized_notification(), call("req-1"), call("req-2")},
+        4);
     std::vector<std::string> ids;
     for (const auto& msg : written) {
         if (msg.value("method", "") == "elicitation/create") {
@@ -724,11 +732,35 @@ TEST_F(ElicitationLegacy, ACompletionGoesToA20251125ClientThatDeclaresUrlMode) {
     EXPECT_EQ(std::ranges::count(methods, "notifications/elicitation/complete"), 1);
 }
 
-TEST_F(ElicitationLegacy, NoCompletionGoesToAClientWithoutUrlMode) {
+TEST_F(ElicitationLegacy, NoUrlElicitationGoesToAClientWithoutUrlMode) {
     const auto [sent, methods] =
         complete_in_session(io_ctx_, "2025-11-25", {{"form", nlohmann::json::object()}});
     EXPECT_FALSE(sent);
+    EXPECT_EQ(std::ranges::count(methods, "elicitation/create"), 0);
     EXPECT_EQ(std::ranges::count(methods, "notifications/elicitation/complete"), 0);
+}
+
+// lifecycle.mdx: in the operation phase both parties MUST "Only use capabilities that were
+// successfully negotiated". A handler that does not catch the refusal answers its request with it,
+// as a 2026-07-28 request is answered.
+TEST_F(ElicitationLegacy, AnElicitationTheClientDidNotDeclareIsRefusedUnsent) {
+    auto server = make_url_elicit_server();
+    const auto written = run_scripted(
+        io_ctx_, *server,
+        {make_initialize_request("initialize"), make_initialized_notification(),
+         nlohmann::json{{"jsonrpc", "2.0"},
+                        {"id", "req-1"},
+                        {"method", "tools/call"},
+                        {"params", {{"name", "oauth"}, {"arguments", nlohmann::json::object()}}}}},
+        1);
+    ASSERT_EQ(written.size(), 1U);
+    EXPECT_EQ(written[0]["id"], "req-1") << written[0];
+    EXPECT_EQ(written[0]["error"]["code"],
+              mcp::constants::jsonrpc::g_MISSING_REQUIRED_CLIENT_CAPABILITY)
+        << written[0];
+    EXPECT_EQ(written[0]["error"]["data"]["requiredCapabilities"],
+              (nlohmann::json{{"elicitation", {{"url", nlohmann::json::object()}}}}))
+        << written[0];
 }
 
 // A 2025-11-25 session gets -32042 with the elicitations, for a tool as for any other request.
@@ -769,6 +801,95 @@ TEST_F(ElicitationLegacy, NoCompletionGoesToASessionBefore20251125) {
         complete_in_session(io_ctx_, "2025-06-18", {{"url", nlohmann::json::object()}});
     EXPECT_FALSE(sent);
     EXPECT_EQ(std::ranges::count(methods, "notifications/elicitation/complete"), 0);
+}
+
+// A legacy request that belongs to no session, as Server::dispatch_request_direct() serves one,
+// cannot ask the client anything: the tool fails as without the capability check, and the client is
+// not told that it did not declare elicitation.
+TEST_F(ElicitationLegacy, AQuestionOfARequestWithoutASessionIsNotRefusedForItsCapability) {
+    mcp::ServerCapabilities caps;
+    caps.tools = mcp::ServerCapabilities::ToolsCapability{};
+    mcp::Server server(mcp::Implementation{"stateless", "1.0"}, caps);
+    server.add_tool<nlohmann::json, nlohmann::json>(
+        "ask", "Asks a form question", nlohmann::json{{"type", "object"}},
+        [](mcp::Context& ctx, nlohmann::json /*args*/) -> mcp::Task<nlohmann::json> {
+            const auto question = std::make_shared<const mcp::ElicitRequestParams>([] {
+                mcp::ElicitRequestFormParams form;
+                form.message = "Name?";
+                form.requestedSchema = nlohmann::json{{"type", "object"}};
+                return mcp::ElicitRequestParams(std::move(form));
+            }());
+            static_cast<void>(co_await ctx.elicit(*question));
+            co_return nlohmann::json::object();
+        });
+    std::vector<nlohmann::json> answers;
+    const std::vector<nlohmann::json> requests = {
+        make_initialize_request("init", {{"elicitation", nlohmann::json::object()}}),
+        nlohmann::json{{"jsonrpc", "2.0"},
+                       {"id", "call"},
+                       {"method", "tools/call"},
+                       {"params", {{"name", "ask"}, {"arguments", nlohmann::json::object()}}}}};
+    for (const auto& request : requests) {
+        mcp_test::spawn_then(io_ctx_, server.dispatch_request_direct(request),
+                             [&answers](const std::exception_ptr& error, std::string wire) {
+                                 if (!error) {
+                                     answers.push_back(nlohmann::json::parse(wire));
+                                 }
+                             });
+        io_ctx_.restart();
+        io_ctx_.run();
+    }
+    ASSERT_EQ(answers.size(), 2U);
+    EXPECT_FALSE(answers[1].contains("error")) << answers[1];
+    EXPECT_EQ(answers[1]["result"]["isError"], true) << answers[1];
+}
+
+// The completion of an id that a UrlElicitationRequired error recorded goes only to a client that
+// declared URL mode.
+TEST_F(ElicitationLegacy, NoCompletionOfARequiredElicitationGoesToAClientWithoutUrlMode) {
+    auto server = make_sign_in_server();
+    auto transport = std::make_shared<ScriptedTransport>(io_ctx_.get_executor());
+    auto* raw_transport = transport.get();
+    std::vector<nlohmann::json> written;
+    std::optional<bool> sent;
+    raw_transport->set_on_write([&, raw_transport](std::string_view text) {
+        written.push_back(nlohmann::json::parse(text));
+        if (written.back().value("id", "") != "call") {
+            return;
+        }
+        mcp_test::spawn_then(
+            io_ctx_,
+            [&, raw_transport]() -> mcp::Task<void> {
+                const auto id = std::make_shared<const std::string>("sign-in");
+                sent = co_await server->notify_elicitation_complete(*id);
+                raw_transport->close();
+            },
+            [](const std::exception_ptr&) {});
+    });
+    auto initialize = make_initialize_request("initialize");
+    initialize["params"]["protocolVersion"] = "2025-11-25";
+    initialize["params"]["capabilities"] = {{"elicitation", {{"form", nlohmann::json::object()}}}};
+    raw_transport->enqueue_message(initialize.dump());
+    raw_transport->enqueue_message(make_initialized_notification().dump());
+    raw_transport->enqueue_message(
+        nlohmann::json{{"jsonrpc", "2.0"},
+                       {"id", "call"},
+                       {"method", "tools/call"},
+                       {"params", {{"name", "guarded"}, {"arguments", nlohmann::json::object()}}}}
+            .dump());
+    mcp_test::spawn_detached(io_ctx_, [&server, transport, this]() -> mcp::Task<void> {
+        co_await server->run(transport, io_ctx_.get_executor());
+    });
+    io_ctx_.run();
+
+    ASSERT_TRUE(sent.has_value());
+    EXPECT_FALSE(*sent);
+    EXPECT_EQ(std::ranges::count_if(written,
+                                    [](const nlohmann::json& message) {
+                                        return message.value("method", "") ==
+                                               "notifications/elicitation/complete";
+                                    }),
+              0);
 }
 
 }  // namespace server_elicitation_test

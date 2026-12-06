@@ -12,9 +12,10 @@
 
 namespace mcp::detail {
 
-static_assert(mcp::detail::constants::json_parse::g_MAX_FAST_DEPTH >=
+static_assert(mcp::detail::constants::json_parse::g_MAX_FAST_DEPTH ==
                   mcp::detail::constants::peer_json::g_MAX_DEPTH,
-              "every document parse_peer_json() accepts is within the fast parser's nesting");
+              "a document parse_json_fast() reads needs no depth scan, and a peer document within "
+              "the limit is never left to nlohmann::json for its depth");
 
 /// Whether `text` nests arrays and objects deeper than `max_depth`. Brackets inside strings are not
 /// counted. The result is only meaningful for valid JSON, which is all the parser accepts anyway.
@@ -60,14 +61,15 @@ inline bool exceeds_json_depth(std::string_view text,
 /// Parse a document received from a peer without throwing. The result is discarded when the text
 /// is not valid JSON or nests deeper than mcp::detail::constants::peer_json::g_MAX_DEPTH.
 inline nlohmann::json parse_peer_json(std::string_view text) {
-    if (exceeds_json_depth(text)) {
-        return nlohmann::json(nlohmann::json::value_t::discarded);
-    }
     nlohmann::json value;
     if (parse_json_fast(text, value)) {
         return value;
     }
-    // Invalid text, and the few valid inputs the fast parser leaves to nlohmann::json.
+    // Invalid text, and the few valid inputs the fast parser leaves to nlohmann::json, which has no
+    // depth bound.
+    if (exceeds_json_depth(text)) {
+        return nlohmann::json(nlohmann::json::value_t::discarded);
+    }
     return nlohmann::json::parse(text, nullptr, false);
 }
 

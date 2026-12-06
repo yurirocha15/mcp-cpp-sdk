@@ -22,7 +22,7 @@ and the non-experimental features of the tier assessment.
 - Releases are project-stable `0.x` versions. The tier rules ask for `1.0.0` or
   later.
 
-## Next release: 0.5.0
+## Work items
 
 Each item is Planned, In progress or Done.
 
@@ -37,6 +37,21 @@ Each item is Planned, In progress or Done.
 | A server call that sends any notification to legacy sessions, and an observer for `subscriptions/listen` streams | Done |
 | Compiled examples for the features that lack one: image, audio and embedded-resource tool results, binary resources, embedded resources and images in prompts, URL-mode elicitation and its completion, roots change notifications, and resource-template completion | Done |
 | A feature matrix that links each tier-assessment feature to its API reference, guide and example, checked in CI | Done |
+
+### Server and client APIs
+
+| Work item | State |
+|---|---|
+| Send the application's own headers, such as an API key, on every request of the HTTP client transports | Done |
+| Fewer copies, scans and system calls for each request | Done |
+| Refuse a legacy session's question that needs a capability the client did not declare | Done |
+| Give the subscription callbacks the request's session and principal, report each session's end, and tell when a `Client` is closed for good | Done |
+| Serve a renewed TLS certificate to new connections without a restart | Done |
+| One naming and parameter convention for the callbacks of the public API | Done |
+| Less memory for each idle 2025-11-25 session | Done |
+| Change a running server's tools, prompts and resources as one update, removals included, so that no list shows half of it | Planned |
+| An event loop per I/O thread in `run_http()`, so that the handlers of one request stay on one thread | Planned |
+| Refuse an encrypted key without `key_password` with `TlsConfigError`, instead of OpenSSL asking for its passphrase on the terminal | Planned |
 
 ### Conformance
 
@@ -89,7 +104,9 @@ merged.
 
 - Freeze the supported C++ API, compatibility policy, compiler matrix, and
   dependency floors.
-- Complete the public API and dependency review.
+- Complete the public API and dependency review, including the token validator
+  types: `auth::TokenValidator` answers `bool`, while the HTTP transports'
+  validators answer `TokenValidation`.
 - Publish a non-prerelease `1.0.0` with migration notes and immutable
   conformance evidence.
 - Rebaseline against the final 2026 protocol and the conformance release chosen

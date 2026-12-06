@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace mcp {
 
@@ -29,10 +30,11 @@ struct InputAnswerer {
      * @brief Answers one question of an `input_required` result.
      *
      * @details It receives the question's method (`elicitation/create`, `sampling/createMessage`
-     * or `roots/list`) and params, and returns the result the server reads as the answer. An
-     * exception it throws fails the call, as one from a registered handler does.
+     * or `roots/list`) and params, and returns the result the server reads as the answer. Both stay
+     * valid until the returned task completes. An exception it throws fails the call, as one from
+     * a registered handler does.
      */
-    std::function<Task<nlohmann::json>(const std::string& method, const nlohmann::json& params)> answer;
+    std::function<Task<nlohmann::json>(std::string_view method, const nlohmann::json& params)> answer;
 };
 
 /** @brief Overrides for one outgoing request. */
@@ -55,7 +57,7 @@ struct RequestOptions {
      * session is modern. A legacy session sets its level with logging/setLevel instead, and this
      * member has no effect there. It carries no deprecation attribute, which would warn wherever a
      * RequestOptions is built; the client reports its use at run time instead, see
-     * ClientOptions::deprecation_handler.
+     * ClientOptions::on_deprecation.
      */
     std::optional<LoggingLevel> log_level;
     /**

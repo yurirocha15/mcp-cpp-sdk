@@ -282,7 +282,7 @@ class ReportsFromAnotherThreadTransport final : public mcp::ITransport {
         read_signal_.expires_at(std::chrono::steady_clock::time_point::max());
     }
 
-    void set_interaction_observer(InteractionObserver observer) override {
+    void set_interaction_handler(InteractionHandler observer) override {
         observer_ = std::move(observer);
     }
 
@@ -342,7 +342,7 @@ class ReportsFromAnotherThreadTransport final : public mcp::ITransport {
     boost::asio::any_io_executor executor_;
     boost::asio::steady_timer read_signal_;
     std::chrono::milliseconds wait_;
-    InteractionObserver observer_;
+    InteractionHandler observer_;
     std::queue<std::string> incoming_;
     bool closed_{false};
 };
@@ -942,6 +942,40 @@ TEST_F(ClientCoreTest, PingSendsRequestAndReceivesResponse) {
 
     EXPECT_TRUE(ping_completed);
     EXPECT_EQ(client.pending_request_count(), 0);
+}
+
+// A request that fails because the server ended the connection leaves the client closed for good.
+TEST_F(ClientCoreTest, AClientWhoseServerEndedTheConnectionIsClosed) {
+    auto transport = std::make_shared<ScriptedTransport>(io_ctx_.get_executor());
+    auto* raw_transport = transport.get();
+    raw_transport->set_on_write([raw_transport](std::string_view msg) {
+        const auto json_msg = nlohmann::json::parse(msg);
+        if (json_msg.value("method", "") == "initialize") {
+            raw_transport->enqueue_message(
+                make_result_response(json_msg["id"].get<std::string>(), make_initialize_result())
+                    .dump());
+        }
+    });
+    mcp::Client client(transport, io_ctx_.get_executor(), legacy_client_options());
+
+    bool closed_while_connected = true;
+    std::optional<int> ping_code;
+    mcp_test::spawn_detached(io_ctx_, [&]() -> mcp::Task<void> {
+        co_await client.connect("test-client", "0.1");
+        closed_while_connected = client.is_closed();
+        raw_transport->close();
+        try {
+            co_await client.ping();
+        } catch (const mcp::McpError& error) {
+            ping_code = error.code();
+        }
+    });
+
+    io_ctx_.run();
+
+    EXPECT_FALSE(closed_while_connected);
+    EXPECT_EQ(ping_code, mcp::constants::jsonrpc::g_CONNECTION_CLOSED);
+    EXPECT_TRUE(client.is_closed());
 }
 
 TEST_F(ClientCoreTest, RequestTimeoutThrowsStructuredMcpError) {

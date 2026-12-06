@@ -156,7 +156,7 @@ task is findable by ``tasks/get`` from then on.
 The handler runs on the executor of ``Server::set_handler_executor()`` when one
 is set, and otherwise on the executor of the request. A handler that blocks
 stalls whatever else runs there, so ``set_tool_task_mode()`` writes a warning
-(``TaskOptions::warning_handler``, standard error by default) when no handler
+(``TaskOptions::on_warning``, standard error by default) when no handler
 executor is set.
 
 The handler is the same function as for a call that runs in place, and what it

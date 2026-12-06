@@ -1,5 +1,6 @@
 #include "mcp/detail/constants.hpp"
 #include "mcp/detail/json/peer_json.hpp"
+#include "mcp/detail/net/application_headers.hpp"
 #include "mcp/detail/net/header_value.hpp"
 #include "mcp/detail/net/http_connect.hpp"
 #include "mcp/detail/net/network_failure.hpp"
@@ -88,7 +89,7 @@ struct ModernCall {
     /// For a call made on behalf of another (a schema refresh): that call's key.
     std::string owner_key;
     nlohmann::json id;
-    std::function<std::string()> bearer_token_provider;
+    detail::ApplicationHeaders application_headers;
     /// Whether notifications and the final response are handed to the reader. A schema refresh
     /// keeps its answers to itself.
     bool forward{true};
@@ -278,7 +279,7 @@ struct HttpClientTransport::Impl {
         std::string path;
         std::string authority;
         std::shared_ptr<const detail::ConnectPlan> plan;
-        std::function<std::string()> bearer_token_provider;
+        detail::ApplicationHeaders application_headers;
     };
 
     Impl(const net::any_io_executor& executor, const std::string& url)
@@ -643,27 +644,23 @@ struct HttpClientTransport::Impl {
         }
     }
 
-    /// Read the provider once, whole, under the mutex that guards it. Callers pin it at the call
-    /// that starts a request -- write_message() and close(), both on the application thread -- so
-    /// no code path on the strand reads the member itself afterwards.
-    std::function<std::string()> pin_bearer_token_provider() const {
-        std::function<std::string()> provider;
-        {
-            std::scoped_lock lock(provider_mutex);
-            provider = bearer_token_provider;
-        }
-        // A bearer token in clear text can be read and replayed by anyone on the path. A loopback
-        // server is spared the warning: the token never leaves the machine.
-        if (provider && !https && !detail::is_loopback_host(host) &&
+    /// Read the application headers once, whole. Callers pin them at the call that starts a request
+    /// -- write_message() and close(), both on the application thread -- so no code path on the
+    /// strand reads the settings afterwards.
+    detail::ApplicationHeaders pin_application_headers() const {
+        auto pinned = header_settings.pin();
+        // A credential in clear text can be read and replayed by anyone on the path. A loopback
+        // server is spared the warning: the credential never leaves the machine.
+        if (pinned.may_send_authorization() && !https && !detail::is_loopback_host(host) &&
             !plain_bearer_warned.exchange(true, std::memory_order_relaxed)) {
-            warn("Bearer tokens are sent to " + detail::sanitize_for_diagnostics(host) +
+            warn("Authorization headers are sent to " + detail::sanitize_for_diagnostics(host) +
                  " over http:// without TLS; use an https:// URL");
         }
-        return provider;
+        return pinned;
     }
 
     static Task<void> run_write(std::shared_ptr<Impl> impl, std::string message,
-                                std::function<std::string()> bearer_token_provider) {
+                                detail::ApplicationHeaders application_headers) {
         auto& state = *impl->state;
         if (state.closed.load(std::memory_order_acquire)) {
             throw TransportError(TransportError::Kind::eClosed, "HttpClientTransport is closed");
@@ -674,7 +671,7 @@ struct HttpClientTransport::Impl {
         std::shared_ptr<ModernCall> call;
         {
             auto parsed = parse_own_message(message);
-            call = impl->route_modern(parsed, bearer_token_provider, handled);
+            call = impl->route_modern(parsed, application_headers, handled);
             if (!call && !handled && !is_initialize(parsed)) {
                 // initialize starts the session, so it goes alone; every other message of the
                 // session goes on an exchange of its own.
@@ -688,7 +685,7 @@ struct HttpClientTransport::Impl {
         if (call) {
             call->body = std::move(message);
             if (session_message) {
-                call->bearer_token_provider = std::move(bearer_token_provider);
+                call->application_headers = std::move(application_headers);
                 co_await run_legacy(impl, std::move(call));
             } else {
                 co_await run_modern(impl, std::move(call));
@@ -723,17 +720,17 @@ struct HttpClientTransport::Impl {
                 !state.initialize_request.empty()) {
                 // The last attempt to replace a forgotten session failed, so this request tries
                 // again before it is sent.
-                co_await reinitialize(impl, bearer_token_provider);
+                co_await reinitialize(impl, application_headers);
                 in_session = !state.session_id.empty();
             }
-            auto response = co_await exchange(impl, *sent, bearer_token_provider);
+            auto response = co_await exchange(impl, *sent, application_headers);
             if (response.result() == http::status::not_found && in_session && !initialize_operation &&
                 state.reinitialize_on_expired_session && !state.initialize_request.empty()) {
                 // The server no longer knows the session: a new one is started with the initialize
                 // that began this one, and the request is sent once more in it.
-                co_await reinitialize(impl, bearer_token_provider);
+                co_await reinitialize(impl, application_headers);
                 in_session = !state.session_id.empty();
-                response = co_await exchange(impl, *sent, bearer_token_provider);
+                response = co_await exchange(impl, *sent, application_headers);
             }
             impl->capture_session_id(response);
             impl->deliver_response(response, *sent, in_session);
@@ -757,7 +754,7 @@ struct HttpClientTransport::Impl {
     /// notifications/initialized. The initialize result goes to the reader too, which no longer
     /// waits for it and drops it.
     static Task<void> reinitialize(std::shared_ptr<Impl> impl,
-                                   std::function<std::string()> bearer_token_provider) {
+                                   detail::ApplicationHeaders application_headers) {
         auto& state = *impl->state;
         {
             std::scoped_lock lock(state.metadata_mutex);
@@ -767,7 +764,7 @@ struct HttpClientTransport::Impl {
         state.session_lost = true;
         const auto initialize = std::make_shared<const std::string>(state.initialize_request);
         impl->capture_initialize_request(*initialize);
-        const auto initialized = co_await exchange(impl, *initialize, bearer_token_provider);
+        const auto initialized = co_await exchange(impl, *initialize, application_headers);
         if (impl->changes_session_terms(initialized, *initialize)) {
             // The Client would go on with what the old session said of the server.
             state.initialize_request_key.reset();
@@ -787,7 +784,7 @@ struct HttpClientTransport::Impl {
         const auto notification = std::make_shared<const std::string>(mcp::detail::dump_json(
             {{"jsonrpc", "2.0"}, {"method", methods::g_NOTIFICATIONS_INITIALIZED}}));
         const bool in_session = !state.session_id.empty();
-        const auto accepted = co_await exchange(impl, *notification, bearer_token_provider);
+        const auto accepted = co_await exchange(impl, *notification, application_headers);
         impl->deliver_response(accepted, *notification, in_session);
         state.session_lost = false;
     }
@@ -803,7 +800,7 @@ struct HttpClientTransport::Impl {
 
     /// A message of the legacy session as a call: a request, which waits for its response, or a
     /// notification or response of the client's, which waits for nothing.
-    /// The caller sets its body and bearer token provider.
+    /// The caller sets its body and application headers.
     static std::shared_ptr<ModernCall> legacy_call(const nlohmann::json& parsed) {
         auto call = std::make_shared<ModernCall>();
         call->legacy = true;
@@ -843,7 +840,7 @@ struct HttpClientTransport::Impl {
     /// Starts a new session in place of the one the server forgot, unless another message already
     /// did.
     static Task<void> replace_session(std::shared_ptr<Impl> impl,
-                                      std::function<std::string()> bearer_token_provider) {
+                                      detail::ApplicationHeaders application_headers) {
         auto& state = *impl->state;
         co_await wait_for_operation(impl);
         if (!state.session_lost) {
@@ -852,7 +849,7 @@ struct HttpClientTransport::Impl {
         state.operation_timer.expires_at(std::chrono::steady_clock::time_point::max());
         state.operation_active = true;
         try {
-            co_await reinitialize(impl, bearer_token_provider);
+            co_await reinitialize(impl, application_headers);
         } catch (...) {
             impl->reset_connection();
             complete_operation(impl->state);
@@ -860,7 +857,7 @@ struct HttpClientTransport::Impl {
                 detail::as_transport_failure(std::current_exception(), "HttpClientTransport"));
         }
         complete_operation(impl->state);
-        start_listening(impl, std::move(bearer_token_provider));
+        start_listening(impl, std::move(application_headers));
     }
 
     /// Sends a message of the legacy session on its own exchange, and hands the reader what comes
@@ -874,7 +871,7 @@ struct HttpClientTransport::Impl {
         for (int attempt = 0;; ++attempt) {
             co_await wait_for_operation(impl);
             if (shared.session_lost && may_replace) {
-                co_await replace_session(impl, call->bearer_token_provider);
+                co_await replace_session(impl, call->application_headers);
             }
             const auto session = std::make_shared<const std::string>(shared.session_id);
             call->in_session = !session->empty();
@@ -923,7 +920,7 @@ struct HttpClientTransport::Impl {
                 impl->enqueue_message(std::move(*call->final_message));
             }
             if (call->method == methods::g_NOTIFICATIONS_INITIALIZED) {
-                start_listening(impl, call->bearer_token_provider);
+                start_listening(impl, call->application_headers);
             }
             co_return;
         }
@@ -1012,7 +1009,7 @@ struct HttpClientTransport::Impl {
 
     /// Opens the session's GET stream, once per session.
     static void start_listening(const std::shared_ptr<Impl>& impl,
-                                std::function<std::string()> bearer_token_provider) {
+                                detail::ApplicationHeaders application_headers) {
         auto& shared = *impl->state;
         if (shared.session_id.empty() || shared.listening_session == shared.session_id ||
             shared.closed.load(std::memory_order_acquire)) {
@@ -1021,7 +1018,7 @@ struct HttpClientTransport::Impl {
         shared.listening_session = shared.session_id;
         net::co_spawn(impl->strand,
                       listen(impl, std::make_shared<const std::string>(shared.session_id),
-                             std::move(bearer_token_provider)),
+                             std::move(application_headers)),
                       net::detached);
     }
 
@@ -1029,7 +1026,7 @@ struct HttpClientTransport::Impl {
     /// and opens it again from its last event after it ends, while the session lasts. A server
     /// that offers no such stream, answering 405, is not asked again in this session.
     static Task<void> listen(std::shared_ptr<Impl> impl, std::shared_ptr<const std::string> session,
-                             std::function<std::string()> bearer_token_provider) {
+                             detail::ApplicationHeaders application_headers) {
         auto& shared = *impl->state;
         auto last_event_id = std::make_shared<std::string>();
         std::chrono::milliseconds delay =
@@ -1043,7 +1040,7 @@ struct HttpClientTransport::Impl {
             call->legacy = true;
             call->get = true;
             call->expects_response = false;
-            call->bearer_token_provider = bearer_token_provider;
+            call->application_headers = application_headers;
             call->last_event_id = *last_event_id;
             call->serial = ++shared.next_modern_serial;
             shared.modern_calls.emplace(call->serial, call);
@@ -1083,7 +1080,7 @@ struct HttpClientTransport::Impl {
 
     /// Sends @p body in one POST of the current session and reads the response.
     static Task<StringResponse> exchange(std::shared_ptr<Impl> impl, std::string body,
-                                         std::function<std::string()> bearer_token_provider) {
+                                         detail::ApplicationHeaders application_headers) {
         auto& state = *impl->state;
         std::optional<detail::SocketDeadline> deadline;
         try {
@@ -1100,12 +1097,7 @@ struct HttpClientTransport::Impl {
             request.set(http::field::content_type, "application/json");
             request.set(http::field::accept, "application/json, text/event-stream");
             request.set("MCP-Protocol-Version", state.protocol_version);
-            if (bearer_token_provider) {
-                const auto token = bearer_token_provider();
-                if (!token.empty()) {
-                    request.set(http::field::authorization, "Bearer " + token);
-                }
-            }
+            application_headers.apply(request);
             if (!state.session_id.empty()) {
                 request.set("MCP-Session-Id", state.session_id);
             }
@@ -1136,6 +1128,7 @@ struct HttpClientTransport::Impl {
             }
 
             beast::flat_buffer response_buffer;
+            response_buffer.reserve(mcp::detail::constants::http_client::g_READ_CHUNK_BYTES);
             // The parser counts the decoded body, so a chunked one is limited too.
             http::response_parser<http::string_body> parser;
             parser.body_limit(
@@ -1178,9 +1171,9 @@ struct HttpClientTransport::Impl {
     }
 
     void warn(const std::string& text) const {
-        std::function<void(const std::string&)> handler;
+        WarningHandler handler;
         {
-            std::scoped_lock lock(provider_mutex);
+            std::scoped_lock lock(warning_mutex);
             handler = warning_handler;
         }
         if (handler) {
@@ -1198,7 +1191,7 @@ struct HttpClientTransport::Impl {
     /// except notifications/cancelled, which ends the response stream of the request it names
     /// instead (@p handled is then set).
     std::shared_ptr<ModernCall> route_modern(nlohmann::json& parsed,
-                                             const std::function<std::string()>& bearer_provider,
+                                             const detail::ApplicationHeaders& application_headers,
                                              bool& handled) {
         if (!parsed.is_object()) {
             return nullptr;
@@ -1213,7 +1206,7 @@ struct HttpClientTransport::Impl {
 
         auto call = std::make_shared<ModernCall>();
         call->method = method;
-        call->bearer_token_provider = bearer_provider;
+        call->application_headers = application_headers;
         if (is_request) {
             if (!detail::is_modern_request(parsed, method)) {
                 return nullptr;
@@ -1497,12 +1490,7 @@ struct HttpClientTransport::Impl {
             request.set(http::field::content_type, "application/json");
             request.set(http::field::accept, "application/json, text/event-stream");
         }
-        if (call->bearer_token_provider) {
-            const auto token = call->bearer_token_provider();
-            if (!token.empty()) {
-                request.set(http::field::authorization, "Bearer " + token);
-            }
-        }
+        call->application_headers.apply(request);
         if (call->legacy) {
             request.set("MCP-Protocol-Version", shared.protocol_version);
             if (!shared.session_id.empty()) {
@@ -1534,6 +1522,7 @@ struct HttpClientTransport::Impl {
         }
 
         call->buffer.clear();
+        call->buffer.reserve(mcp::detail::constants::http_client::g_READ_CHUNK_BYTES);
         call->parser = std::make_unique<http::response_parser<http::buffer_body>>();
         // No limit: an event stream is as long as the request runs. Not boost::none, which Boost
         // 1.74 compares as smaller than any Content-Length and so refuses every sized body.
@@ -1567,7 +1556,8 @@ struct HttpClientTransport::Impl {
         auto& body = call->response_body;
         const bool event_stream = call->event_stream;
         const unsigned int status = call->status;
-        std::array<char, mcp::detail::constants::http_client::g_READ_CHUNK_BYTES> chunk{};
+        // Not zeroed: the parser writes each part before it is read.
+        std::array<char, mcp::detail::constants::http_client::g_READ_CHUNK_BYTES> chunk;
         while (!parser.is_done() && !(event_stream && call->final_message)) {
             parser.get().body().data = chunk.data();
             parser.get().body().size = chunk.size();
@@ -1657,7 +1647,7 @@ struct HttpClientTransport::Impl {
             refresh->version = origin->version;
             refresh->owner_key = origin->id_key;
             refresh->forward = false;
-            refresh->bearer_token_provider = origin->bearer_token_provider;
+            refresh->application_headers = origin->application_headers;
             refresh->id = "mcp-tools-refresh-" + std::to_string(page);
             nlohmann::json params = nlohmann::json::object();
             const auto& origin_params = origin->message.at("params");
@@ -1874,13 +1864,12 @@ struct HttpClientTransport::Impl {
     std::shared_ptr<const TlsClientContext> tls_context;
     ProxyOptions proxy;
     std::shared_ptr<const detail::ConnectPlan> plan;
-    mutable std::mutex provider_mutex;
-    /// Guarded by provider_mutex: written by set_bearer_token_provider(), read once per request in
-    /// pin_bearer_token_provider().
-    std::function<std::string()> bearer_token_provider;
-    /// Guarded by provider_mutex.
-    std::function<void(const std::string&)> warning_handler;
-    /// Set once the warning about bearer tokens over plain http:// has been given.
+    /// Read once per request in pin_application_headers().
+    detail::ApplicationHeaderSettings header_settings;
+    mutable std::mutex warning_mutex;
+    /// Guarded by warning_mutex.
+    WarningHandler warning_handler;
+    /// Set once the warning about Authorization over plain http:// has been given.
     mutable std::atomic<bool> plain_bearer_warned{false};
 };
 
@@ -1933,13 +1922,16 @@ void HttpClientTransport::set_reinitialize_on_expired_session(bool enabled) {
 /// Safe to call at any time, including mid-flight: a request already started keeps the provider it
 /// pinned, and the next one picks up the new value.
 
-void HttpClientTransport::set_bearer_token_provider(std::function<std::string()> provider) {
-    std::scoped_lock lock(impl_->provider_mutex);
-    impl_->bearer_token_provider = std::move(provider);
+void HttpClientTransport::set_bearer_token_provider(BearerTokenProvider provider) {
+    impl_->header_settings.set_bearer_token_provider(std::move(provider));
 }
 
-void HttpClientTransport::set_warning_handler(std::function<void(const std::string&)> handler) {
-    std::scoped_lock lock(impl_->provider_mutex);
+void HttpClientTransport::set_custom_headers(std::map<std::string, std::string> headers) {
+    impl_->header_settings.set_custom_headers(std::move(headers));
+}
+
+void HttpClientTransport::set_warning_handler(WarningHandler handler) {
+    std::scoped_lock lock(impl_->warning_mutex);
     impl_->warning_handler = std::move(handler);
 }
 
@@ -1985,9 +1977,9 @@ Task<void> HttpClientTransport::write_message(std::string_view message) {
     auto impl = impl_;
     // Pinned here, on the caller's thread, before the coroutine is created: this call is where the
     // request starts, so this is the value it means. Nothing on the strand reads the member later.
-    auto bearer_token_provider = impl->pin_bearer_token_provider();
+    auto application_headers = impl->pin_application_headers();
     return net::co_spawn(impl->strand,
-                         Impl::run_write(impl, std::string(message), std::move(bearer_token_provider)),
+                         Impl::run_write(impl, std::string(message), std::move(application_headers)),
                          net::use_awaitable);
 }
 
@@ -2003,7 +1995,7 @@ void HttpClientTransport::close() {
         .path = impl_->path,
         .authority = impl_->authority,
         .plan = impl_->current_plan(),
-        .bearer_token_provider = impl_->pin_bearer_token_provider(),
+        .application_headers = impl_->pin_application_headers(),
     });
     net::co_spawn(
         impl_->strand,
@@ -2061,12 +2053,7 @@ void HttpClientTransport::close() {
                     Impl::set_routing_headers(delete_request, stream_plan, close_target->authority);
                     delete_request.set("MCP-Session-Id", *active_session_id);
                     delete_request.set("MCP-Protocol-Version", *active_protocol_version);
-                    if (close_target->bearer_token_provider) {
-                        const auto token = close_target->bearer_token_provider();
-                        if (!token.empty()) {
-                            delete_request.set(http::field::authorization, "Bearer " + token);
-                        }
-                    }
+                    close_target->application_headers.apply(delete_request);
 
                     const detail::SocketDeadline deadline(
                         shared_state->stream->get_executor(), shared_state->stream->socket(),

@@ -2093,7 +2093,7 @@ TEST(ServerTeardownTest, ReverseRequestFromAHandlerReportsADestroyedServer) {
 
     ASSERT_TRUE(eventually([&] { return transport->read_calls() >= 1; }, g_teardown_budget));
 
-    transport->feed(make_initialize_request("init").dump());
+    transport->feed(make_initialize_request("init", {{"sampling", nlohmann::json::object()}}).dump());
     transport->feed(make_initialized_notification().dump());
     transport->feed(make_tool_call_request("call", "park").dump());
 

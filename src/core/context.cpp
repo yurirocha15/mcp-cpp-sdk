@@ -146,14 +146,9 @@ Task<ElicitResult> Context::elicit(const ElicitRequestParams& params, InputOptio
     }
 
     nlohmann::json json_params = params;
-    if (json_params.value("mode", "") == "url") {
-        if (!json_params.contains("elicitationId")) {
-            // Before 2026-07-28 the field is required on the wire.
-            json_params["elicitationId"] = detail::generate_elicitation_id();
-        }
-        if (elicitation_recorder_) {
-            elicitation_recorder_(json_params.at("elicitationId").get<std::string>());
-        }
+    if (json_params.value("mode", "") == "url" && !json_params.contains("elicitationId")) {
+        // Before 2026-07-28 the field is required on the wire.
+        json_params["elicitationId"] = detail::generate_elicitation_id();
     }
     const detail::OpenQuestion open(input_activity_);
     auto result_json = co_await sender_(std::string(methods::g_ELICITATION_CREATE),

@@ -99,6 +99,11 @@
                 {
                     "pattern": "eSampling",
                     "reason": "Names the feature in a DeprecationNotice."
+                },
+                {
+                    "pattern": "SamplingHandler",
+                    "reason":
+                        "The parameter type of a deprecated setter, which carries the attribute and reports the feature's first use."
                 }
             ],
             "notice_test": "DeprecationNoticeTest.ClientRegistrationsReportSamplingAndRootsOnce"
@@ -136,6 +141,11 @@
                 {
                     "pattern": "eRoots",
                     "reason": "Names the feature in a DeprecationNotice."
+                },
+                {
+                    "pattern": "RootsListHandler|RootsListChangedHandler",
+                    "reason":
+                        "The parameter type of a deprecated setter, which carries the attribute and reports the feature's first use."
                 }
             ],
             "notice_test": "DeprecationNoticeTest.ClientRegistrationsReportSamplingAndRootsOnce"

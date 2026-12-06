@@ -44,7 +44,9 @@ Additionally, the SDK defines MCP-specific codes used throughout the library:
   from it. The built-in transports report the network library's errors as ``TransportError`` too,
   with the error, such as ``std::errc::connection_refused``, in ``code()``. An
   ``mcp::auth::OAuthClientTransport`` passes on a failed authorization as its authenticator
-  reports it, such as an ``mcp::auth::MetadataPolicyError``.
+  reports it, such as an ``mcp::auth::MetadataPolicyError``. ``Client::is_closed()`` tells
+  whether the client itself is closed for good, after ``close()``, a failed ``connect()`` or
+  once reading from the transport has ended, and takes no more requests.
 
 The codes ``-32020`` to ``-32022`` belong to protocol revision 2026-07-28. See `Protocol Errors`_.
 
@@ -67,8 +69,9 @@ member.
 
 ``g_MISSING_REQUIRED_CLIENT_CAPABILITY`` (-32021)
    A handler asked the client a question (elicitation, sampling or roots) that
-   needs a capability the request did not declare. ``data.requiredCapabilities``
-   names what is needed.
+   needs a capability the client did not declare, in the 2026-07-28 request or
+   in its session's initialize request. ``data.requiredCapabilities`` names what
+   is needed.
 
 ``g_HEADER_MISMATCH`` (-32020)
    Over HTTP, a required header is missing or repeated, or does not match the

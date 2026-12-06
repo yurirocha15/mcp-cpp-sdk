@@ -74,7 +74,8 @@ class ServerLimitsTest : public ::testing::Test {
                                       });
         transport_->set_on_write(
             [this](std::string_view text) { written_.push_back(json::parse(text)); });
-        transport_->enqueue_message(make_initialize_request("i").dump());
+        transport_->enqueue_message(
+            make_initialize_request("i", {{"roots", nlohmann::json::object()}}).dump());
     }
 
     void run(std::function<mcp::Task<void>()> exchange) {

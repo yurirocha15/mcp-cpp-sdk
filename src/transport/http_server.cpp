@@ -758,9 +758,11 @@ struct HttpServerTransport::Impl {
         if (token.empty()) {
             co_return Authorization{.refusal = make_unauthorized_response(request), .principal = {}};
         }
+        // The validator may suspend, and the request buffer that `token` views may not outlive it.
+        const auto owned_token = std::make_shared<const std::string>(token);
         std::optional<TokenValidation> validation;
         try {
-            validation = co_await async_bearer_token_validator(std::string(token));
+            validation = co_await async_bearer_token_validator(*owned_token);
         } catch (...) {
             co_return Authorization{
                 .refusal = make_validator_failure_response(request),
@@ -1479,10 +1481,10 @@ struct HttpServerTransport::Impl {
         co_return response;
     }
 
-    Task<void> handle_connection(const std::shared_ptr<Connection>& connection) {
+    Task<void> handle_connection(const std::shared_ptr<Connection>& connection,
+                                 std::chrono::milliseconds handshake_timeout) {
         auto& stream = *connection;
         if (stream.is_tls()) {
-            const auto handshake_timeout = detail::TlsContextAccess::limits(*tls).handshake_timeout;
             const bool accepted = co_await detail::accept_tls_for_listener(
                 stream, stream.get_executor(), handshake_timeout, pending_handshakes);
             if (!accepted) {
@@ -1773,7 +1775,8 @@ struct HttpServerTransport::Impl {
     std::unordered_set<std::string> allowed_origins;
     /// Set before listen(); read while serving.
     detail::HostPolicy host_policy;
-    /// The TLS settings of new connections, or null for plain TCP. Set before listen().
+    /// The TLS settings of new connections, or null for plain TCP. Guarded by
+    /// configuration_mutex: set_tls() may replace it while listening.
     std::shared_ptr<const TlsServerContext> tls;
     /// TLS handshakes running, against the context's limit.
     std::atomic<std::size_t> pending_handshakes{0};
@@ -1874,7 +1877,12 @@ void HttpServerTransport::set_tls(const TlsServerOptions& options) {
 
 void HttpServerTransport::set_tls(std::shared_ptr<const TlsServerContext> context) {
     std::scoped_lock lock(impl_->configuration_mutex);
-    impl_->ensure_configurable();
+    if (!impl_->listening_started || impl_->state->closed.load(std::memory_order_acquire)) {
+        impl_->ensure_configurable();
+    } else if (!context || !impl_->tls) {
+        throw std::logic_error(
+            "HttpServerTransport can switch between TLS and plain TCP only before listen()");
+    }
     impl_->tls = std::move(context);
 }
 
@@ -2080,9 +2088,18 @@ Task<void> HttpServerTransport::listen_impl(std::shared_ptr<Impl> impl) {
             (void)socket.close(ignored);
             continue;
         }
-        if (impl->tls) {
+        // The connection keeps this context, whatever set_tls() installs during its handshake.
+        std::shared_ptr<const TlsServerContext> tls;
+        {
+            std::scoped_lock lock(impl->configuration_mutex);
+            tls = impl->tls;
+        }
+        std::chrono::milliseconds handshake_timeout{};
+        if (tls) {
+            const auto limits = detail::TlsContextAccess::limits(*tls);
+            handshake_timeout = limits.handshake_timeout;
             const auto limit = detail::resolved_max_pending_handshakes(
-                detail::TlsContextAccess::limits(*impl->tls).max_pending_handshakes,
+                limits.max_pending_handshakes,
                 detail::resolved_max_connections(impl->connection_limits.max_connections));
             if (!detail::take_handshake_slot(impl->pending_handshakes, limit)) {
                 // As past the connection limit: a client that never finishes its handshake must
@@ -2092,17 +2109,16 @@ Task<void> HttpServerTransport::listen_impl(std::shared_ptr<Impl> impl) {
                 continue;
             }
         }
-        auto connection = impl->tls
-                              ? std::make_shared<Impl::Connection>(
-                                    std::move(socket), detail::TlsContextAccess::native(*impl->tls))
+        auto connection = tls ? std::make_shared<Impl::Connection>(
+                                    std::move(socket), detail::TlsContextAccess::native(*tls))
                               : std::make_shared<Impl::Connection>(std::move(socket));
         impl->active_connections.insert(connection);
 
         boost::asio::co_spawn(
             impl->strand,
-            [impl, connection]() -> boost::asio::awaitable<void> {
+            [impl, connection, handshake_timeout]() -> boost::asio::awaitable<void> {
                 try {
-                    co_await impl->handle_connection(connection);
+                    co_await impl->handle_connection(connection, handshake_timeout);
                 } catch (...) {
                     impl->active_connections.erase(connection);
                     throw;
