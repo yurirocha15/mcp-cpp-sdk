@@ -20,7 +20,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <deque>
 #include <exception>
 #include <memory>
 #include <stdexcept>
@@ -58,11 +57,33 @@ struct SerializedTransportWriterState {
         boost::asio::steady_timer completion;
         std::exception_ptr error;
         bool completed{false};
+        /// The operation queued after this one.
+        std::shared_ptr<Operation> next;
     };
 
     SerializedTransportWriterState(std::shared_ptr<ITransport> owned_transport,
                                    const boost::asio::any_io_executor& executor)
         : transport(std::move(owned_transport)), strand(mcp::detail::make_strand_executor(executor)) {}
+
+    SerializedTransportWriterState(const SerializedTransportWriterState&) = delete;
+    SerializedTransportWriterState& operator=(const SerializedTransportWriterState&) = delete;
+    SerializedTransportWriterState(SerializedTransportWriterState&&) = delete;
+    SerializedTransportWriterState& operator=(SerializedTransportWriterState&&) = delete;
+
+    // Releasing the queue through Operation::next would recurse once per queued operation.
+    ~SerializedTransportWriterState() {
+        while (head) {
+            head = std::move(head->next);
+        }
+    }
+
+    /// Drops the oldest queued operation. On the strand.
+    void pop() {
+        head = std::move(head->next);
+        if (!head) {
+            tail = nullptr;
+        }
+    }
 
     static void complete(const std::shared_ptr<Operation>& operation,
                          std::exception_ptr error = nullptr) {
@@ -73,16 +94,16 @@ struct SerializedTransportWriterState {
     }
 
     static Task<void> drain(std::shared_ptr<SerializedTransportWriterState> state) {
-        while (!state->queue.empty()) {
-            auto operation = state->queue.front();
+        while (state->head) {
+            auto operation = state->head;
             if (!operation->message) {
-                state->queue.pop_front();
+                state->pop();
                 complete(operation);
                 continue;
             }
             if (operation->cancel_before_start &&
                 operation->cancel_before_start->load(std::memory_order_acquire)) {
-                state->queue.pop_front();
+                state->pop();
                 state->queued_bytes.fetch_sub(queued_cost(*operation->message),
                                               std::memory_order_relaxed);
                 complete(operation, std::make_exception_ptr(boost::system::system_error(
@@ -105,7 +126,7 @@ struct SerializedTransportWriterState {
                 error = std::current_exception();
             }
 
-            state->queue.pop_front();
+            state->pop();
             state->queued_bytes.fetch_sub(queued_cost(*operation->message), std::memory_order_relaxed);
             complete(operation, std::move(error));
         }
@@ -116,7 +137,13 @@ struct SerializedTransportWriterState {
     /// Queues @p operation, whose bytes are already counted, and starts draining. On the strand.
     static void push(const std::shared_ptr<SerializedTransportWriterState>& state,
                      std::shared_ptr<Operation> operation) {
-        state->queue.push_back(std::move(operation));
+        Operation* const queued = operation.get();
+        if (state->tail != nullptr) {
+            state->tail->next = std::move(operation);
+        } else {
+            state->head = std::move(operation);
+        }
+        state->tail = queued;
         if (!state->draining) {
             state->draining = true;
             boost::asio::co_spawn(state->strand, drain(state), boost::asio::detached);
@@ -187,7 +214,7 @@ struct SerializedTransportWriterState {
             error = std::current_exception();
         }
         state->queued_bytes.fetch_sub(bytes, std::memory_order_relaxed);
-        if (state->queue.empty()) {
+        if (!state->head) {
             state->draining = false;
         } else {
             boost::asio::co_spawn(state->strand, drain(state), boost::asio::detached);
@@ -199,7 +226,10 @@ struct SerializedTransportWriterState {
 
     std::shared_ptr<ITransport> transport;
     boost::asio::any_io_executor strand;
-    std::deque<std::shared_ptr<Operation>> queue;
+    /// Queued operations, oldest first, linked through Operation::next so that an empty queue
+    /// holds no allocation.
+    std::shared_ptr<Operation> head;
+    Operation* tail{nullptr};
     bool draining{false};
     /// Messages post_message() has counted but not yet queued.
     std::atomic<std::size_t> posted{0};

@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <functional>
 #include <iterator>
 #include <mcp/core/executor.hpp>
@@ -83,9 +82,15 @@ class EventStore {
         auto id = std::to_string(++next_id_);
         stored_bytes_ += data.size();
         events_.push_back(StoredEvent{.id = id, .stream = std::move(stream), .data = std::move(data)});
-        while (events_.size() > capacity_ || (events_.size() > 1 && stored_bytes_ > max_bytes_)) {
-            stored_bytes_ -= events_.front().data.size();
-            events_.pop_front();
+        while (size() > capacity_ || (size() > 1 && stored_bytes_ > max_bytes_)) {
+            // Moving the event out frees its strings now; its slot goes at the next compaction.
+            const StoredEvent evicted = std::move(events_[first_]);
+            ++first_;
+            stored_bytes_ -= evicted.data.size();
+        }
+        if (first_ * 2 >= events_.size()) {
+            events_.erase(events_.begin(), live_begin());
+            first_ = 0;
         }
         return id;
     }
@@ -97,9 +102,9 @@ class EventStore {
      * @return The stream given to append(), or std::nullopt if the event is not stored.
      */
     [[nodiscard]] std::optional<std::string> stream_of(const std::string& event_id) const {
-        for (const auto& event : events_) {
-            if (event.id == event_id) {
-                return event.stream;
+        for (auto it = live_begin(); it != events_.end(); ++it) {
+            if (it->id == event_id) {
+                return it->stream;
             }
         }
         return std::nullopt;
@@ -113,11 +118,11 @@ class EventStore {
      *         last_event_id belongs to, or std::nullopt if last_event_id has been evicted.
      */
     [[nodiscard]] std::optional<SseEventList> events_after(const std::string& last_event_id) const {
-        if (events_.empty()) {
+        if (size() == 0) {
             return SseEventList{};
         }
 
-        auto it = events_.begin();
+        auto it = live_begin();
         bool found = false;
         for (; it != events_.end(); ++it) {
             if (it->id == last_event_id) {
@@ -148,9 +153,9 @@ class EventStore {
      */
     [[nodiscard]] SseEventList all_events() const {
         SseEventList result;
-        result.reserve(events_.size());
-        for (const auto& event : events_) {
-            result.emplace_back(event.id, event.data);
+        result.reserve(size());
+        for (auto it = live_begin(); it != events_.end(); ++it) {
+            result.emplace_back(it->id, it->data);
         }
         return result;
     }
@@ -160,7 +165,7 @@ class EventStore {
      *
      * @return The current number of stored events.
      */
-    [[nodiscard]] std::size_t size() const { return events_.size(); }
+    [[nodiscard]] std::size_t size() const { return events_.size() - first_; }
 
     /**
      * @brief Get the maximum capacity of the store.
@@ -174,6 +179,7 @@ class EventStore {
      */
     void clear() {
         events_.clear();
+        first_ = 0;
         stored_bytes_ = 0;
         next_id_ = 0;
     }
@@ -185,10 +191,18 @@ class EventStore {
         std::string data;
     };
 
+    [[nodiscard]] std::vector<StoredEvent>::const_iterator live_begin() const {
+        return events_.begin() + static_cast<std::ptrdiff_t>(first_);
+    }
+
     std::size_t capacity_;
     std::size_t max_bytes_;
     std::size_t stored_bytes_{0};
-    std::deque<StoredEvent> events_;
+    /// Unlike libstdc++'s std::deque, allocates nothing while empty. Evicted events stay at the
+    /// front until they are half of it, so each event is moved about once.
+    std::vector<StoredEvent> events_;
+    /// Index of the oldest stored event in events_.
+    std::size_t first_{0};
     std::uint64_t next_id_{0};
 };
 
