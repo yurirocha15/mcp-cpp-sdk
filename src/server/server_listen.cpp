@@ -21,7 +21,7 @@ Task<std::string> Server::Impl::handle_listen_wire(const nlohmann::json& json_ms
                                       "Method not found: subscriptions/listen");
         }
         owner = session;
-        sink = [session](std::string_view message) { return session->writer->write_message(message); };
+        sink = [session](std::string_view message) { return session->writer.write_message(message); };
     } else if (scope.notifications) {
         sink = scope.notifications;
     } else {

@@ -27,8 +27,16 @@ Server::Impl::~Impl() {
 }
 
 std::unique_ptr<Server> Server::session_server() const {
+    auto impl = std::make_shared<Impl>(impl_->registry);
+    impl->direct_counters = impl_->direct_counters;
+    impl->mrtr_counters = impl_->mrtr_counters;
+    {
+        std::scoped_lock lock(impl_->mrtr_mutex);
+        impl->mrtr_options = impl_->mrtr_options;
+        impl->mrtr_codec = impl_->mrtr_codec;
+    }
     // The constructor is private, which std::make_unique cannot reach.
-    return std::unique_ptr<Server>(new Server(std::make_shared<Impl>(impl_->registry)));
+    return std::unique_ptr<Server>(new Server(std::move(impl)));
 }
 
 std::shared_ptr<detail::RunControl> Server::run_control() const { return impl_->run_control; }
@@ -699,24 +707,20 @@ void Server::Impl::reset_session(const std::shared_ptr<Session>& session) {
     // posted there and never waited on: waiting would deadlock on the session strand itself, and
     // would never return when the io_context is stopped or was never run.
     session->stopping.store(true, std::memory_order_release);
-    if (session->strand) {
-        // Guarded for the same reason as the close below: queueing the hand-off allocates, and an
-        // exception escaping ~Server would terminate the process.
-        try {
-            boost::asio::post(*session->strand, [impl = shared_from_this(), session] {
-                impl->abandon_session_work(session);
-            });
-        } catch (const std::exception&) {
-        }
+    // Guarded for the same reason as the close below: queueing the hand-off allocates, and an
+    // exception escaping ~Server would terminate the process.
+    try {
+        boost::asio::post(session->strand, [impl = shared_from_this(), session] {
+            impl->abandon_session_work(session);
+        });
+    } catch (const std::exception&) {
     }
-    if (session->transport) {
-        // Unregistering the session below is what frees the Server for reuse, and it must happen
-        // even for a transport that cannot close cleanly. This also runs from ~Server, where an
-        // escaping exception would terminate the process.
-        try {
-            session->transport->close();
-        } catch (const std::exception&) {
-        }
+    // Unregistering the session below is what frees the Server for reuse, and it must happen even
+    // for a transport that cannot close cleanly. This also runs from ~Server, where an escaping
+    // exception would terminate the process.
+    try {
+        session->transport->close();
+    } catch (const std::exception&) {
     }
 
     {

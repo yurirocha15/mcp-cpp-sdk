@@ -103,6 +103,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `Server::on_subscribe()` and `on_unsubscribe()` callbacks receive the request's
   `Context` and run before the change is recorded; an exception they throw
   refuses it.
+- An idle Streamable HTTP session of 2025-11-25 or earlier takes about 3.3 KB of
+  heap instead of 9.3 KB, as measured in a gateway holding 1,000 such sessions.
 
 ### Deprecated
 

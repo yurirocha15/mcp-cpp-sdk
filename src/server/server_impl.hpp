@@ -846,11 +846,16 @@ struct Server::PendingRequest {
 };
 
 struct Server::Session {
+    Session(std::shared_ptr<ITransport> session_transport, boost::asio::any_io_executor session_strand)
+        : transport(std::move(session_transport)),
+          strand(std::move(session_strand)),
+          writer(transport, strand) {}
+
     std::shared_ptr<ITransport> transport;
     MemoryTransport* memory_transport = nullptr;
     const HttpServerTransport* http_transport = nullptr;
-    std::unique_ptr<boost::asio::any_io_executor> strand;
-    std::shared_ptr<detail::SerializedTransportWriter> writer;
+    boost::asio::any_io_executor strand;
+    detail::SerializedTransportWriter writer;
     std::map<std::string, PendingRequest> pending_requests;
     std::map<std::string, std::shared_ptr<std::atomic<bool>>> in_flight;
     /// Subscribed URI to the session_epoch() it was made in. A subscription from a session the
@@ -858,6 +863,7 @@ struct Server::Session {
     std::map<std::string, std::uint64_t> subscriptions;
     /// Bytes of the URIs in `subscriptions`.
     std::size_t subscription_bytes{0};
+    /// Made by the first wait for the session's dispatches to drain. Used on the strand only.
     std::shared_ptr<boost::asio::steady_timer> drain_timer;
     std::atomic_size_t active_dispatches{0};
     /// The size of the messages being dispatched, on transports that hand over text.
@@ -1210,8 +1216,10 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
             }
             // The session's end waits on its strand for its work to drain.
             try {
-                boost::asio::post(*session->strand, [owner = session] {
-                    owner->drain_timer->expires_at(std::chrono::steady_clock::now());
+                boost::asio::post(session->strand, [owner = session] {
+                    if (owner->drain_timer) {
+                        owner->drain_timer->expires_at(std::chrono::steady_clock::now());
+                    }
                 });
             } catch (...) {
                 // Queueing allocates, and a destructor must not throw.

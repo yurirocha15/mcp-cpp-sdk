@@ -202,10 +202,10 @@ MessageSender Server::Impl::notification_route(
             return Impl::skip_write();
         }
         if (related_request) {
-            return session->writer->write_related(std::make_shared<const std::string>(message),
-                                                  related_request);
+            return session->writer.write_related(std::make_shared<const std::string>(message),
+                                                 related_request);
         }
-        return session->writer->write_message(message);
+        return session->writer.write_message(message);
     };
 }
 
@@ -214,7 +214,7 @@ MessageSender Server::Impl::notification_route(
 Task<void> Server::Impl::dispatch_request(nlohmann::json json_msg,
                                           std::shared_ptr<const std::string> principal) {
     auto session = session_snapshot();
-    if (!session || !session->writer) {
+    if (!session) {
         throw std::runtime_error("server dispatch requires an active session");
     }
     const auto epoch = Impl::session_epoch(*session);
@@ -275,7 +275,7 @@ Task<void> Server::Impl::dispatch_request(nlohmann::json json_msg,
         // The handler wrote its answer itself (a subscription the server closed).
         co_return;
     }
-    co_await session->writer->write_message(wire);
+    co_await session->writer.write_message(wire);
 }
 
 Task<std::string> Server::Impl::dispatch_request_wire(
