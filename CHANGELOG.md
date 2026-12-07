@@ -116,8 +116,6 @@ Versioning; a `0.x` version is a stable release unless its version has an
   another session has in progress.
 - In a 2025-11-25 session, a POST answered as an SSE stream starts with a priming
   event; `set_legacy_stream_options()` turns it off or adds a `retry` field.
-- `mcp::constants::event_store::g_MAX_BYTES` is renamed `g_DEFAULT_MAX_BYTES`,
-  the default of `HttpRunOptions::event_store_max_bytes`.
 - Over Streamable HTTP, a message that belongs to no request and that no stream
   can carry waits for its 2025-11-25 or earlier session's first GET stream, up
   to the queue and byte limits.
@@ -188,7 +186,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
   `StdioSessionOptions::on_restart_failed` take their text as `std::string_view`.
 - `auth::TokenValidator` and `AsyncBearerTokenValidator` take the token as
   `std::string_view`, which stays valid until their task completes.
-- `mcp::constants::event_store::g_MAX_BYTES` is renamed `g_DEFAULT_MAX_BYTES`.
+- `mcp::constants::event_store::g_MAX_BYTES` is renamed `g_DEFAULT_MAX_BYTES`,
+  the default of `HttpRunOptions::event_store_max_bytes`.
 
 ## [0.4.0] - 2026-11-26
 
