@@ -710,7 +710,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {runner: macos-15-intel, bottle_tag: sequoia}
           - {runner: macos-15, bottle_tag: arm64_sequoia}
           - {runner: ubuntu-24.04, bottle_tag: x86_64_linux}
           - {runner: ubuntu-24.04-arm, bottle_tag: arm64_linux}

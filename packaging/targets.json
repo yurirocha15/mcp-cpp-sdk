@@ -192,7 +192,6 @@
     "homebrew": {
         "tap": "yurirocha15/homebrew-mcp-cpp-sdk",
         "bottle_tags": [
-            "sequoia",
             "arm64_sequoia",
             "x86_64_linux",
             "arm64_linux"

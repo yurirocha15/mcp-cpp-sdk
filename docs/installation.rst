@@ -22,7 +22,7 @@ project links it.
    * - :doc:`Arch Linux <installation/arch>`
      - x86_64
    * - :doc:`macOS with Homebrew <installation/homebrew>`
-     - Intel, Apple silicon
+     - Apple silicon
    * - :doc:`Linux with Homebrew <installation/homebrew>`
      - x86_64, arm64
    * - :doc:`Windows with MSVC 2022 <installation/windows>`

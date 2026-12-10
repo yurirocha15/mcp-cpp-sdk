@@ -145,6 +145,11 @@ Versioning; a `0.x` version is a stable release unless its version has an
   and `set_legacy_sse()`) carries `[[deprecated]]`; the specification deprecates
   it.
 
+### Removed
+
+- The Homebrew tap has no bottle for macOS on Intel, which Homebrew stopped
+  supporting in September 2026; build the SDK from source there.
+
 ### Fixed
 
 - `Server::run_http()` now answers the requests being served at shutdown, within

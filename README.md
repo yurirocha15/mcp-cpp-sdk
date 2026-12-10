@@ -28,7 +28,7 @@ A C++20 SDK for the [Model Context Protocol](https://modelcontextprotocol.io) (M
 | Fedora 43 / 44 | [RPM repository](https://mcp-cpp-sdk.yurirocha.com/installation/fedora.html) |
 | AlmaLinux, Rocky Linux, RHEL 9 / 10 | [RPM repository](https://mcp-cpp-sdk.yurirocha.com/installation/enterprise-linux.html) |
 | Arch Linux | AUR package [`mcp-cpp-sdk`](https://mcp-cpp-sdk.yurirocha.com/installation/arch.html) |
-| macOS / Linux | `brew install yurirocha15/mcp-cpp-sdk/mcp-cpp-sdk` |
+| macOS (Apple silicon) / Linux | `brew install yurirocha15/mcp-cpp-sdk/mcp-cpp-sdk` |
 | Windows x64 | [`choco install mcp-cpp-sdk`](https://mcp-cpp-sdk.yurirocha.com/installation/windows.html) |
 | Any platform | CMake `FetchContent`, below |
 
