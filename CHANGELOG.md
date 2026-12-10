@@ -6,7 +6,7 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-08
+## [0.5.0] - 2026-12-11
 
 ### Highlights
 
