@@ -405,8 +405,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
-            bottle_tag: sequoia
           - runner: macos-15
             bottle_tag: arm64_sequoia
           - runner: ubuntu-24.04

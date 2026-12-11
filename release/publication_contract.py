@@ -36,6 +36,14 @@ _V1_NATIVE_TARGET_IDS = (
     "el-9-x86_64", "el-9-aarch64", "el-10-x86_64", "el-10-aarch64",
 )
 _V1_BUILDER_FIELDS = frozenset({"id", "image", "image_digest"})
+# Contracts signed before 0.5.0 also list the Intel macOS bottle, ``sequoia``.
+_HOMEBREW_TARGETS = tuple(
+    {"tap": "yurirocha15/homebrew-mcp-cpp-sdk", "bottle_tags": tags}
+    for tags in (
+        ["arm64_sequoia", "x86_64_linux", "arm64_linux"],
+        ["sequoia", "arm64_sequoia", "x86_64_linux", "arm64_linux"],
+    )
+)
 @dataclass(frozen=True)
 class PublicationContract:
     """Normalized schema-v1 policy retained inside an immutable release."""
@@ -154,10 +162,6 @@ def parse_publication_contract(value: object) -> PublicationContract:
         raise ValidationError("publication contract channel targets are incomplete")
     expected_channel_targets = {
         "aur": {"package_base": "mcp-cpp-sdk", "architectures": ["x86_64"]},
-        "homebrew": {
-            "tap": "yurirocha15/homebrew-mcp-cpp-sdk",
-            "bottle_tags": ["sequoia", "arm64_sequoia", "x86_64_linux", "arm64_linux"],
-        },
         "chocolatey": {
             "package_id": "mcp-cpp-sdk",
             "architecture": "x86_64",
@@ -165,7 +169,11 @@ def parse_publication_contract(value: object) -> PublicationContract:
             "runtime": "MD",
         },
     }
-    if channel_targets != expected_channel_targets:
+    if (
+        {name: channel_targets[name] for name in expected_channel_targets}
+        != expected_channel_targets
+        or channel_targets["homebrew"] not in _HOMEBREW_TARGETS
+    ):
         raise ValidationError("publication contract channel target schema is not exact")
 
     destination_fields = {

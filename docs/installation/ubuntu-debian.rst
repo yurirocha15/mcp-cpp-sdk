@@ -60,11 +60,11 @@ static library.
 Uninstall
 ---------
 
-1. Remove the packages, including the shared library ``libmcp-cpp-sdk0.4.0``:
+1. Remove the packages, including the shared library ``libmcp-cpp-sdk0.5.0``:
 
    .. code-block:: bash
 
-      sudo apt remove libmcp-cpp-sdk-dev libmcp-cpp-sdk-static-dev libmcp-cpp-sdk0.4.0
+      sudo apt remove libmcp-cpp-sdk-dev libmcp-cpp-sdk-static-dev libmcp-cpp-sdk0.5.0
 
 2. Remove the repository and its key:
 

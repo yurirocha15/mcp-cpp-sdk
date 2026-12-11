@@ -16,7 +16,7 @@ A C++20 SDK for the [Model Context Protocol](https://modelcontextprotocol.io) (M
 - **Three transports**: Stdio, WebSocket and Streamable HTTP.
 - **Protocol revisions**: A `Server` serves revision `2026-07-28` alongside `2025-11-25` and earlier on the same transport. A `Client` detects which one the server speaks when it connects.
 - **Tested against the spec**: The official MCP conformance suites run in CI against protocol `2025-11-25`, and [known gaps](conformance/expected-failures.yml) are listed. A separate job reports the alpha runner's `2026-07-28` scenarios without gating. This is not an official SDK tier rating.
-- **Fast**: Throughput and latency on par with the official Rust SDK in our [benchmark](benchmark/RESULTS.md).
+- **Fast**: At full load in our [benchmark](benchmark/RESULTS.md), it serves more requests per second than the official Rust SDK with lower p99 latency, and with coroutine handlers it uses less memory.
 
 ## Quick Start
 
@@ -28,7 +28,7 @@ A C++20 SDK for the [Model Context Protocol](https://modelcontextprotocol.io) (M
 | Fedora 43 / 44 | [RPM repository](https://mcp-cpp-sdk.yurirocha.com/installation/fedora.html) |
 | AlmaLinux, Rocky Linux, RHEL 9 / 10 | [RPM repository](https://mcp-cpp-sdk.yurirocha.com/installation/enterprise-linux.html) |
 | Arch Linux | AUR package [`mcp-cpp-sdk`](https://mcp-cpp-sdk.yurirocha.com/installation/arch.html) |
-| macOS / Linux | `brew install yurirocha15/mcp-cpp-sdk/mcp-cpp-sdk` |
+| macOS (Apple silicon) / Linux | `brew install yurirocha15/mcp-cpp-sdk/mcp-cpp-sdk` |
 | Windows x64 | [`choco install mcp-cpp-sdk`](https://mcp-cpp-sdk.yurirocha.com/installation/windows.html) |
 | Any platform | CMake `FetchContent`, below |
 
@@ -45,7 +45,7 @@ include(FetchContent)
 FetchContent_Declare(
     mcp-cpp-sdk
     GIT_REPOSITORY https://github.com/yurirocha15/mcp-cpp-sdk.git
-    GIT_TAG v0.4.0
+    GIT_TAG v0.5.0
 )
 # Skip the SDK's own tests, examples and docs.
 set(BUILD_TESTING OFF)
