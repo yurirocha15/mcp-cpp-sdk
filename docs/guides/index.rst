@@ -6,6 +6,7 @@ Guides
 
    async-mode
    sync-to-async
+   c-api
    testing
    error-handling
    oauth-security

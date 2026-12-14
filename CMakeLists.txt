@@ -1049,6 +1049,20 @@ if(BUILD_EXAMPLES)
     target_link_libraries(${example_target} PRIVATE mcp-cpp-sdk)
   endforeach()
 
+  # The C programs, linked as a C program links the installed SDK.
+  foreach(example IN ITEMS server client)
+    add_executable(example-c-${example} examples/c/${example}.c)
+    target_link_libraries(example-c-${example}
+                          PRIVATE "mcp::c_${MCP_CPP_SDK_DEFAULT_LINKAGE}")
+    if(ENABLE_SANITIZERS)
+      # The library's UndefinedBehaviorSanitizer checks need the sanitizer's C++
+      # runtime, which a C link leaves out.
+      set_target_properties(example-c-${example} PROPERTIES LINKER_LANGUAGE CXX)
+    endif()
+  endforeach()
+  # Launches the server that is built beside it.
+  add_dependencies(example-c-client example-c-server)
+
   add_executable(example-server-stdio examples/servers/stdio/server_stdio.cpp)
   target_link_libraries(example-server-stdio PRIVATE mcp-cpp-sdk)
 
