@@ -19,6 +19,15 @@
 
 namespace mcp::detail {
 
+/// Whether every byte of @p value is an RFC 9110 field-value character: VCHAR, obs-text, SP or HTAB.
+inline bool is_field_value(std::string_view value) {
+    return std::ranges::all_of(value, [](char raw) {
+        const auto byte = static_cast<unsigned char>(raw);
+        return byte == '\t' ||
+               (byte >= constants::unicode::g_C0_CONTROLS_END && byte != constants::unicode::g_DELETE);
+    });
+}
+
 /// Whether @p custom names Authorization, in any case.
 inline bool holds_authorization(
     const std::shared_ptr<const std::map<std::string, std::string>>& custom) {
@@ -48,6 +57,9 @@ struct ApplicationHeaders {
         }
         if (bearer_token_provider) {
             const auto token = bearer_token_provider();
+            if (!is_field_value(token)) {
+                throw std::invalid_argument("The bearer token holds a control character");
+            }
             if (!token.empty()) {
                 request.set(boost::beast::http::field::authorization, "Bearer " + token);
             }
@@ -86,12 +98,7 @@ inline void validate_custom_headers(const std::map<std::string, std::string>& he
             throw std::invalid_argument("The header " + entry->first +
                                         " is named twice, in different case");
         }
-        const bool valid_value = std::ranges::all_of(entry->second, [](char raw) {
-            const auto byte = static_cast<unsigned char>(raw);
-            return byte == '\t' || (byte >= constants::unicode::g_C0_CONTROLS_END &&
-                                    byte != constants::unicode::g_DELETE);
-        });
-        if (!valid_value) {
+        if (!is_field_value(entry->second)) {
             throw std::invalid_argument("The value of the header " + entry->first +
                                         " holds a control character");
         }
