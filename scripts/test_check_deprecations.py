@@ -69,6 +69,11 @@ class DeprecationRegistryCheckTest(unittest.TestCase):
         header = f'/** @deprecated Probing. */\nMCP_DEPRECATED("{SPEC_MESSAGE}")\n[[nodiscard]] MCP_API int start_probing(int count);\n'
         self.assertEqual(self.run_check(header), [])
 
+    def test_listed_c_function_with_its_message_passes(self) -> None:
+        self.probe_row["declarations"] = ["include/mcp/probe.hpp:mcp_start_probing"]
+        header = f'MCP_C_DEPRECATED("{SPEC_MESSAGE}")\nMCP_API int mcp_start_probing(int count);\n'
+        self.assertEqual(self.run_check(header), [])
+
     def test_listed_enumerator_and_variable_pass(self) -> None:
         self.probe_row["declarations"] = [
             "include/mcp/probe.hpp:eProbing",

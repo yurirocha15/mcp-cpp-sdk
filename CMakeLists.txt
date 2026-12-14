@@ -199,7 +199,15 @@ set(MCP_CPP_SDK_SOURCES
     src/transport/sse_legacy_client.cpp
     src/transport/sse_legacy_server.cpp
     src/transport/modern_exchange.cpp
-    src/transport/websocket.cpp)
+    src/transport/websocket.cpp
+    src/c/common.cpp
+    src/c/server.cpp
+    src/c/client.cpp)
+# mcp_version() returns it.
+set_source_files_properties(
+  src/c/common.cpp
+  PROPERTIES COMPILE_DEFINITIONS
+             "MCP_C_API_VERSION=\"${MCP_CPP_SDK_VERSION_FULL}\"")
 
 # The headers the library's sources share live in src/include and are never
 # installed. They share the mcp/ prefix with the public headers, so no path may
@@ -477,6 +485,9 @@ if(BUILD_TESTING)
       test/auth/auth_integration_test.cpp
       test/auth/auth_oauth_test.cpp
       test/auth/auth_token_endpoint_auth_test.cpp
+      test/c/c_api_common_test.cpp
+      test/c/c_api_server_test.cpp
+      test/c/c_api_client_test.cpp
       test/client/client_core_test.cpp
       test/client/client_endpoint_test.cpp
       test/client/client_listen_test.cpp

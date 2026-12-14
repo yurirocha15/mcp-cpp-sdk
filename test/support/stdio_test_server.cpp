@@ -181,6 +181,12 @@ void add_tools(mcp::Server& server, int argc, char** argv) {
             const auto answer = co_await ctx.elicit(*question);
             co_return json{{"answer", answer.content ? answer.content->value("v", json()) : json()}};
         });
+    server.add_tool<json, json>(
+        "refuse", "Answers with the JSON-RPC error whose code it is given", json{{"type", "object"}},
+        [](mcp::Context&, json args) -> mcp::Task<json> {
+            throw mcp::RequestError(args.value("code", 0), "refused", json{{"reason", "asked to"}});
+            co_return json::object();
+        });
     server.add_tool<json, json>("crash", "Ends the process at once", json{{"type", "object"}},
                                 [](mcp::Context&, json args) -> mcp::Task<json> {
                                     std::cout.flush();
