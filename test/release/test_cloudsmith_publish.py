@@ -193,7 +193,10 @@ class CloudsmithPublisherTest(unittest.TestCase):
         self.assertEqual(result, "PUBLISHED")
         self.assertEqual(calls[0], ["cloudsmith", "whoami", "-F", "json"])
         pushes = [call for call in calls if call[1] == "push"]
-        self.assertEqual(pushes[0][:4], ["cloudsmith", "push", "deb", "example/mcp-cpp-sdk/ubuntu/noble"])
+        self.assertEqual(
+            pushes,
+            [["cloudsmith", "push", "deb", "example/mcp-cpp-sdk/ubuntu/noble", str(root / asset), "--no-wait-for-sync"]],
+        )
         self.assertEqual(listings, [])
 
     def test_identical_remote_digest_is_skipped_and_conflict_fails(self):
