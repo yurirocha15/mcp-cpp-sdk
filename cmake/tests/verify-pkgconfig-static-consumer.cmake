@@ -1,5 +1,7 @@
 if(NOT DEFINED MCP_CPP_SDK_BUILD_DIR
    OR NOT DEFINED MCP_CPP_SDK_TEST_SOURCE
+   OR NOT DEFINED MCP_CPP_SDK_C_TEST_SOURCE
+   OR NOT DEFINED MCP_CPP_SDK_C_COMPILER
    OR NOT DEFINED MCP_CPP_SDK_CXX_COMPILER
    OR NOT DEFINED MCP_CPP_SDK_INSTALL_LIBDIR
    OR NOT DEFINED MCP_CPP_SDK_BOOST_INCLUDE_DIRS
@@ -126,6 +128,28 @@ _mcp_pkg_config(_plain_flags --cflags --libs mcp-cpp-sdk-static)
 _mcp_require_flags("pkg-config" "${_plain_flags}" "-lmcp-cpp-sdk-static"
                    "-lssl" "-lcrypto")
 _mcp_link_and_run("pkg-config" "${_plain_flags}" "${_test_executable}")
+
+# A C compiler links the C++ runtime only when the .pc file names it. Clang's C
+# driver leaves out the C++ parts of a sanitizer runtime as well, so a build
+# with test link options skips this.
+if(NOT _test_link_options)
+  separate_arguments(_c_arguments UNIX_COMMAND "${_plain_flags}")
+  set(_c_executable "${_test_root}/c-consumer")
+  execute_process(
+    COMMAND "${MCP_CPP_SDK_C_COMPILER}" -std=c99 "${MCP_CPP_SDK_C_TEST_SOURCE}"
+            ${_c_arguments} -o "${_c_executable}"
+    RESULT_VARIABLE c_result
+    OUTPUT_VARIABLE c_output
+    ERROR_VARIABLE c_output)
+  if(NOT c_result EQUAL 0)
+    message(FATAL_ERROR "C consumer failed to link:\n${c_output}\n"
+                        "flags: ${_plain_flags}")
+  endif()
+  execute_process(COMMAND "${_c_executable}" RESULT_VARIABLE c_run_result)
+  if(NOT c_run_result EQUAL 0)
+    message(FATAL_ERROR "C consumer exited ${c_run_result}")
+  endif()
+endif()
 
 # --static also asks for OpenSSL's own static dependencies. Several
 # distributions list libraries in libcrypto.pc (zlib, zstd) that their OpenSSL
