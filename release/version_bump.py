@@ -3,8 +3,9 @@
 
 ``prepare VERSION`` writes ``VERSION``, dates the changelog's Unreleased entries
 as the VERSION section, and, for a stable version, updates the documentation
-that names the latest release. ``check`` fails when that documentation names
-another version than ``VERSION``. Run both from the repository root:
+and the ROS ``package.xml`` that name the latest release. ``check`` fails when
+one of them names another version than ``VERSION``. Run both from the
+repository root:
 
     python3 -m release.version_bump prepare 0.4.0
     python3 -m release.version_bump check
@@ -60,6 +61,8 @@ PINS = (
         1,
     ),
     Pin("docs/installation/windows.rst", r"choco install mcp-cpp-sdk --version=", r"$", "version", 1),
+    # bloom aborts a release whose package.xml names another version.
+    Pin("package.xml", r"<version>", r"</version>", "version", 1),
     Pin(
         ".github/ISSUE_TEMPLATE/bug_report.yml",
         r"placeholder: v",
