@@ -205,7 +205,14 @@ Signal Handling
 ~~~~~~~~~~~~~~~
 
 ``run_stdio()`` and ``run_http()`` handle ``SIGINT`` and ``SIGTERM`` themselves,
-and ``server.stop()`` ends them the same way. A program that runs the event loop
+and ``server.stop()`` ends them the same way. While a run lasts, the signals go to
+it instead of the program's own handlers. When the last run in progress returns,
+the handlers the runs replaced are put back, and a handler the program installed
+during a run stays. The exception is a signal that a ``boost::asio::signal_set``
+of the program still handles: Asio's handler stays for it, and Asio sets the
+default action once that set stops handling it. A signal that arrives while the
+last run returns, after the run stops handling it and before the program's
+handler is back, takes the default action. A program that runs the event loop
 itself, with ``Server::run()``, handles the signals as below.
 
 Handle ``SIGINT`` and ``SIGTERM`` to trigger the shutdown. ``mcp::graceful_shutdown()`` in ``mcp/core/signal.hpp`` closes the transport and stops the ``io_context`` after in-flight work finishes or times out.

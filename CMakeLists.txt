@@ -162,6 +162,7 @@ set(MCP_CPP_SDK_SOURCES
     src/client/skills.cpp
     src/server/server_stdio.cpp
     src/server/run_control.cpp
+    src/server/run_signals.cpp
     src/server/server_http.cpp
     src/server/server_tool.cpp
     src/server/apps.cpp

@@ -1,4 +1,5 @@
 #include "mcp/detail/server/run_control.hpp"
+#include "run_signals.hpp"
 
 #include <mcp/core/async.hpp>
 #include <mcp/core/signal.hpp>
@@ -38,8 +39,8 @@ void Server::run_stdio(std::istream& input, std::ostream& output) {
                 watchdog = graceful_shutdown(io_ctx, transport);
             }
         };
-        boost::asio::signal_set signals(io_ctx, SIGINT, SIGTERM);
-        signals.async_wait([&shut_down](const boost::system::error_code& ec, int) {
+        detail::RunSignals signals(executor);
+        signals.set().async_wait([&shut_down](const boost::system::error_code& ec, int) {
             if (ec == boost::asio::error::operation_aborted) {
                 return;
             }
@@ -55,7 +56,7 @@ void Server::run_stdio(std::istream& input, std::ostream& output) {
             },
             [&](std::exception_ptr e) {
                 ep = std::move(e);
-                signals.cancel();
+                signals.set().cancel();
                 if (watchdog) {
                     watchdog->cancel();
                 }
