@@ -55,7 +55,9 @@ test -n "${cache_path}"
 python3 -I -S scripts/run_release_tool.py release.package_validation copy-exact-file \
   --source "${archive}" --destination "${cache_path}"
 
-brew install --build-from-source "${tap}/mcp-cpp-sdk"
+# Build as the tap's bottle job does: for Homebrew's oldest supported CPU, not -march=native
+# for whichever runner this lands on.
+brew install --build-bottle "${tap}/mcp-cpp-sdk"
 brew test "${tap}/mcp-cpp-sdk"
 mkdir -p "${work_dir}"
 python3 -I -S scripts/run_release_tool.py release.package_validation homebrew-consumer \
