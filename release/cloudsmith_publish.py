@@ -453,6 +453,8 @@ def publish_routes(
                 continue
             if state == "missing":
                 destination = f"{coordinate}/{route.distribution}/{route.release}"
+                # _wait_for_routes waits for the sync with its own bound; the CLI's wait
+                # has none and would count against _run's timeout.
                 run(
                     [
                         "cloudsmith",
@@ -460,6 +462,7 @@ def publish_routes(
                         "deb" if package_format == "apt" else "rpm",
                         destination,
                         str(path),
+                        "--no-wait-for-sync",
                     ]
                 )
                 published = True

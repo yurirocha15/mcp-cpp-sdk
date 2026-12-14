@@ -44,7 +44,7 @@ class HomebrewCandidateScriptTests(unittest.TestCase):
             'brew audit --strict --formula "${tap}/mcp-cpp-sdk"',
             'brew --cache --build-from-source "${tap}/mcp-cpp-sdk"',
             "release.package_validation copy-exact-file",
-            'brew install --build-from-source "${tap}/mcp-cpp-sdk"',
+            'brew install --build-bottle "${tap}/mcp-cpp-sdk"',
             'brew test "${tap}/mcp-cpp-sdk"',
             "release.package_validation homebrew-consumer",
         )
