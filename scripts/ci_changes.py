@@ -15,10 +15,10 @@ request still constructs the source archive and recipes when it changes what
 they read. A manual run builds the packages on any branch, and the release
 workflow builds and validates every package again before publishing.
 
-The release checks also read the text in the documentation that names the
-release version (release/version_bump.py PINS), so a change to that text counts
-for them, and CHANGELOG.md, whose entries they check and from which the release
-notes are written.
+The release checks also read the text in the documentation and package.xml that
+names the release version (release/version_bump.py PINS), so a change to that
+text counts for them, and CHANGELOG.md, whose entries they check and from which
+the release notes are written.
 
 ci.yml calls conformance.yml and conformance-guards.yml as its conformance and
 conformance_guards jobs, and docs-build.yml as its docs job, so they count for the CI result.
@@ -54,6 +54,7 @@ NO_JOB_PATTERNS = (
     ".gitignore",
     ".pre-commit-config.yaml",
     "Makefile",
+    "package.xml",
 )
 LIBRARY = (
     "CMakeLists.txt",

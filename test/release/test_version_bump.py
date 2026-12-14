@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from xml.etree import ElementTree
 
 from release.model import SemVer
 from release.version_bump import (
@@ -69,6 +70,11 @@ class VersionBumpTests(unittest.TestCase):
         changelog = (self.root / "CHANGELOG.md").read_text(encoding="utf-8")
         self.assertIn(f"## [Unreleased]\n\n## [{new}] - 2026-12-01\n\n### Highlights\n\n- The fix.\n", changelog)
         self.assertIn("## [0.3.0] - 2026-11-17", changelog)
+
+    def test_prepare_sets_the_ros_package_version(self) -> None:
+        shutil.copyfile(ROOT / "package.xml", self.root / "package.xml")
+        prepare(self.root, SemVer(9, 8, 7), date(2026, 12, 1))
+        self.assertEqual(ElementTree.parse(self.root / "package.xml").findtext("version"), "9.8.7")
 
     def test_release_candidate_leaves_the_documentation_alone(self) -> None:
         current = read_version(self.root)
