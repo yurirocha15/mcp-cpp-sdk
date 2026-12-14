@@ -1,5 +1,6 @@
 #include "mcp/detail/server/run_control.hpp"
 #include "mcp/detail/transport/manager_run.hpp"
+#include "run_signals.hpp"
 
 #include <mcp/core/async.hpp>
 #include <mcp/core/constants.hpp>
@@ -258,9 +259,10 @@ void Server::run_http(const std::string& host, uint16_t port, const HttpRunOptio
         // handlers still running have not finished by then.
         detail::ShutdownDeadline deadline;
         auto strand = boost::asio::make_strand(io_ctx);
-        boost::asio::signal_set signals(strand, SIGINT, SIGTERM);
-        const auto run = std::make_shared<HttpRun>(options, manager, io_ctx, strand, signals, deadline);
-        signals.async_wait([run](const boost::system::error_code& ec, int) {
+        detail::RunSignals signals(strand);
+        const auto run =
+            std::make_shared<HttpRun>(options, manager, io_ctx, strand, signals.set(), deadline);
+        signals.set().async_wait([run](const boost::system::error_code& ec, int) {
             if (ec == boost::asio::error::operation_aborted) {
                 return;
             }

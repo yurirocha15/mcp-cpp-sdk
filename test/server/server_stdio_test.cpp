@@ -835,4 +835,55 @@ TEST_F(ServerStdioTest, RunStdioExitsCleanlyOnEmptyInput) {
     EXPECT_TRUE(output.str().empty());
 }
 
+namespace {
+
+volatile std::sig_atomic_t g_handled_by = 0;
+
+void program_handler(int /*number*/) { g_handled_by = 1; }
+
+void handler_installed_during_the_run(int /*number*/) { g_handled_by = 2; }
+
+/// Raises @p number and returns what its handler recorded: 1 for program_handler, 2 for
+/// handler_installed_during_the_run.
+int handled_by(int number) {
+    g_handled_by = 0;
+    static_cast<void>(std::raise(number));
+    return g_handled_by;
+}
+
+}  // namespace
+
+TEST_F(ServerStdioTest, RunStdioRestoresTheSignalHandlersItReplaced) {
+    const auto previous_interrupt = std::signal(SIGINT, program_handler);
+    const auto previous_terminate = std::signal(SIGTERM, program_handler);
+    std::istringstream input("");
+    std::ostringstream output;
+
+    server_->run_stdio(input, output);
+
+    EXPECT_EQ(handled_by(SIGINT), 1);
+    EXPECT_EQ(handled_by(SIGTERM), 1);
+    static_cast<void>(std::signal(SIGINT, previous_interrupt));
+    static_cast<void>(std::signal(SIGTERM, previous_terminate));
+}
+
+TEST_F(ServerStdioTest, ASignalHandlerInstalledDuringTheRunStaysAfterIt) {
+    const auto previous_interrupt = std::signal(SIGINT, program_handler);
+    BlockingStreambuf sbuf;
+    std::istream input(&sbuf);
+    CollectingStreambuf obuf;
+    std::ostream output(&obuf);
+    sbuf.feed(make_initialize_request("1").dump() + "\n");
+
+    std::thread server_thread([&] { server_->run_stdio(input, output); });
+    // The run installs its handlers before it serves, so they are in place once it answers.
+    EXPECT_TRUE(obuf.wait_for_lines(1, g_response_budget)) << "no response line was written";
+    static_cast<void>(std::signal(SIGINT, handler_installed_during_the_run));
+    sbuf.close();
+    server_thread.join();
+
+    EXPECT_EQ(handled_by(SIGINT), 2);
+    static_cast<void>(std::signal(SIGINT, previous_interrupt));
+}
+
 }  // namespace server_stdio_test
