@@ -15,6 +15,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 - `Server::run_stdio()` and `run_http()` put back the program's `SIGINT` and
   `SIGTERM` handlers when they return, instead of leaving the default ones.
+- `Client::close()` and the end of the connection fail a 2026-07-28 call at once
+  while the client's handler answers the server's question, and
+  `ClientOptions::task_timeout` bounds that wait for a task.
 
 ## [0.5.0] - 2026-12-14
 
