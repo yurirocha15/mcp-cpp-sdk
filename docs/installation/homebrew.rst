@@ -4,7 +4,7 @@ Install with Homebrew
 Requirements
 ------------
 
-* Homebrew on macOS (Intel or Apple silicon) or on Linux (x86_64 or arm64)
+* Homebrew on macOS with Apple silicon, or on Linux (x86_64 or arm64)
 
 Install from the tap
 --------------------

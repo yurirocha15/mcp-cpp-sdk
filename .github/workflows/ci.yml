@@ -219,7 +219,7 @@ jobs:
       run: python scripts/init.py
 
     - name: Setup ccache
-      uses: hendrikmuhs/ccache-action@dbeefd73e8e2ffc1bbc412570072735eb4db3607 # v1.2.25
+      uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
       with:
         key: ${{ matrix.os }}-cxx${{ matrix.cppstd }}-${{ matrix.linkage }}-ccache-${{ github.ref }}
         save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -326,7 +326,7 @@ jobs:
       run: python -m pip install gcovr==8.8
 
     - name: Setup ccache
-      uses: hendrikmuhs/ccache-action@dbeefd73e8e2ffc1bbc412570072735eb4db3607 # v1.2.25
+      uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
       with:
         key: ubuntu-24.04-sanitize-${{ matrix.compiler }}-ccache-${{ github.ref }}
         save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -412,7 +412,7 @@ jobs:
       run: python scripts/init.py
 
     - name: Setup ccache
-      uses: hendrikmuhs/ccache-action@dbeefd73e8e2ffc1bbc412570072735eb4db3607 # v1.2.25
+      uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
       with:
         key: ubuntu-24.04-tsan-${{ matrix.compiler }}-ccache-${{ github.ref }}
         save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -477,7 +477,7 @@ jobs:
       run: python scripts/init.py
 
     - name: Setup ccache
-      uses: hendrikmuhs/ccache-action@dbeefd73e8e2ffc1bbc412570072735eb4db3607 # v1.2.25
+      uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
       with:
         key: ubuntu-24.04-msan-ccache-${{ github.ref }}
         save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -710,7 +710,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {runner: macos-15-intel, bottle_tag: sequoia}
           - {runner: macos-15, bottle_tag: arm64_sequoia}
           - {runner: ubuntu-24.04, bottle_tag: x86_64_linux}
           - {runner: ubuntu-24.04-arm, bottle_tag: arm64_linux}

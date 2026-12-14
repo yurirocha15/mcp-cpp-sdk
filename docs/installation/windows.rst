@@ -19,7 +19,7 @@ Install with Chocolatey
 
    .. code-block:: powershell
 
-      choco install mcp-cpp-sdk --version=0.4.0
+      choco install mcp-cpp-sdk --version=0.5.0
 
    If ``choco`` cannot find that version yet, `install from the zip`_ instead.
    The package declares Chocolatey's ``vcredist140``, so the Visual C++ runtime

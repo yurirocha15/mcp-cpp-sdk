@@ -30,6 +30,11 @@ class PublicationContractCompatibilityTests(unittest.TestCase):
         del value["provider_controls"]
         parse_publication_contract(value)
 
+    def test_contract_without_intel_macos_bottle_parses(self) -> None:
+        value = self.contract()
+        value["channel_targets"]["homebrew"]["bottle_tags"].remove("sequoia")
+        parse_publication_contract(value)
+
     def test_unknown_or_missing_fields_are_rejected(self) -> None:
         extra = self.contract()
         extra["provider_controls_v2"] = {}

@@ -36,7 +36,7 @@ jobs:
           cache-dependency-path: conformance/runner/package-lock.json
 
       - name: Set up ccache
-        uses: hendrikmuhs/ccache-action@dbeefd73e8e2ffc1bbc412570072735eb4db3607 # v1.2.25
+        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
         with:
           key: ubuntu-24.04-conformance
           save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
