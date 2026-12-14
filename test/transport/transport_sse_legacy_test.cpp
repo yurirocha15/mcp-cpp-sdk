@@ -749,6 +749,16 @@ TEST_F(LegacySseTransportTest, ClientSendsTheBearerTokenOnTheStreamAndOnEveryPos
     }
 }
 
+TEST_F(LegacySseTransportTest, ClientRefusesABearerTokenWithAControlCharacter) {
+    IoThread io;
+    ScriptedPeer peer;
+    peer.start();
+    mcp::LegacySseClientTransport transport(io.executor(), peer.url());
+    transport.set_bearer_token_provider([] { return std::string("secret\r\nX-Extra: 1"); });
+    EXPECT_THROW(write_one(io, transport, "{}"), std::invalid_argument);
+    EXPECT_TRUE(peer.requests().empty());
+}
+
 namespace {
 
 /// A token that changes when it is renewed, so a retry shows which token it carried.

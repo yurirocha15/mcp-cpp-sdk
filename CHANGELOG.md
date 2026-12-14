@@ -20,6 +20,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
   `ClientOptions::task_timeout` bounds that wait for a task.
 - `Server::run_stdio()` returns at once when `stop()` is called as its session
   ends, instead of after the shutdown timeout.
+- `HttpClientTransport` and `LegacySseClientTransport` fail a request whose
+  bearer token holds a control character, without sending it.
 
 ## [0.5.0] - 2026-12-14
 
