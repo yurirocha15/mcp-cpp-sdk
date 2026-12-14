@@ -32,10 +32,12 @@ void Server::run_stdio(std::istream& input, std::ostream& output) {
 
         auto transport = std::make_shared<StdioTransport>(executor, input, output);
 
-        // SIGINT, SIGTERM and stop() end the run the same way, once.
+        // SIGINT, SIGTERM and stop() end the run the same way, once, and not after the session has
+        // ended: graceful_shutdown()'s watchdog would then hold io_ctx.run() until it fires.
         std::shared_ptr<boost::asio::steady_timer> watchdog;
-        const auto shut_down = [transport, &io_ctx, &watchdog] {
-            if (!watchdog) {
+        bool ended = false;
+        const auto shut_down = [transport, &io_ctx, &watchdog, &ended] {
+            if (!ended && !watchdog) {
                 watchdog = graceful_shutdown(io_ctx, transport);
             }
         };
@@ -56,6 +58,7 @@ void Server::run_stdio(std::istream& input, std::ostream& output) {
             },
             [&](std::exception_ptr e) {
                 ep = std::move(e);
+                ended = true;
                 signals.set().cancel();
                 if (watchdog) {
                     watchdog->cancel();

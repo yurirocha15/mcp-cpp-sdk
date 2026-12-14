@@ -19,6 +19,7 @@
 #include <condition_variable>
 #include <csignal>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -833,6 +834,25 @@ TEST_F(ServerStdioTest, RunStdioExitsCleanlyOnEmptyInput) {
     server_->run_stdio(input, output);
 
     EXPECT_TRUE(output.str().empty());
+}
+
+// The stop() that on_session_end() makes reaches the run after the session has ended, which leaves
+// the run nothing to shut down.
+TEST_F(ServerStdioTest, AStopAsTheSessionEndsLetsTheRunReturnAtOnce) {
+    bool ended = false;
+    server_->on_session_end([this, &ended](std::uint64_t) {
+        ended = true;
+        server_->stop();
+    });
+    std::istringstream input(make_initialize_request("1").dump() + "\n");
+    std::ostringstream output;
+
+    const auto began = std::chrono::steady_clock::now();
+    server_->run_stdio(input, output);
+    const auto took = std::chrono::steady_clock::now() - began;
+
+    EXPECT_TRUE(ended);
+    EXPECT_LT(took, std::chrono::milliseconds(mcp::constants::shutdown::g_TIMEOUT_MS));
 }
 
 namespace {
