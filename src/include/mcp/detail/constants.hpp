@@ -928,4 +928,17 @@ inline constexpr std::size_t g_QUEUED_MESSAGE_OVERHEAD = 512;
 
 }  // namespace transport_writer
 
+/// The C interface (mcp/c/mcp.h).
+namespace c_api {
+
+/// The threads that run a server's callbacks until mcp_server_set_callback_threads() sets them.
+inline constexpr unsigned g_DEFAULT_CALLBACK_THREADS = 4;
+
+/// Deepest nesting of arrays and objects accepted in JSON text the application passes. Half of
+/// peer_json::g_MAX_DEPTH: the rest is for the message such a value travels in, so that a peer with
+/// that limit reads it.
+inline constexpr std::size_t g_MAX_JSON_DEPTH = peer_json::g_MAX_DEPTH / 2;
+
+}  // namespace c_api
+
 }  // namespace mcp::detail::constants

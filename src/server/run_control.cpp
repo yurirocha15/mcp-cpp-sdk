@@ -33,9 +33,11 @@ RunControl::Registration RunControl::add(std::function<void()> stop,
                                          std::optional<boost::asio::any_io_executor> loop) {
     std::scoped_lock lock(mutex_);
     const auto id = next_id_++;
-    runs_.emplace(
-        id,
-        Run{.stop = std::move(stop), .loop = std::move(loop), .threads = {std::this_thread::get_id()}});
+    Run run{.stop = std::move(stop), .loop = std::move(loop), .threads = {std::this_thread::get_id()}};
+    const auto added = runs_.emplace(id, std::move(run)).first;
+    if (std::exchange(stop_pending_, false)) {
+        added->second.stop();
+    }
     return {shared_from_this(), id};
 }
 
@@ -59,6 +61,19 @@ void RunControl::stop_all() {
     for (const auto& [id, run] : runs_) {
         run.stop();
     }
+}
+
+void RunControl::stop_all_or_next() {
+    std::scoped_lock lock(mutex_);
+    stop_pending_ = runs_.empty();
+    for (const auto& [id, run] : runs_) {
+        run.stop();
+    }
+}
+
+void RunControl::drop_pending_stop() {
+    std::scoped_lock lock(mutex_);
+    stop_pending_ = false;
 }
 
 void RunControl::run_blocking(const std::function<Task<void>()>& start) {
