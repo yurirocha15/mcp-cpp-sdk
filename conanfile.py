@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from conan import ConanFile
-from conan.tools.build import check_min_cppstd
+from conan.tools.build import check_min_cppstd, stdcpp_library
 from conan.tools.cmake import CMake, CMakeDeps, CMakeToolchain, cmake_layout
 from conan.tools.files import copy
 
@@ -77,7 +77,8 @@ class McpCppSdkConan(ConanFile):
         if self.options.shared:
             self.options.rm_safe("fPIC")
 
-    def validate(self):
+    # A consumer below C++20 can still use the C API, so only building the library needs C++20.
+    def validate_build(self):
         check_min_cppstd(self, "20")
 
     def layout(self):
@@ -131,6 +132,12 @@ class McpCppSdkConan(ConanFile):
             self.cpp_info.system_libs.append("crypt32")
         elif self.settings.os == "Macos":
             self.cpp_info.frameworks.extend(["Security", "CoreFoundation"])
+        if not self.options.shared:
+            # A C compiler links neither the C++ runtime nor, on Linux, the math library.
+            if stdcpp_library(self):
+                self.cpp_info.system_libs.append(stdcpp_library(self))
+            if self.settings.os == "Linux":
+                self.cpp_info.system_libs.append("m")
         self.cpp_info.defines.append("MCP_DLL" if self.options.shared else "MCP_STATIC")
         self.cpp_info.set_property("cmake_file_name", "mcp-cpp-sdk")
         self.cpp_info.set_property("cmake_target_name", "mcp::sdk")
