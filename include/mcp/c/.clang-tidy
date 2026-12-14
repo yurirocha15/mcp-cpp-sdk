@@ -1,0 +1,30 @@
+---
+# C has no namespaces, so the names of the C API carry the prefix mcp_ (functions and types) or
+# MCP_ (enumerators and macros). clang-tidy reads only readability-identifier-naming from this file,
+# for the names first declared here, the handle structs that src/c/ defines included; the other
+# checks follow the configuration of the source file it checks.
+InheritParentConfig: true
+CheckOptions:
+  - key:             readability-identifier-naming.FunctionCase
+    value:           lower_case
+  - key:             readability-identifier-naming.FunctionPrefix
+    value:           'mcp_'
+  - key:             readability-identifier-naming.StructCase
+    value:           lower_case
+  - key:             readability-identifier-naming.StructPrefix
+    value:           'mcp_'
+  - key:             readability-identifier-naming.TypedefCase
+    value:           lower_case
+  - key:             readability-identifier-naming.TypedefPrefix
+    value:           'mcp_'
+  - key:             readability-identifier-naming.EnumCase
+    value:           lower_case
+  - key:             readability-identifier-naming.EnumPrefix
+    value:           'mcp_'
+  - key:             readability-identifier-naming.EnumConstantCase
+    value:           UPPER_CASE
+  - key:             readability-identifier-naming.EnumConstantPrefix
+    value:           'MCP_'
+  - key:             readability-identifier-naming.MacroDefinitionPrefix
+    value:           'MCP_'
+...
