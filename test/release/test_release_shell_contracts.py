@@ -43,6 +43,9 @@ class ReleaseShellContractTests(unittest.TestCase):
             "sudo /usr/local/libexec/mcp-install-aur-packages",
             '"${check}/consumer-build/shared-consumer"',
             '"${check}/consumer-build/static-consumer"',
+            'cmake -S "${check}/consumer/c" -B "${check}/consumer-c-build" -G Ninja',
+            '"${check}/consumer-c-build/c-shared-consumer"',
+            '"${check}/consumer-c-build/c-static-consumer"',
         ):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, script)

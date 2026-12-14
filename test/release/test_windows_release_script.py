@@ -54,6 +54,8 @@ REQUIRED_FRAGMENTS = (
     "-DBUILD_DOCS=OFF",
     "find_package(mcp-cpp-sdk CONFIG REQUIRED)",
     'mcp::sdk_$Linkage',
+    'mcp::c_$Linkage',
+    "add_executable($cExecutableName main.c)",
     "-Linkage 'shared'",
     "-Linkage 'static'",
     "Installed $Linkage consumer execution failed",
