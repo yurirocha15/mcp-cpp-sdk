@@ -10,6 +10,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 - The repository root has a ROS `package.xml` (`mcp_cpp_sdk`), so colcon
   builds the SDK from a source checkout in a ROS 2 workspace.
+- A C API, `<mcp/c/mcp.h>`, runs servers and clients from C and from C++ of any
+  standard, with tools, resources, prompts, progress, logging and form elicitation.
 
 ### Fixed
 

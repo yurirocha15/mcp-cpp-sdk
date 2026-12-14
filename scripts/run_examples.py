@@ -11,7 +11,9 @@ Examples that ARE run:
   - example-benchmark-*: Throughput measurement examples
   - example-client-stdio: Launches example-server-stdio as a child process
 
-  - example-sync-minimal-client: Launches example-sync-minimal-server
+  - example-sync-minimal-client: Launches example-sync-minimal-server, and
+    example-c-server
+  - example-c-client: Launches example-c-server
   - example-sync-notes-client and example-async-notes-client: Each launches
     example-sync-notes-server and example-async-notes-server
   - example-sync-server and example-sync-client, example-async-server and
@@ -123,7 +125,7 @@ def run_examples():
             print(f"ERROR: {e}")
             failed += 1
 
-    print("\nRunning the sync-mode and async-mode programs\n")
+    print("\nRunning the sync-mode, async-mode and C programs\n")
     sync_passed, sync_failed = run_sync_examples(build_dir)
     passed += sync_passed
     failed += sync_failed
@@ -205,7 +207,7 @@ def check_client(label, command, expected_lines, should_succeed):
 
 
 def run_sync_examples(build_dir):
-    """Run the sync-mode and async-mode programs in pairs; return (passed, failed)."""
+    """Run the sync-mode, async-mode and C programs in pairs; return (passed, failed)."""
     passed = 0
     failed = 0
 
@@ -228,6 +230,10 @@ def run_sync_examples(build_dir):
                             [str(client), str(server)], expected, True))
 
     check_stdio_pair("sync", "minimal-client", "sync", "minimal-server", ["Hello, Ada!"])
+    # The C client launches the C server, and the C++ client launches it too.
+    check_stdio_pair("c", "client", "c", "server",
+                     ["Hello, Ada!", "question: What is your name?", "Nice to meet you, Grace!"])
+    check_stdio_pair("sync", "minimal-client", "c", "server", ["Hello, Ada!"])
     # Each notes client launches each notes server.
     for client_mode in ("sync", "async"):
         for server_mode in ("sync", "async"):
