@@ -18,6 +18,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `Client::close()` and the end of the connection fail a 2026-07-28 call at once
   while the client's handler answers the server's question, and
   `ClientOptions::task_timeout` bounds that wait for a task.
+- `Server::run_stdio()` returns at once when `stop()` is called as its session
+  ends, instead of after the shutdown timeout.
 
 ## [0.5.0] - 2026-12-14
 
