@@ -877,7 +877,7 @@ struct Client::Impl {
     static void end_subscriptions(const std::shared_ptr<Impl>& state, const Error& error);
 
     /// What the probe learned. `discover` is set for eDiscover and `error` for the error kinds; a
-    /// probe the transport failed has neither.
+    /// probe the transport failed to send has `write_failure` instead.
     struct ProbeOutcome {
         enum class Kind : std::uint8_t {
             eDiscover,     ///< A DiscoverResult: the server is modern.
@@ -889,6 +889,7 @@ struct Client::Impl {
         Kind kind{Kind::eOtherError};
         std::optional<DiscoverResult> discover;
         std::optional<Error> error;
+        std::exception_ptr write_failure;
     };
 
     /// The outcome of one initialize attempt; `error` is the server's refusal of it.
