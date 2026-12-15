@@ -27,6 +27,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - A `Client` pinned to 2026-07-28 that cannot send `server/discover` fails
   `connect()` with the transport failure, such as a refused connection or an
   HTTP error status, instead of -32600.
+- On POSIX, a server that `StdioClientTransport` starts inherits only its
+  standard input, output and error, not the other descriptors of the client,
+  such as a listening socket.
 
 ## [0.5.0] - 2026-12-14
 
