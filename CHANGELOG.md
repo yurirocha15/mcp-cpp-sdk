@@ -33,6 +33,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `ElicitationSchema::from_json_schema()` throws `std::invalid_argument`, as
   documented, for a schema with a member of the wrong JSON type, instead of a
   `nlohmann::json` exception.
+- A `StdioTransport` write whose reader has gone fails with
+  `TransportError::Kind::eClosed` every time, where it sometimes failed with `eIo`.
 
 ## [0.5.0] - 2026-12-14
 
