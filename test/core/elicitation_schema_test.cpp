@@ -191,6 +191,19 @@ TEST(ElicitationSchema, SchemaParsesBackIntoFields) {
                  std::invalid_argument);
 }
 
+TEST(ElicitationSchema, ASchemaWithAMemberOfTheWrongJsonTypeIsRefused) {
+    for (const char* text :
+         {R"({"type":5})", R"({"type":"object","$schema":5})", R"({"type":"object","required":5})",
+          R"({"type":"object","required":["a",5]})",
+          R"({"type":"object","properties":[{"type":"string"}]})",
+          R"({"type":"object","properties":{"a":{"type":"string","title":5}}})",
+          R"({"type":"object","properties":{"a":{"type":"string","enum":[1]}}})"}) {
+        EXPECT_THROW(static_cast<void>(mcp::ElicitationSchema::from_json_schema(json::parse(text))),
+                     std::invalid_argument)
+            << text;
+    }
+}
+
 namespace {
 
 mcp::ElicitationSchema contact_form() {
