@@ -1014,6 +1014,9 @@ TEST_F(LegacySseTransportTest, ClientRefusesBadUrlsAndSettingsThatDoNotApply) {
                  std::invalid_argument);
     EXPECT_THROW(mcp::LegacySseClientTransport(io.executor(), "http://user:pw@127.0.0.1/sse"),
                  std::invalid_argument);
+    EXPECT_THROW(
+        mcp::LegacySseClientTransport(io.executor(), "http://127.0.0.1/sse\r\nX-Injected: yes"),
+        std::invalid_argument);
     mcp::LegacySseClientTransport plain(io.executor(), "http://127.0.0.1:9/sse");
     EXPECT_THROW(plain.set_server_name("name"), std::invalid_argument);
     EXPECT_THROW(plain.set_tls(std::shared_ptr<const mcp::TlsClientContext>{}), std::invalid_argument);

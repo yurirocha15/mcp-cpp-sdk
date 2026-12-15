@@ -56,8 +56,8 @@ class MCP_API LegacySseClientTransport final : public ITransport {
      * @param url The event stream's URL, `http://` or `https://`. An IPv6 host is written in
      *        brackets.
      *
-     * @throws std::invalid_argument If the URL is malformed, carries credentials, or uses another
-     *         scheme.
+     * @throws std::invalid_argument If the URL is malformed, holds a space or a control character,
+     *         carries credentials, or uses another scheme.
      *
      * @deprecated The specification deprecates the HTTP+SSE transport (SEP-2596) since protocol
      * revision 2025-03-26; it may remove it three months after SEP-2596 reaches Final. See the
