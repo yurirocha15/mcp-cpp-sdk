@@ -11,6 +11,12 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - The repository root has a ROS `package.xml` (`mcp_cpp_sdk`), so colcon
   builds the SDK from a source checkout in a ROS 2 workspace.
 
+### Fixed
+
+- An encrypted TLS key without `key_password` makes `create()` throw
+  `TlsConfigError`, instead of OpenSSL asking for the passphrase on the terminal
+  or reading it from standard input.
+
 ## [0.5.0] - 2026-12-14
 
 ### Highlights

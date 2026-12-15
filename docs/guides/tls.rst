@@ -67,7 +67,8 @@ Client certificates
 For a server that requires a client certificate (mutual TLS), set
 ``client_certificate_file``, the certificate followed by its intermediates in
 PEM, and ``client_key_file``. ``key_password`` returns the passphrase of an
-encrypted key; it is called while the context is made.
+encrypted key; it is called while the context is made, and without it an
+encrypted key is refused with ``TlsConfigError``.
 
 Errors
 ------
@@ -174,7 +175,8 @@ The certificate chain and the key come from PEM files or from PEM text
 the passphrase of an encrypted key. ``mcp::TlsServerContext::create()`` builds
 the settings once for servers that share them; it, and ``set_tls()`` with
 options, throw ``TlsConfigError`` for a certificate or key that cannot be
-loaded or a key that does not match the certificate.
+loaded, an encrypted key without ``key_password``, or a key that does not match
+the certificate.
 
 A client must finish its handshake within ``handshake_timeout``, five seconds
 by default, before a request is read. ``max_pending_handshakes`` handshakes run
