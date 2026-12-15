@@ -22,6 +22,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
   ends, instead of after the shutdown timeout.
 - `HttpClientTransport` and `LegacySseClientTransport` fail a request whose
   bearer token holds a control character, without sending it.
+- `HttpClientTransport` and `LegacySseClientTransport` refuse a URL that holds a
+  space or a control character, which a URL must percent-encode.
 
 ## [0.5.0] - 2026-12-14
 

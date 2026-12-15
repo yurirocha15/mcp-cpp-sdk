@@ -13,6 +13,7 @@
 #include <boost/beast/core/flat_buffer.hpp>
 #include <boost/beast/http.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <exception>
 #include <stdexcept>
@@ -48,11 +49,24 @@ std::optional<HttpUrlScheme> http_url_scheme(std::string_view url) {
     return std::nullopt;
 }
 
+bool holds_space_or_control(std::string_view text) {
+    return std::ranges::any_of(text, [](char symbol) {
+        const auto code = static_cast<unsigned char>(symbol);
+        return code <= constants::url::g_LAST_SPACE_OR_CONTROL ||
+               code == constants::url::g_DELETE_CHARACTER;
+    });
+}
+
 HttpUrl parse_http_url(const std::string& url, std::string_view subject) {
     HttpUrl parsed;
     const auto scheme = http_url_scheme(url);
     if (!scheme) {
         throw std::invalid_argument(std::string(subject) + " URL must start with http:// or https://");
+    }
+    if (holds_space_or_control(url)) {
+        throw std::invalid_argument(
+            std::string(subject) +
+            " URL must not hold a space or a control character; percent-encode it");
     }
     parsed.https = scheme->https;
 

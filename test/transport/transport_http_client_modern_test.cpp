@@ -2906,4 +2906,16 @@ TEST(HttpClientCustomHeaders, AuthorizationComesFromTheHeadersOrTheBearerProvide
     EXPECT_NO_THROW(transport.set_bearer_token_provider(provider));
 }
 
+TEST(HttpClientUrl, AUrlWithASpaceOrAControlCharacterIsRefused) {
+    asio::io_context io;
+    for (const std::string url :
+         {std::string("http://127.0.0.1:9/mcp HTTP/1.1\r\nX-Injected: yes"),
+          std::string("http://127.0.0.1:9/mcp?q=a b"), std::string("http://127.0.0.1:9/m\tcp"),
+          std::string("http://127.0.0.1:9/m\0cp", 23), std::string("http://127.0.0.1:9/mcp\x7f"),
+          std::string("http://exa\r\nmple.test/mcp")}) {
+        EXPECT_THROW(mcp::HttpClientTransport(io.get_executor(), url), std::invalid_argument) << url;
+    }
+    EXPECT_NO_THROW(mcp::HttpClientTransport(io.get_executor(), "http://127.0.0.1:9/a%20b?c=%0D%0A"));
+}
+
 }  // namespace transport_http_client_modern_test

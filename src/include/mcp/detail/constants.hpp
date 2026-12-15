@@ -372,15 +372,9 @@ inline constexpr std::string_view g_CONTENT_TYPE_EVENT_STREAM = "text/event-stre
 /// The query parameter of the message URL that names the session.
 inline constexpr std::string_view g_SESSION_ID_PARAMETER = "sessionId";
 
-/// The last space or control character code, none of which an endpoint may hold.
-inline constexpr unsigned char g_LAST_SPACE_OR_CONTROL = 0x20;
-
-/// DEL, which an endpoint may not hold either.
-inline constexpr unsigned char g_DELETE_CHARACTER = 0x7f;
-
 }  // namespace sse_legacy
 
-/// URL prefixes the transports and the OAuth client compare against.
+/// What the transports and the OAuth client check URLs against.
 namespace url {
 
 /// Scheme prefix of an `http` URL.
@@ -396,6 +390,12 @@ inline constexpr std::uint32_t g_HTTP_DEFAULT_PORT = 80;
 
 /// The port an `https` URL names when it names none.
 inline constexpr std::uint32_t g_HTTPS_DEFAULT_PORT = 443;
+
+/// The last space or control character code, none of which a URL may hold (RFC 3986).
+inline constexpr unsigned char g_LAST_SPACE_OR_CONTROL = 0x20;
+
+/// DEL, which a URL may not hold either.
+inline constexpr unsigned char g_DELETE_CHARACTER = 0x7f;
 
 }  // namespace url
 
