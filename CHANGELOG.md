@@ -24,6 +24,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
   bearer token holds a control character, without sending it.
 - `HttpClientTransport` and `LegacySseClientTransport` refuse a URL that holds a
   space or a control character, which a URL must percent-encode.
+- A `Client` pinned to 2026-07-28 that cannot send `server/discover` fails
+  `connect()` with the transport failure, such as a refused connection or an
+  HTTP error status, instead of -32600.
 
 ## [0.5.0] - 2026-12-14
 
