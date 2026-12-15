@@ -707,14 +707,15 @@ struct StdioTransport::Impl {
             pump->writing = false;
             auto waiter = std::move(pump->writing_waiter);
             pump->writing_waiter.reset();
-            if (pump->state && waiter) {
-                complete_write(pump->state, std::move(waiter), written);
-            }
             if (!written && pump->state) {
                 // The peer is no longer reading: nothing more can be answered, so the transport
                 // closes and the reader stops instead of starting work whose answers would be lost.
+                // Posted before the write's completion, so that its writer sees the transport closed.
                 boost::asio::post(pump->state->strand,
                                   [shared_state = pump->state] { close_state(shared_state); });
+            }
+            if (pump->state && waiter) {
+                complete_write(pump->state, std::move(waiter), written);
             }
             pump->wake.notify_all();
         }
