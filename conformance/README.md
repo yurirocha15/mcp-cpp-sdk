@@ -82,13 +82,12 @@ a new failure and on a stale entry. The exit status of the script is the runner'
 status, and `2` when the harness cannot start. `summary.txt` collects the totals
 the runner prints.
 
-The `conformance-alpha.yml` workflow runs the script in an advisory job: the job
-sets `continue-on-error: true` and uploads the results as the
-`mcp-conformance-alpha` artifact. No other workflow calls it, so the CI result
-never waits for it. `scripts/check_alpha_runner_guard.py` checks the lockfile, the
-exact pin, the `npm ci` install and both requirement sets, and keeps the alpha
-runner out of every other job and script. Alpha results are never tier evidence;
-`run.sh` and its pinned runner stay the gate.
+`ci.yml` calls the `conformance-alpha.yml` workflow, which runs the script and
+uploads the results as the `mcp-conformance-alpha` artifact, so a failure fails
+the CI result like one of `run.sh`. `scripts/check_alpha_runner_guard.py` checks
+the lockfile, the exact pin, the `npm ci` install and both requirement sets.
+Alpha results are not tier evidence: that comes from `run.sh` and its pinned
+runner.
 
 The requirement set of `2026-07-28` names no Skills scenario, so `run_alpha.sh`
 also runs the three `sep-2640-skills-*` server scenarios and the four

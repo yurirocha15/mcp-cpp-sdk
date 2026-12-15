@@ -136,7 +136,7 @@ class ClassifierTests(unittest.TestCase):
                             {"conformance", "conformance_guards"}),
                            ("conformance/expected-failures-alpha.yml", {"conformance", "conformance_guards"}),
                            (".github/workflows/conformance-alpha.yml",
-                            {"release", "conformance_guards"})):
+                            {"release", "conformance", "conformance_guards"})):
             for event in ("pull_request", "push"):
                 with self.subTest(path=path, event=event):
                     self.assertEqual(self.jobs_for_change(path, event), jobs)
@@ -399,14 +399,6 @@ class RepositoryTests(unittest.TestCase):
                 self.assertNotRegex(text, r"(?m)^  (push|pull_request):")
                 self.assertNotRegex(text, r"(?m)^concurrency:")
 
-    def test_alpha_workflow_reads_what_the_conformance_job_reads(self) -> None:
-        blocks = self.workflow_paths("conformance-alpha.yml")
-        alpha = {pattern.replace("**", "*") for pattern in blocks[0] if not pattern.startswith("!")}
-        alpha.discard(".github/workflows/conformance-alpha.yml")
-        conformance = set(ci_changes.JOB_INPUTS["conformance"])
-        conformance.discard(".github/workflows/conformance.yml")
-        self.assertEqual(alpha, conformance)
-
     def test_docs_workflow_reads_what_the_docs_job_reads(self) -> None:
         blocks = self.workflow_paths("docs.yml")
         self.assertEqual(len(blocks), 1)
@@ -416,7 +408,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(deploy, docs)
 
     def test_workflow_path_filters_name_tracked_files(self) -> None:
-        for workflow, event_count in (("conformance-alpha.yml", 2), ("docs.yml", 1)):
+        for workflow, event_count in (("docs.yml", 1),):
             blocks = self.workflow_paths(workflow)
             self.assertEqual(len(blocks), event_count, workflow)
             self.assertEqual(blocks[0], blocks[-1], workflow)

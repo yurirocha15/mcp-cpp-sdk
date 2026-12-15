@@ -13,8 +13,8 @@ permissions:
 # here would equal ci.yml's own and queue or cancel this run behind it.
 
 jobs:
-  alpha-runner-non-gating:
-    name: Alpha runner stays non-gating
+  conformance-runner-pins:
+    name: Conformance runners install from their pins
     runs-on: ubuntu-slim
     timeout-minutes: 5
 
@@ -28,7 +28,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Assert the alpha conformance runner cannot gate CI
+      - name: Check the pins and installs of both conformance runners
         run: |
           python3 scripts/check_alpha_runner_guard.py
           PYTHONPATH=scripts python3 -m unittest -v scripts.test_check_alpha_runner_guard
