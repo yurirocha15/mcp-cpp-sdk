@@ -112,7 +112,8 @@ struct StdioRestartPolicy {
  * @details The constructor starts the process. Messages are newline-delimited JSON: write_message()
  * writes one line to the process's standard input and read_message() reads one line from its
  * standard output. What the process writes to standard error goes where
- * StdioProcessOptions::stderr_mode says.
+ * StdioProcessOptions::stderr_mode says. The process inherits no other descriptor (POSIX) or handle
+ * (Windows) of the client.
  *
  * Shutdown follows the specification: close() (or shutdown()) closes the process's standard input,
  * waits StdioProcessOptions::stdin_close_wait for it to exit, then sends SIGTERM and waits
