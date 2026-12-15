@@ -38,6 +38,7 @@ jobs:
       conformance: ${{ steps.classify.outputs.conformance }}
       conformance_guards: ${{ steps.classify.outputs.conformance_guards }}
       docs: ${{ steps.classify.outputs.docs }}
+      performance: ${{ steps.classify.outputs.performance }}
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -531,7 +532,7 @@ jobs:
           scripts.test_release_workflow_policy \
           scripts.test_check_json_matrix \
           scripts.test_ci_changes \
-          scripts.test_schema_ir_gate
+          scripts.test_ir_gate
 
     - name: Validate release artifacts and package templates
       run: |
@@ -817,6 +818,93 @@ jobs:
           -ExpectedVCToolsVersion $env:WINDOWS_RELEASE_VCTOOLS_VERSION `
           -ExpectedMscVer ([int]$env:WINDOWS_RELEASE_MSC_VER)
 
+  performance:
+    # Counts the instructions of the request workload (test/perf/request_workload.cpp) in a build of
+    # the change and one of its base, on the same runner, and fails when a group takes more than
+    # its limit in scripts/ir_gate.py. The times of both builds are reported and never fail it.
+    name: Performance (instruction counts)
+    needs: changes
+    if: needs.changes.outputs.performance == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.12'
+
+    - name: Set up ccache
+      uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
+      with:
+        key: ubuntu-24.04-performance
+        save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+    - name: Install CMake
+      uses: jwlawson/actions-setup-cmake@0d6a7d60b009d01c9e7523be22153ff8f19460d3 # v2
+      with:
+        cmake-version: '3.25'
+
+    - name: Restore Conan packages
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.conan2/p
+        key: ubuntu-24.04-conan-performance-${{ hashFiles('conanfile.py', 'conanfile.txt') }}
+        restore-keys: ubuntu-24.04-conan-
+
+    - name: Install Valgrind and the C++ dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends valgrind
+        python3 scripts/init.py
+
+    - name: Check out the base
+      env:
+        # A manual run compares with the first parent.
+        BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      run: |
+        base="$BASE"
+        if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+          base="$(git rev-parse HEAD^)"
+        fi
+        git worktree add --detach "$RUNNER_TEMP/base" "$base"
+        echo "BASE_SHA=$base" >> "$GITHUB_ENV"
+
+    - name: Build the change and the base
+      run: |
+        python3 scripts/build.py --workloads --linkage shared --jobs "$(nproc)"
+        # A base from before the request workload has nothing to compare.
+        if [ -f "$RUNNER_TEMP/base/test/perf/request_workload.cpp" ]; then
+          cd "$RUNNER_TEMP/base"
+          python3 scripts/build.py --workloads --linkage shared --jobs "$(nproc)"
+        fi
+
+    - name: Compare the instruction counts
+      run: |
+        base_workload="$RUNNER_TEMP/base/build/release/mcp-request-workload"
+        if [ ! -x "$base_workload" ]; then
+          echo "The base $BASE_SHA has no request workload, so nothing is compared." | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        status=0
+        python3 scripts/ir_gate.py --workload requests \
+          --head build/release/mcp-request-workload --base "$base_workload" \
+          --head-label "$GITHUB_SHA" --base-label "$BASE_SHA" \
+          --wall-rounds 5 --output build/ir-gate.json > build/ir-gate.txt || status=$?
+        cat build/ir-gate.txt
+        {
+          echo "### Instruction counts against $BASE_SHA"
+          echo '```'
+          cat build/ir-gate.txt
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+        exit "$status"
+
   conformance:
     # The pinned conformance suites (conformance.yml), called here so that a failure fails the CI
     # result. The alpha runner reports from a workflow of its own, which nothing here calls.
@@ -864,6 +952,7 @@ jobs:
       - package
       - homebrew-package
       - windows-package
+      - performance
       - conformance
       - conformance-guards
       - docs

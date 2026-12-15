@@ -1,4 +1,4 @@
-// A fixed schema validation workload for instruction counting (scripts/schema_ir_gate.py).
+// A fixed schema validation workload for instruction counting (scripts/ir_gate.py).
 //
 //   mcp-schema-workload <group> <iterations>
 //

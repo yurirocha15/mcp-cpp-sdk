@@ -275,6 +275,14 @@ no other job waits for it.
 Every workflow named here except ``docs-build.yml`` also runs by hand on any
 branch. A manual run of ``docs.yml`` deploys the site only from ``main``.
 
+The ``performance`` job builds the change and its base with
+``scripts/build.py --workloads`` and runs ``scripts/ir_gate.py --workload
+requests`` on both. It counts the instructions of one ``tools/call`` over each
+transport and protocol under Callgrind and fails when the change takes more
+than the limit of a group in ``ir_gate.py``. It also reports the time ratio of
+the two builds, which never fails the job. To compare two local builds, pass
+their ``mcp-request-workload`` executables as ``--head`` and ``--base``.
+
 When a job starts reading a file that its patterns in ``scripts/ci_changes.py``
 do not match, add the file there. ``scripts/test_ci_changes.py`` fails when a
 tracked file matches neither a job nor the list of files that no job reads.

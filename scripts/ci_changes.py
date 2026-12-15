@@ -141,6 +141,13 @@ JOB_INPUTS = {
         "scripts/run_examples.py",
         "scripts/test_check_json_matrix.py",
     ),
+    # The instruction counts of the request workload in the change and in its base.
+    "performance": LIBRARY + (
+        "scripts/build.py",
+        "scripts/init.py",
+        "scripts/ir_gate.py",
+        "test/perf/*",
+    ),
     # The README's C++ blocks count for it as well (needed_jobs()). It also checks that the
     # README holds the minimal examples verbatim.
     "readme": (

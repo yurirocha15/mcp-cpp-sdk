@@ -23,7 +23,7 @@ PACKAGES = {"package_core", "native_package", "homebrew_package", "windows_packa
 # The package builds run on pushes and manual runs, never on pull requests.
 PACKAGE_BUILDS = PACKAGES - {"package_core"}
 PULL_REQUEST_JOBS = ALL_JOBS - PACKAGE_BUILDS
-LIBRARY_JOBS = {"code", "conan", "lint"}
+LIBRARY_JOBS = {"code", "conan", "lint", "performance"}
 # src/ and include/ are also read by the conformance fixtures and the guard scripts.
 SOURCE_JOBS = LIBRARY_JOBS | {"conformance", "conformance_guards"}
 GUARDS = {"conformance_guards"}
@@ -209,8 +209,9 @@ class ClassifierTests(unittest.TestCase):
             "test/core/protocol_test.cpp": {"code"} | GUARDS,
             "test/data/json-schema/suite.json": {"code", "release"},
             "test/include/support/pipe_stream.hpp": {"code"},
-            "test/perf/schema_workload.cpp": {"code"} | GUARDS,
-            "scripts/schema_ir_gate.py": {"release"} | GUARDS,
+            "test/perf/schema_workload.cpp": {"code", "performance"} | GUARDS,
+            "test/perf/request_workload.cpp": {"code", "performance"} | GUARDS,
+            "scripts/ir_gate.py": {"performance", "release"} | GUARDS,
             "examples/features/pagination.cpp": {"code", "lint"} | DOCS,
             "examples/sync/minimal_server.cpp": {"code", "lint", "readme"} | DOCS,
             "scripts/check_readme_snippets.py": {"code", "readme", "release"} | GUARDS,
