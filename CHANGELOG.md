@@ -30,6 +30,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - On POSIX, a server that `StdioClientTransport` starts inherits only its
   standard input, output and error, not the other descriptors of the client,
   such as a listening socket.
+- `ElicitationSchema::from_json_schema()` throws `std::invalid_argument`, as
+  documented, for a schema with a member of the wrong JSON type, instead of a
+  `nlohmann::json` exception.
 
 ## [0.5.0] - 2026-12-14
 
