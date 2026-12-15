@@ -364,6 +364,19 @@ TEST_F(ServerHttpTest, RunHttpInvalidAddressThrows) {
     EXPECT_THROW(server_->run_http("not-a-valid-address", 18071), std::runtime_error);
 }
 
+TEST_F(ServerHttpTest, RunHttpOnAPortInUseThrows) {
+    mcp::Server first(mcp::Implementation{"first", "1.0"}, mcp::ServerCapabilities{});
+    std::atomic<bool> first_finished{false};
+    std::thread first_thread([&] {
+        first.run_http("127.0.0.1", 0);
+        first_finished = true;
+    });
+    const StopGuard first_guard(first, first_thread, first_finished);
+    const auto port = wait_for_port(first);
+
+    EXPECT_THROW(server_->run_http("127.0.0.1", port), mcp::TransportError);
+}
+
 TEST_F(ServerHttpTest, RunHttpShutdownOnSignal) {
     constexpr uint16_t port = 18072;
 

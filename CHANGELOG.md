@@ -35,6 +35,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
   `nlohmann::json` exception.
 - A `StdioTransport` write whose reader has gone fails with
   `TransportError::Kind::eClosed` every time, where it sometimes failed with `eIo`.
+- On Windows, `Server::run_http()`, `StreamableHttpSessionManager` and
+  `HttpServerTransport` fail on a port that another socket is using, instead of
+  sharing it.
 
 ## [0.5.0] - 2026-12-14
 
