@@ -109,12 +109,12 @@ class RunControl : public std::enable_shared_from_this<RunControl> {
 };
 
 /**
- * @brief Stops an io_context that has not run out of work by a deadline.
+ * @brief Stops the io_contexts of a run that have not run out of work by a deadline.
  *
- * @details The wait runs on a thread of its own, so it is not work of the io_context: its run()
+ * @details The wait runs on a thread of its own, so it is not work of an io_context: its run()
  * returns as soon as the work it has is done, and the deadline only cuts off work that would
  * otherwise go on, such as a handler that never returns. Destroy it, or call finish(), before the
- * io_context.
+ * io_contexts.
  */
 class ShutdownDeadline {
    public:
@@ -125,11 +125,11 @@ class ShutdownDeadline {
     ShutdownDeadline(ShutdownDeadline&&) = delete;
     ShutdownDeadline& operator=(ShutdownDeadline&&) = delete;
 
-    /// Stops @p io_ctx after @p timeout unless finish() comes first. Calls after the first do
-    /// nothing.
-    void start(boost::asio::io_context& io_ctx, std::chrono::milliseconds timeout);
+    /// Stops each of @p loops after @p timeout unless finish() comes first. Calls after the first
+    /// do nothing.
+    void start(std::vector<boost::asio::io_context*> loops, std::chrono::milliseconds timeout);
 
-    /// Ends the wait, without stopping the io_context, and joins its thread.
+    /// Ends the wait, without stopping the io_contexts, and joins its thread.
     void finish();
 
    private:

@@ -9,18 +9,23 @@
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/signal_set.hpp>
 #include <boost/asio/strand.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -32,23 +37,77 @@ namespace mcp {
 namespace {
 
 using LoopStrand = boost::asio::strand<boost::asio::io_context::executor_type>;
+using LoopWork = boost::asio::executor_work_guard<boost::asio::io_context::executor_type>;
+
+/// The event loops of one run_http(): the calling thread's, and with
+/// HttpRunOptions::loop_per_thread one for each thread the run starts, which serve the
+/// connections the calling thread's accepts. Those are kept running until release(), and the
+/// calling thread's until they have all ended, as their handlers may still hand work to it.
+class RunLoops {
+   public:
+    RunLoops(boost::asio::io_context& main,
+             const std::vector<std::unique_ptr<boost::asio::io_context>>& own)
+        : main_(main), running_(own.size()) {
+        all_.push_back(&main);
+        for (const auto& loop : own) {
+            all_.push_back(loop.get());
+            own_work_.push_back(boost::asio::make_work_guard(*loop));
+        }
+        if (!own.empty()) {
+            main_work_.emplace(boost::asio::make_work_guard(main));
+        }
+    }
+
+    /// Every loop, the calling thread's first.
+    [[nodiscard]] const std::vector<boost::asio::io_context*>& all() const { return all_; }
+
+    /// The loops the threads past the calling one run, each its own.
+    [[nodiscard]] std::vector<boost::asio::io_context*> own() const {
+        return {std::next(all_.begin()), all_.end()};
+    }
+
+    /// Lets the loops of the other threads end once they run out of work. Called on the calling
+    /// thread's loop.
+    void release() { own_work_.clear(); }
+
+    /// Called by the thread of one of own() once its loop has ended.
+    void ended() {
+        if (running_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            boost::asio::post(main_, [this] { main_work_.reset(); });
+        }
+    }
+
+    void stop() {
+        for (auto* loop : all_) {
+            loop->stop();
+        }
+    }
+
+   private:
+    boost::asio::io_context& main_;
+    std::vector<boost::asio::io_context*> all_;
+    std::vector<LoopWork> own_work_;
+    /// Touched on the calling thread only.
+    std::optional<LoopWork> main_work_;
+    std::atomic<std::size_t> running_;
+};
 
 /// What one run_http() call shares between the coroutines that serve and shut down. The members
 /// after `strand` are touched on the strand only.
 struct HttpRun {
     HttpRun(HttpRunOptions options_arg, std::shared_ptr<StreamableHttpSessionManager> manager_arg,
-            boost::asio::io_context& io_ctx_arg, LoopStrand strand_arg,
-            boost::asio::signal_set& signals_arg, detail::ShutdownDeadline& deadline_arg)
+            RunLoops& loops_arg, LoopStrand strand_arg, boost::asio::signal_set& signals_arg,
+            detail::ShutdownDeadline& deadline_arg)
         : options(std::move(options_arg)),
           manager(std::move(manager_arg)),
-          io_ctx(io_ctx_arg),
+          loops(loops_arg),
           strand(std::move(strand_arg)),
           signals(signals_arg),
           deadline(deadline_arg) {}
 
     const HttpRunOptions options;
     const std::shared_ptr<StreamableHttpSessionManager> manager;
-    boost::asio::io_context& io_ctx;
+    RunLoops& loops;
     /// Runs the coroutines of the run, and the signal handler, one at a time.
     LoopStrand strand;
     boost::asio::signal_set& signals;
@@ -102,6 +161,7 @@ Task<void> shut_down(std::shared_ptr<HttpRun> run) {
 
     run->signals.cancel();
     run->manager->close();
+    run->loops.release();
 }
 
 /// Starts the shutdown once, and with it the deadline of shutdown_timeout.
@@ -111,7 +171,7 @@ void begin_shutdown(const std::shared_ptr<HttpRun>& run) {
             return;
         }
         run->shutting_down = true;
-        run->deadline.start(run->io_ctx, run->options.shutdown_timeout);
+        run->deadline.start(run->loops.all(), run->options.shutdown_timeout);
         boost::asio::co_spawn(run->strand, shut_down(run), boost::asio::detached);
     });
 }
@@ -148,28 +208,23 @@ Task<void> serve(std::shared_ptr<HttpRun> run) {
 /// The loop threads a run starts besides the calling one, stopped and joined when it ends.
 class LoopThreads {
    public:
-    LoopThreads(boost::asio::io_context& io_ctx, detail::RunControl::Registration& registration,
-                std::size_t count)
-        : io_ctx_(io_ctx) {
-        threads_.reserve(count);
-        for (std::size_t i = 0; i < count; ++i) {
-            threads_.emplace_back([this, &registration] {
-                registration.add_loop_thread();
-                try {
-                    io_ctx_.run();
-                } catch (...) {
-                    const std::scoped_lock lock(mutex_);
-                    if (!failure_) {
-                        failure_ = std::current_exception();
-                    }
-                    io_ctx_.stop();
-                }
-            });
+    /// Starts a thread for each loop of RunLoops::own(), or else @p shared threads that run the
+    /// calling thread's loop with it.
+    LoopThreads(RunLoops& loops, detail::RunControl::Registration& registration, std::size_t shared)
+        : loops_(loops) {
+        const auto own = loops.own();
+        if (own.empty()) {
+            for (std::size_t i = 0; i < shared; ++i) {
+                start(*loops.all().front(), registration, false);
+            }
+        }
+        for (auto* loop : own) {
+            start(*loop, registration, true);
         }
     }
 
     ~LoopThreads() {
-        io_ctx_.stop();
+        loops_.stop();
         join();
     }
 
@@ -192,7 +247,28 @@ class LoopThreads {
     }
 
    private:
-    boost::asio::io_context& io_ctx_;
+    void start(boost::asio::io_context& loop, detail::RunControl::Registration& registration,
+               bool own) {
+        threads_.emplace_back([this, &loop, &registration, own] {
+            registration.add_loop_thread();
+            try {
+                loop.run();
+            } catch (...) {
+                {
+                    const std::scoped_lock lock(mutex_);
+                    if (!failure_) {
+                        failure_ = std::current_exception();
+                    }
+                }
+                loops_.stop();
+            }
+            if (own) {
+                loops_.ended();
+            }
+        });
+    }
+
+    RunLoops& loops_;
     std::vector<std::thread> threads_;
     std::mutex mutex_;
     std::exception_ptr failure_;
@@ -240,16 +316,30 @@ void Server::run_http(const std::string& host, uint16_t port, const HttpRunOptio
     check_options(options);
 
     auto loop = std::make_unique<boost::asio::io_context>();
+    std::vector<std::unique_ptr<boost::asio::io_context>> own_loops;
+    if (options.loop_per_thread) {
+        for (std::size_t i = 0; i < options.io_threads; ++i) {
+            own_loops.push_back(std::make_unique<boost::asio::io_context>(1));
+        }
+    }
     std::exception_ptr ep;
     {
-        // What the run uses is destroyed at the end of this block, before its loop, which
+        // What the run uses is destroyed at the end of this block, before its loops, which
         // detail::destroy_loop() destroys.
         boost::asio::io_context& io_ctx = *loop;
         const Executor executor(io_ctx.get_executor());
+        RunLoops loops(io_ctx, own_loops);
 
         auto manager = std::make_shared<StreamableHttpSessionManager>(
             executor, host, port, *this, options.event_store_capacity, options.event_store_max_bytes);
         detail::leave_stop_to_run(*manager);
+        if (!own_loops.empty()) {
+            std::vector<Executor> connection_executors;
+            for (auto* each : loops.own()) {
+                connection_executors.emplace_back(each->get_executor());
+            }
+            manager->set_connection_executors(connection_executors);
+        }
         if (options.configure) {
             options.configure(*manager);
         }
@@ -259,7 +349,7 @@ void Server::run_http(const std::string& host, uint16_t port, const HttpRunOptio
         detail::ShutdownDeadline deadline;
         auto strand = boost::asio::make_strand(io_ctx);
         boost::asio::signal_set signals(strand, SIGINT, SIGTERM);
-        const auto run = std::make_shared<HttpRun>(options, manager, io_ctx, strand, signals, deadline);
+        const auto run = std::make_shared<HttpRun>(options, manager, loops, strand, signals, deadline);
         signals.async_wait([run](const boost::system::error_code& ec, int) {
             if (ec == boost::asio::error::operation_aborted) {
                 return;
@@ -273,20 +363,25 @@ void Server::run_http(const std::string& host, uint16_t port, const HttpRunOptio
         boost::asio::co_spawn(run->strand, serve(run), boost::asio::detached);
 
         {
-            LoopThreads threads(io_ctx, registration, options.io_threads - 1);
+            LoopThreads threads(loops, registration, options.io_threads - 1);
             io_ctx.run();
             threads.join();
             ep = threads.failure();
         }
         deadline.finish();
-        // A deadline that stopped the loop before the shutdown closed the manager leaves its port
+        // A deadline that stopped the loops before the shutdown closed the manager leaves its port
         // bound and its connections open; closing is idempotent, and the handlers it posts run here.
         manager->close();
-        io_ctx.restart();
-        io_ctx.poll();
+        for (auto* each : loops.all()) {
+            each->restart();
+            each->poll();
+        }
         if (run->failure) {
             ep = run->failure;
         }
+    }
+    for (auto& own : own_loops) {
+        detail::destroy_loop(std::move(own));
     }
     detail::destroy_loop(std::move(loop));
 
