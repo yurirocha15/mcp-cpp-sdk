@@ -219,6 +219,8 @@ connected clients so they can refresh their cache. Use the
 
 This sends a `notifications/prompts/list_changed` message to the client,
 prompting them to call `prompts/list` again if they need the updated list.
+Prompts are added and removed while the server serves as tools are; see
+:doc:`tools`.
 
 Prompt Capabilities
 -------------------

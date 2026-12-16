@@ -409,6 +409,45 @@ class MCP_API Server {
     }
 
     /**
+     * @brief Stops serving a tool: tools/list no longer lists it, and a call that names it is
+     *        answered as one naming an unknown tool.
+     *
+     * @details A call already running finishes with the tool it started with. Like the add_
+     * calls, it may be made while the server serves requests; change_catalog() makes several such
+     * changes take effect together.
+     *
+     * @throws std::invalid_argument If no tool of that name is registered.
+     */
+    void remove_tool(std::string_view name);
+    /// @brief As remove_tool(), for the prompt named @p name.
+    void remove_prompt(std::string_view name);
+    /// @brief As remove_tool(), for the resource whose URI is @p uri.
+    void remove_resource(std::string_view uri);
+    /// @brief As remove_tool(), for the resource template registered with @p uri_template.
+    void remove_resource_template(std::string_view uri_template);
+
+    /**
+     * @brief Runs @p change, and makes the tools, prompts and resources it adds and removes on
+     *        this server take effect together when it returns.
+     *
+     * @details A request is served from the catalog as it was before the change or after it,
+     * never from a part of it, and a request already running keeps the entries it started with.
+     * The schemas of the tools that @p change adds are compiled as it adds them, before any of
+     * its changes takes effect. When @p change throws, none of them does and the exception
+     * propagates. Changes made on other threads wait until it returns.
+     *
+     * A server that serves requests can register a kind of entry only when it declares the
+     * matching capability, which the first registration otherwise sets: declare it, with
+     * `listChanged` set, before it serves. A client learns of a change from
+     * notify_tools_list_changed(), notify_prompts_list_changed() or
+     * notify_resources_list_changed(), sent after this returns.
+     *
+     * @throws std::logic_error From a registration that @p change makes while the server serves
+     *         requests, when the server does not declare the capability for it.
+     */
+    void change_catalog(const std::function<void()>& change);
+
+    /**
      * @brief Register a middleware function to intercept handler invocations.
      *
      * Middleware executes in registration order (first registered = outermost).
@@ -506,7 +545,8 @@ class MCP_API Server {
      * @details Change them before the server serves its first request, such as
      * `server.capabilities().tools->listChanged = true;` after registering a tool, or
      * `server.capabilities().logging = nlohmann::json::object();`. A registration does not
-     * replace a capability that is already set.
+     * replace a capability that is already set, and one made while the server serves requests
+     * throws std::logic_error instead of setting one.
      */
     [[nodiscard]] ServerCapabilities& capabilities();
     /// @copydoc capabilities()

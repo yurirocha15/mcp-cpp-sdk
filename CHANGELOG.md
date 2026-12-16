@@ -10,6 +10,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 - The repository root has a ROS `package.xml` (`mcp_cpp_sdk`), so colcon
   builds the SDK from a source checkout in a ROS 2 workspace.
+- A serving `Server` adds and removes tools, prompts and resources with
+  `remove_tool()` and its siblings, and `change_catalog()` makes several such
+  changes take effect together.
 
 ## [0.5.0] - 2026-12-14
 

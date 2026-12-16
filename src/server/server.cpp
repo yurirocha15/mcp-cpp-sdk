@@ -64,11 +64,47 @@ Server::~Server() {
     }
 }
 
-void Server::Impl::forget_tools_text() {
-    std::scoped_lock lock(tools_text_mutex);
-    tools_text.reset();
-    tools_text_built = false;
-    tools_text_schemas.clear();
+std::shared_ptr<const Server::Impl::Catalog> Server::Impl::current_catalog() const {
+    if (registry->catalog_pending.load(std::memory_order_acquire)) {
+        std::scoped_lock edit(registry->catalog_edit_mutex);
+        if (registry->catalog_changes == 0) {
+            publish_catalog();
+        }
+    }
+    std::scoped_lock lock(registry->catalog_mutex);
+    return registry->catalog;
+}
+
+Server::Impl::Catalog& Server::Impl::draft_catalog() const {
+    if (!registry->catalog_draft) {
+        std::scoped_lock lock(registry->catalog_mutex);
+        registry->catalog_draft = std::make_shared<Catalog>(*registry->catalog);
+    }
+    return *registry->catalog_draft;
+}
+
+void Server::Impl::finish_catalog_edit() const {
+    if (registry->catalog_changes != 0) {
+        return;
+    }
+    if (serving.load(std::memory_order_acquire)) {
+        publish_catalog();
+    } else {
+        registry->catalog_pending.store(true, std::memory_order_release);
+    }
+}
+
+void Server::Impl::publish_catalog() const {
+    if (!registry->catalog_draft) {
+        return;
+    }
+    std::shared_ptr<const Catalog> published = std::move(registry->catalog_draft);
+    registry->catalog_draft.reset();
+    registry->catalog_pending.store(false, std::memory_order_release);
+    {
+        std::scoped_lock lock(registry->catalog_mutex);
+        std::swap(registry->catalog, published);
+    }
 }
 
 namespace {
@@ -130,38 +166,35 @@ void Server::Impl::append_listed_tool(std::string& text, const ListedTool& liste
     text.append(std::string_view(shell_text).substr(copied));
 }
 
-std::shared_ptr<const std::string> Server::Impl::listed_tools_text() {
-    std::scoped_lock lock(tools_text_mutex);
-    if (!tools_text_built) {
-        tools_text_built = true;
+std::shared_ptr<const std::string> Server::Impl::listed_tools_text(const Catalog& catalog) {
+    auto& listed = *catalog.tools_text;
+    std::scoped_lock lock(listed.mutex);
+    if (!listed.built) {
+        listed.built = true;
         try {
             std::string text;
             std::vector<std::shared_ptr<const ListedSchemaText>> held;
-            for (const auto& tool : tools) {
+            for (const auto& tool : catalog.tools) {
                 if (!text.empty()) {
                     text += ',';
                 }
-                append_listed_tool(text, tool, held);
+                append_listed_tool(text, *tool, held);
             }
-            tools_text = std::make_shared<const std::string>(std::move(text));
-            tools_text_schemas = std::move(held);
+            listed.text = std::make_shared<const std::string>(std::move(text));
+            listed.schemas = std::move(held);
         } catch (const nlohmann::json::exception&) {
-            tools_text.reset();
+            listed.text.reset();
         }
     }
-    return tools_text;
+    return listed.text;
 }
 
 void Server::Impl::add_tool_registration(Tool&& tool, std::string name, CompiledToolSchemas schemas,
                                          TypeErasedHandler handler, detail::ToolResultMode result_mode,
                                          SyncTypeErasedHandler sync_handler) {
-    forget_tools_text();
-    if (!capabilities.tools) {
-        capabilities.tools = ServerCapabilities::ToolsCapability{};
-    }
     tool.inputSchema = nullptr;
     tool.outputSchema.reset();
-    tools.push_back(
+    auto listed = std::make_shared<const ListedTool>(
         ListedTool{.tool = std::move(tool), .input = schemas.input, .output = schemas.output});
     ToolRegistration registration{
         .handler = std::move(handler),
@@ -169,7 +202,18 @@ void Server::Impl::add_tool_registration(Tool&& tool, std::string name, Compiled
         .schemas = std::move(schemas),
     };
     registration.sync_handler = std::move(sync_handler);
-    tool_handlers.emplace(std::move(name), std::move(registration));
+    auto registered = std::make_shared<const ToolRegistration>(std::move(registration));
+
+    std::scoped_lock edit(registry->catalog_edit_mutex);
+    auto& catalog = draft_catalog();
+    if (catalog.tool_handlers.contains(name)) {
+        throw std::invalid_argument("Duplicate tool registration: " + name);
+    }
+    imply_capability(capabilities.tools, "tools");
+    catalog.tools.push_back(std::move(listed));
+    catalog.tool_handlers.emplace(std::move(name), std::move(registered));
+    catalog.tools_text = std::make_shared<ListedToolsText>();
+    finish_catalog_edit();
 }
 
 namespace {
@@ -201,19 +245,11 @@ void check_tool_name(std::string_view name) {
     }
 }
 
-/// Refuses a tool registration under @p name when the name breaks the naming rules or is @p taken.
-void check_new_tool(const std::string& name, bool taken) {
-    check_tool_name(name);
-    if (taken) {
-        throw std::invalid_argument("Duplicate tool registration: " + name);
-    }
-}
-
 }  // namespace
 
 void Server::register_tool(const Tool& tool, const std::string& name, TypeErasedHandler handler,
                            detail::ToolResultMode result_mode) {
-    check_new_tool(name, impl_->tool_handlers.contains(name));
+    check_tool_name(name);
     auto schemas = compile_tool_schemas(tool.name, tool.inputSchema,
                                         tool.outputSchema ? &*tool.outputSchema : nullptr);
     impl_->add_tool_registration(Tool(tool), name, std::move(schemas), std::move(handler), result_mode);
@@ -222,7 +258,7 @@ void Server::register_tool(const Tool& tool, const std::string& name, TypeErased
 void Server::register_tool(Tool&& tool, const nlohmann::json& input_schema,
                            const nlohmann::json* output_schema, TypeErasedHandler handler,
                            detail::ToolResultMode result_mode) {
-    check_new_tool(tool.name, impl_->tool_handlers.contains(tool.name));
+    check_tool_name(tool.name);
     auto schemas = compile_tool_schemas(tool.name, input_schema, output_schema);
     auto name = tool.name;
     impl_->add_tool_registration(std::move(tool), std::move(name), std::move(schemas),
@@ -231,7 +267,7 @@ void Server::register_tool(Tool&& tool, const nlohmann::json& input_schema,
 
 void Server::register_sync_tool(const Tool& tool, SyncTypeErasedHandler handler,
                                 detail::ToolResultMode result_mode) {
-    check_new_tool(tool.name, impl_->tool_handlers.contains(tool.name));
+    check_tool_name(tool.name);
     auto schemas = compile_tool_schemas(tool.name, tool.inputSchema,
                                         tool.outputSchema ? &*tool.outputSchema : nullptr);
     auto lifted = lift_sync_handler(handler);
@@ -242,7 +278,7 @@ void Server::register_sync_tool(const Tool& tool, SyncTypeErasedHandler handler,
 void Server::register_sync_tool(Tool&& tool, const nlohmann::json& input_schema,
                                 const nlohmann::json* output_schema, SyncTypeErasedHandler handler,
                                 detail::ToolResultMode result_mode) {
-    check_new_tool(tool.name, impl_->tool_handlers.contains(tool.name));
+    check_tool_name(tool.name);
     auto schemas = compile_tool_schemas(tool.name, input_schema, output_schema);
     auto name = tool.name;
     auto lifted = lift_sync_handler(handler);
@@ -264,24 +300,100 @@ void Server::register_sync_prompt(const Prompt& prompt, SyncTypeErasedHandler ha
 }
 
 void Server::register_resource(const Resource& resource, TypeErasedHandler handler) {
-    auto uri = resource.uri;
-    if (impl_->resource_handlers.contains(uri)) {
-        throw std::invalid_argument("Duplicate resource registration: " + uri);
+    auto registered = std::make_shared<const TypeErasedHandler>(std::move(handler));
+    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    auto& catalog = impl_->draft_catalog();
+    if (catalog.resource_handlers.contains(resource.uri)) {
+        throw std::invalid_argument("Duplicate resource registration: " + resource.uri);
     }
-    impl_->resources.push_back(resource);
-    impl_->resource_handlers.emplace(std::move(uri), std::move(handler));
-    impl_->imply_resources();
+    impl_->imply_capability(impl_->capabilities.resources, "resources");
+    catalog.resources.push_back(std::make_shared<const Resource>(resource));
+    catalog.resource_handlers.emplace(resource.uri, std::move(registered));
+    impl_->finish_catalog_edit();
 }
 
 void Server::register_prompt(const Prompt& prompt, TypeErasedHandler handler) {
-    auto name = prompt.name;
-    if (impl_->prompt_handlers.contains(name)) {
-        throw std::invalid_argument("Duplicate prompt registration: " + name);
+    auto registered = std::make_shared<const TypeErasedHandler>(std::move(handler));
+    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    auto& catalog = impl_->draft_catalog();
+    if (catalog.prompt_handlers.contains(prompt.name)) {
+        throw std::invalid_argument("Duplicate prompt registration: " + prompt.name);
     }
-    impl_->prompts.push_back(prompt);
-    impl_->prompt_handlers.emplace(std::move(name), std::move(handler));
-    if (!impl_->capabilities.prompts) {
-        impl_->capabilities.prompts = ServerCapabilities::PromptsCapability{};
+    impl_->imply_capability(impl_->capabilities.prompts, "prompts");
+    catalog.prompts.push_back(std::make_shared<const Prompt>(prompt));
+    catalog.prompt_handlers.emplace(prompt.name, std::move(registered));
+    impl_->finish_catalog_edit();
+}
+
+void Server::remove_tool(std::string_view name) {
+    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    auto& catalog = impl_->draft_catalog();
+    const auto found = catalog.tool_handlers.find(name);
+    if (found == catalog.tool_handlers.end()) {
+        throw std::invalid_argument("Unknown tool: " + detail::sanitize_for_diagnostics(name));
+    }
+    catalog.tool_handlers.erase(found);
+    std::erase_if(catalog.tools, [name](const auto& tool) { return tool->tool.name == name; });
+    catalog.tools_text = std::make_shared<Impl::ListedToolsText>();
+    impl_->finish_catalog_edit();
+}
+
+void Server::remove_prompt(std::string_view name) {
+    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    auto& catalog = impl_->draft_catalog();
+    const auto found = catalog.prompt_handlers.find(name);
+    if (found == catalog.prompt_handlers.end()) {
+        throw std::invalid_argument("Unknown prompt: " + detail::sanitize_for_diagnostics(name));
+    }
+    catalog.prompt_handlers.erase(found);
+    std::erase_if(catalog.prompts, [name](const auto& prompt) { return prompt->name == name; });
+    impl_->finish_catalog_edit();
+}
+
+void Server::remove_resource(std::string_view uri) {
+    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    auto& catalog = impl_->draft_catalog();
+    const auto found = catalog.resource_handlers.find(uri);
+    if (found == catalog.resource_handlers.end()) {
+        throw std::invalid_argument("Unknown resource: " + detail::sanitize_for_diagnostics(uri));
+    }
+    catalog.resource_handlers.erase(found);
+    std::erase_if(catalog.resources, [uri](const auto& resource) { return resource->uri == uri; });
+    impl_->finish_catalog_edit();
+}
+
+void Server::remove_resource_template(std::string_view uri_template) {
+    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    auto& catalog = impl_->draft_catalog();
+    const auto removed = std::erase_if(catalog.resource_templates, [uri_template](const auto& entry) {
+        return entry->metadata.uriTemplate == uri_template;
+    });
+    if (removed == 0) {
+        throw std::invalid_argument("Unknown resource URI template: " +
+                                    detail::sanitize_for_diagnostics(uri_template));
+    }
+    impl_->finish_catalog_edit();
+}
+
+void Server::change_catalog(const std::function<void()>& change) {
+    auto& registry = *impl_->registry;
+    std::scoped_lock edit(registry.catalog_edit_mutex);
+    // The edits pending before the change, which stay pending when it throws.
+    auto before = registry.catalog_draft;
+    if (before) {
+        registry.catalog_draft = std::make_shared<Impl::Catalog>(*before);
+    }
+    ++registry.catalog_changes;
+    try {
+        change();
+    } catch (...) {
+        --registry.catalog_changes;
+        registry.catalog_draft = std::move(before);
+        throw;
+    }
+    --registry.catalog_changes;
+    if (registry.catalog_changes == 0) {
+        impl_->publish_catalog();
     }
 }
 
@@ -403,22 +515,25 @@ void Server::add_resource_template(const ResourceTemplate& tmpl) {
 
 void Server::register_resource_template(const ResourceTemplate& tmpl, TypeErasedHandler handler) {
     auto pattern = compile_uri_template(tmpl.uriTemplate);
-    for (const auto& registered : impl_->resource_templates) {
-        if (registered.metadata.uriTemplate == tmpl.uriTemplate) {
+    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    auto& catalog = impl_->draft_catalog();
+    for (const auto& registered : catalog.resource_templates) {
+        if (registered->metadata.uriTemplate == tmpl.uriTemplate) {
             throw std::invalid_argument("Duplicate resource URI template: " + tmpl.uriTemplate);
         }
-        if (registered.matcher_source == pattern.source) {
+        if (registered->matcher_source == pattern.source) {
             throw std::invalid_argument("Ambiguous resource URI template: " + tmpl.uriTemplate);
         }
     }
-
-    impl_->resource_templates.push_back(Impl::ResourceTemplateRegistration{
-        .metadata = tmpl,
-        .matcher_source = std::move(pattern.source),
-        .matcher = std::move(pattern.matcher),
-        .handler = std::move(handler),
-    });
-    impl_->imply_resources();
+    impl_->imply_capability(impl_->capabilities.resources, "resources");
+    catalog.resource_templates.push_back(
+        std::make_shared<const Impl::ResourceTemplateRegistration>(Impl::ResourceTemplateRegistration{
+            .metadata = tmpl,
+            .matcher_source = std::move(pattern.source),
+            .matcher = std::move(pattern.matcher),
+            .handler = std::move(handler),
+        }));
+    impl_->finish_catalog_edit();
 }
 
 void Server::use(Middleware mw) { impl_->middlewares.push_back(std::move(mw)); }

@@ -762,40 +762,42 @@ void Server::Impl::finish_tool_result(const ToolRegistration& tool, const std::s
 }
 
 Task<nlohmann::json> Server::Impl::invoke_tool_direct(
-    const std::string& name, const nlohmann::json& arguments,
+    std::shared_ptr<const Catalog> catalog, const std::string& name, const nlohmann::json& arguments,
     std::shared_ptr<std::atomic<bool>> cancelled, std::optional<ProgressToken> progress_token,
     std::shared_ptr<const RequestMetadata> request_meta, bool session_request,
     MessageSender notifications, std::shared_ptr<const std::string> principal,
     std::shared_ptr<detail::MrtrEntry> mrtr, std::shared_ptr<const std::string> related_request,
     std::shared_ptr<detail::InlineInput> inline_input, std::shared_ptr<detail::TaskRun> task_run) {
-    const auto iter = tool_handlers.find(name);
-    if (iter == tool_handlers.end()) {
+    const auto iter = catalog->tool_handlers.find(name);
+    if (iter == catalog->tool_handlers.end()) {
         throw std::runtime_error("Unknown tool: " + detail::sanitize_for_diagnostics(name));
     }
     auto ctx = make_context(std::move(cancelled), std::move(progress_token), std::move(request_meta),
                             session_request, std::move(notifications), std::move(principal), mrtr,
                             related_request, inline_input, task_run);
     const bool modern = ctx.request_meta() != nullptr;
-    nlohmann::json handler_result = co_await call_tool_handler(iter->second, ctx, arguments);
-    finish_tool_result(iter->second, name, handler_result, modern);
+    nlohmann::json handler_result = co_await call_tool_handler(*iter->second, ctx, arguments);
+    finish_tool_result(*iter->second, name, handler_result, modern);
     co_return std::move(handler_result);
 }
 
 Task<nlohmann::json> Server::Impl::invoke_tool_impl(
-    CallToolParams params, std::shared_ptr<std::atomic<bool>> cancelled,
-    std::optional<ProgressToken> progress_token, std::shared_ptr<const RequestMetadata> request_meta,
-    bool session_request, MessageSender notifications, std::shared_ptr<const std::string> principal,
+    std::shared_ptr<const Catalog> catalog, CallToolParams params,
+    std::shared_ptr<std::atomic<bool>> cancelled, std::optional<ProgressToken> progress_token,
+    std::shared_ptr<const RequestMetadata> request_meta, bool session_request,
+    MessageSender notifications, std::shared_ptr<const std::string> principal,
     std::shared_ptr<detail::MrtrEntry> mrtr, std::shared_ptr<const std::string> related_request,
     std::shared_ptr<detail::InlineInput> inline_input, std::shared_ptr<detail::TaskRun> task_run) {
     if (middlewares.empty()) {
         co_return co_await invoke_tool_direct(
-            params.name, params.arguments, std::move(cancelled), std::move(progress_token),
-            std::move(request_meta), session_request, std::move(notifications), std::move(principal),
-            std::move(mrtr), std::move(related_request), std::move(inline_input), std::move(task_run));
+            std::move(catalog), params.name, params.arguments, std::move(cancelled),
+            std::move(progress_token), std::move(request_meta), session_request,
+            std::move(notifications), std::move(principal), std::move(mrtr), std::move(related_request),
+            std::move(inline_input), std::move(task_run));
     }
 
-    auto iter = tool_handlers.find(params.name);
-    if (iter == tool_handlers.end()) {
+    auto iter = catalog->tool_handlers.find(params.name);
+    if (iter == catalog->tool_handlers.end()) {
         // The name is chosen by whoever called: over JSON-RPC that is the client, and through the
         // public `invoke_tool` entry point it is whatever text the embedding passed in. Flatten and
         // bound it, or a name carrying CR/LF forges a line in the operator's log.
@@ -811,7 +813,7 @@ Task<nlohmann::json> Server::Impl::invoke_tool_impl(
     // Middleware is not the tool: it decides whether the call may proceed at all, so it runs
     // outside the catch of call_tool_handler and a middleware failure surfaces as a JSON-RPC error
     // instead of an isError result.
-    TypeErasedHandler wrapped_handler = [this, tool = &iter->second](
+    TypeErasedHandler wrapped_handler = [this, tool = iter->second.get()](
                                             Context& inner_ctx,
                                             const nlohmann::json& full_params) -> Task<nlohmann::json> {
         auto call_params = full_params.get<CallToolParams>();
@@ -825,7 +827,7 @@ Task<nlohmann::json> Server::Impl::invoke_tool_impl(
         handler_result = nlohmann::json(make_tool_error_result(rejection.what()));
     }
 
-    finish_tool_result(iter->second, params.name, handler_result, modern);
+    finish_tool_result(*iter->second, params.name, handler_result, modern);
     co_return std::move(handler_result);
 }
 
@@ -899,8 +901,9 @@ Task<nlohmann::json> Server::Impl::prepare_task_call(const ToolRegistration& too
 Task<std::string> Server::Impl::handle_tools_call_wire(const nlohmann::json& json_msg,
                                                        const RequestScope& scope) {
     const auto call = view_call_tool_params(json_msg);
-    const auto tool = tool_handlers.find(*call.name);
-    if (tool == tool_handlers.end()) {
+    auto catalog = current_catalog();
+    const auto tool = catalog->tool_handlers.find(*call.name);
+    if (tool == catalog->tool_handlers.end()) {
         // This, not the throw in invoke_tool_impl, is the site a remote client actually reaches:
         // the RPC path refuses before dispatch. The tools spec lists an unknown tool as -32602
         // (Invalid params). The name is entirely the client's, so flatten and bound it before it
@@ -912,7 +915,7 @@ Task<std::string> Server::Impl::handle_tools_call_wire(const nlohmann::json& jso
     // An HTTP request mirrors the arguments the tool's x-mcp-header annotations name into
     // Mcp-Param-* headers, and those must match the body it is executed from.
     if (scope.meta != nullptr && scope.param_headers != nullptr) {
-        if (auto mismatch = detail::param_header_mismatch(tool->second.schemas.param_headers->headers,
+        if (auto mismatch = detail::param_header_mismatch(tool->second->schemas.param_headers->headers,
                                                           *call.arguments, *scope.param_headers)) {
             co_return make_error_wire(json_msg.at("id").get<RequestId>(),
                                       mcp::constants::jsonrpc::g_HEADER_MISMATCH,
@@ -934,11 +937,11 @@ Task<std::string> Server::Impl::handle_tools_call_wire(const nlohmann::json& jso
     };
 
     if (tasks_enabled.load(std::memory_order_acquire) &&
-        tool->second.task_mode != ToolTaskMode::eNever) {
+        tool->second->task_mode != ToolTaskMode::eNever) {
         if (declares_extension(scope.meta.get(), mcp::constants::tasks::g_EXTENSION_ID)) {
             auto executor = co_await boost::asio::this_coro::executor;
-            if (!tool->second.task_preparation) {
-                co_return start_task(json_msg, scope, call, *call.arguments, executor);
+            if (!tool->second->task_preparation) {
+                co_return start_task(json_msg, scope, call, *call.arguments, executor, catalog);
             }
             {
                 // A client at its limit is told before it answers the preparation's questions.
@@ -958,9 +961,9 @@ Task<std::string> Server::Impl::handle_tools_call_wire(const nlohmann::json& jso
                 .meta = call.meta != nullptr ? std::optional<nlohmann::json>(*call.meta) : std::nullopt,
             };
             std::optional<TaskPreparation> prepared;
-            nlohmann::json prepared_answer =
-                co_await prepare_task_call(tool->second, std::move(prepared_params), prepared_cancelled,
-                                           std::move(prepared_progress), scope, prepared);
+            nlohmann::json prepared_answer = co_await prepare_task_call(
+                *tool->second, std::move(prepared_params), prepared_cancelled,
+                std::move(prepared_progress), scope, prepared);
             if (prepared && !prepared->result) {
                 if (prepared_cancelled->load(std::memory_order_relaxed)) {
                     // A cancelled request creates no task.
@@ -968,13 +971,13 @@ Task<std::string> Server::Impl::handle_tools_call_wire(const nlohmann::json& jso
                                               mcp::constants::jsonrpc::g_INTERNAL_ERROR,
                                               "Request cancelled");
                 }
-                co_return start_task(json_msg, scope, call, prepared->arguments, executor);
+                co_return start_task(json_msg, scope, call, prepared->arguments, executor, catalog);
             }
-            finish_tool_result(tool->second, *call.name, prepared_answer, true);
+            finish_tool_result(*tool->second, *call.name, prepared_answer, true);
             co_return make_result_wire(json_msg.at("id").get<RequestId>(), scope,
                                        std::move(prepared_answer));
         }
-        if (tool->second.task_mode == ToolTaskMode::eRequired) {
+        if (tool->second->task_mode == ToolTaskMode::eRequired) {
             co_return missing_tasks_extension_wire(json_msg.at("id").get<RequestId>());
         }
     }
@@ -985,9 +988,9 @@ Task<std::string> Server::Impl::handle_tools_call_wire(const nlohmann::json& jso
     nlohmann::json handler_result;
     if (middlewares.empty()) {
         handler_result = co_await invoke_tool_direct(
-            *call.name, *call.arguments, std::move(cancelled), std::move(progress_token), scope.meta,
-            scope.session_request, scope.notifications, scope.principal, scope.mrtr,
-            scope.related_request, scope.inline_input);
+            std::move(catalog), *call.name, *call.arguments, std::move(cancelled),
+            std::move(progress_token), scope.meta, scope.session_request, scope.notifications,
+            scope.principal, scope.mrtr, scope.related_request, scope.inline_input);
     } else {
         // Middleware sees, and may rewrite, the whole parameters object.
         CallToolParams params{
@@ -996,15 +999,17 @@ Task<std::string> Server::Impl::handle_tools_call_wire(const nlohmann::json& jso
             .meta = call.meta != nullptr ? std::optional<nlohmann::json>(*call.meta) : std::nullopt,
         };
         handler_result = co_await invoke_tool_impl(
-            std::move(params), std::move(cancelled), std::move(progress_token), scope.meta,
-            scope.session_request, scope.notifications, scope.principal, scope.mrtr,
+            std::move(catalog), std::move(params), std::move(cancelled), std::move(progress_token),
+            scope.meta, scope.session_request, scope.notifications, scope.principal, scope.mrtr,
             scope.related_request, scope.inline_input);
     }
     co_return make_result_wire(json_msg.at("id").get<RequestId>(), scope, std::move(handler_result));
 }
 
 Task<std::string> Server::Impl::handle_tools_list_wire(const nlohmann::json& json_msg,
-                                                       const RequestScope& scope) {
+                                                       const RequestScope& scope) const {
+    const auto catalog = current_catalog();
+    const auto& tools = catalog->tools;
     auto page = paginate(tools.size(), json_msg);
     if (!page) {
         co_return make_error_wire(json_msg.at("id").get<RequestId>(),
@@ -1014,7 +1019,7 @@ Task<std::string> Server::Impl::handle_tools_list_wire(const nlohmann::json& jso
 
     auto [begin, end, next_cursor] = *page;
     const auto listed_text =
-        begin == 0 && end == tools.size() && !next_cursor ? listed_tools_text() : nullptr;
+        begin == 0 && end == tools.size() && !next_cursor ? listed_tools_text(*catalog) : nullptr;
     if (listed_text) {
         // Every tool is listed: the tools are spliced into the answer as the text they serialize
         // to, in place of a copy of each. The placeholder is one string no other member of the
@@ -1040,7 +1045,7 @@ Task<std::string> Server::Impl::handle_tools_list_wire(const nlohmann::json& jso
     // The members ListToolsResult serializes, built from the registered tools rather than a copy.
     nlohmann::json tools_json = nlohmann::json::array();
     for (auto index = begin; index < end; ++index) {
-        tools_json.push_back(tools[index].listed_json());
+        tools_json.push_back(tools[index]->listed_json());
     }
     nlohmann::json list_result = nlohmann::json::object();
     list_result["tools"] = std::move(tools_json);
@@ -1053,7 +1058,9 @@ Task<std::string> Server::Impl::handle_tools_list_wire(const nlohmann::json& jso
 }
 
 Task<std::string> Server::Impl::handle_resources_list_wire(const nlohmann::json& json_msg,
-                                                           const RequestScope& scope) {
+                                                           const RequestScope& scope) const {
+    const auto catalog = current_catalog();
+    const auto& resources = catalog->resources;
     auto page = paginate(resources.size(), json_msg);
     if (!page) {
         co_return make_error_wire(json_msg.at("id").get<RequestId>(),
@@ -1063,8 +1070,10 @@ Task<std::string> Server::Impl::handle_resources_list_wire(const nlohmann::json&
 
     ListResourcesResult list_result;
     auto [begin, end, next_cursor] = *page;
-    list_result.resources.assign(resources.begin() + static_cast<std::ptrdiff_t>(begin),
-                                 resources.begin() + static_cast<std::ptrdiff_t>(end));
+    list_result.resources.reserve(end - begin);
+    for (auto index = begin; index < end; ++index) {
+        list_result.resources.push_back(*resources[index]);
+    }
     list_result.nextCursor = std::move(next_cursor);
 
     co_return make_result_wire(json_msg.at("id").get<RequestId>(), scope,
@@ -1075,14 +1084,15 @@ Task<std::string> Server::Impl::handle_resources_read_wire(const nlohmann::json&
                                                            const RequestScope& scope) {
     auto params =
         deserialize_request_params<ReadResourceRequestParams>(json_msg, methods::g_RESOURCES_READ);
-    auto iter = resource_handlers.find(params.uri);
-    if (iter != resource_handlers.end()) {
+    const auto catalog = current_catalog();
+    auto iter = catalog->resource_handlers.find(params.uri);
+    if (iter != catalog->resource_handlers.end()) {
         nlohmann::json params_json = params;
         auto ctx = make_context(scope.cancelled, inline_progress_token(scope), scope.meta,
                                 scope.session_request, scope.notifications, scope.principal, scope.mrtr,
                                 scope.related_request, scope.inline_input);
         nlohmann::json handler_result =
-            co_await call_through_middleware(iter->second, ctx, params_json);
+            co_await call_through_middleware(*iter->second, ctx, params_json);
         co_return make_result_wire(json_msg.at("id").get<RequestId>(), scope, std::move(handler_result),
                                    CacheTarget::eResourcesRead);
     }
@@ -1099,11 +1109,11 @@ Task<std::string> Server::Impl::handle_resources_read_wire(const nlohmann::json&
     }
 
     const Impl::ResourceTemplateRegistration* match = nullptr;
-    for (const auto& resource_template : resource_templates) {
-        if (!resource_template.handler) {
+    for (const auto& resource_template : catalog->resource_templates) {
+        if (!resource_template->handler) {
             continue;
         }
-        if (!uri_template_matches(resource_template.matcher, params.uri)) {
+        if (!uri_template_matches(resource_template->matcher, params.uri)) {
             continue;
         }
         if (match != nullptr) {
@@ -1111,7 +1121,7 @@ Task<std::string> Server::Impl::handle_resources_read_wire(const nlohmann::json&
                                       mcp::constants::jsonrpc::g_INVALID_PARAMS,
                                       "Ambiguous resource template match: " + params.uri);
         }
-        match = &resource_template;
+        match = resource_template.get();
     }
 
     if (match == nullptr || !match->handler) {
@@ -1134,7 +1144,9 @@ Task<std::string> Server::Impl::handle_resources_read_wire(const nlohmann::json&
 }
 
 Task<std::string> Server::Impl::handle_resource_templates_list_wire(const nlohmann::json& json_msg,
-                                                                    const RequestScope& scope) {
+                                                                    const RequestScope& scope) const {
+    const auto catalog = current_catalog();
+    const auto& resource_templates = catalog->resource_templates;
     auto page = paginate(resource_templates.size(), json_msg);
     if (!page) {
         co_return make_error_wire(json_msg.at("id").get<RequestId>(),
@@ -1146,7 +1158,7 @@ Task<std::string> Server::Impl::handle_resource_templates_list_wire(const nlohma
     auto [begin, end, next_cursor] = *page;
     list_result.resourceTemplates.reserve(end - begin);
     for (std::size_t index = begin; index < end; ++index) {
-        list_result.resourceTemplates.push_back(resource_templates[index].metadata);
+        list_result.resourceTemplates.push_back(resource_templates[index]->metadata);
     }
     list_result.nextCursor = std::move(next_cursor);
 
@@ -1224,7 +1236,9 @@ Task<std::string> Server::Impl::handle_unsubscribe_wire(const nlohmann::json& js
 }
 
 Task<std::string> Server::Impl::handle_prompts_list_wire(const nlohmann::json& json_msg,
-                                                         const RequestScope& scope) {
+                                                         const RequestScope& scope) const {
+    const auto catalog = current_catalog();
+    const auto& prompts = catalog->prompts;
     auto page = paginate(prompts.size(), json_msg);
     if (!page) {
         co_return make_error_wire(json_msg.at("id").get<RequestId>(),
@@ -1234,8 +1248,10 @@ Task<std::string> Server::Impl::handle_prompts_list_wire(const nlohmann::json& j
 
     ListPromptsResult list_result;
     auto [begin, end, next_cursor] = *page;
-    list_result.prompts.assign(prompts.begin() + static_cast<std::ptrdiff_t>(begin),
-                               prompts.begin() + static_cast<std::ptrdiff_t>(end));
+    list_result.prompts.reserve(end - begin);
+    for (auto index = begin; index < end; ++index) {
+        list_result.prompts.push_back(*prompts[index]);
+    }
     list_result.nextCursor = std::move(next_cursor);
 
     co_return make_result_wire(json_msg.at("id").get<RequestId>(), scope,
@@ -1245,8 +1261,9 @@ Task<std::string> Server::Impl::handle_prompts_list_wire(const nlohmann::json& j
 Task<std::string> Server::Impl::handle_prompts_get_wire(const nlohmann::json& json_msg,
                                                         const RequestScope& scope) {
     auto params = deserialize_request_params<GetPromptRequestParams>(json_msg, methods::g_PROMPTS_GET);
-    auto iter = prompt_handlers.find(params.name);
-    if (iter == prompt_handlers.end()) {
+    const auto catalog = current_catalog();
+    auto iter = catalog->prompt_handlers.find(params.name);
+    if (iter == catalog->prompt_handlers.end()) {
         // The prompts spec lists an invalid prompt name as -32602 (Invalid params).
         co_return make_error_wire(json_msg.at("id").get<RequestId>(),
                                   mcp::constants::jsonrpc::g_INVALID_PARAMS,
@@ -1257,7 +1274,7 @@ Task<std::string> Server::Impl::handle_prompts_get_wire(const nlohmann::json& js
     auto ctx = make_context(scope.cancelled, inline_progress_token(scope), scope.meta,
                             scope.session_request, scope.notifications, scope.principal, scope.mrtr,
                             scope.related_request, scope.inline_input);
-    nlohmann::json handler_result = co_await call_through_middleware(iter->second, ctx, params_json);
+    nlohmann::json handler_result = co_await call_through_middleware(*iter->second, ctx, params_json);
     co_return make_result_wire(json_msg.at("id").get<RequestId>(), scope, std::move(handler_result));
 }
 

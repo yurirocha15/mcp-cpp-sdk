@@ -37,9 +37,8 @@ struct HttpRunOptions {
      *        `io_threads - 1` threads that run_http() starts and joins before it returns.
      *
      * @details With more than one, coroutine handlers run at the same time on different threads,
-     * so what they share needs its own synchronization. Register tools, prompts and resources
-     * before run_http(), as adding one while requests are served races with their dispatch.
-     * Server::sync() refuses on each of these threads.
+     * so what they share needs its own synchronization. Server::sync() refuses on each of these
+     * threads.
      *
      * @throws std::invalid_argument From run_http() when zero.
      */
