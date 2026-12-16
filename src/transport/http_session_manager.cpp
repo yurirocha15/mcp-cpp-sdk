@@ -34,9 +34,11 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/dispatch.hpp>
+#include <boost/asio/execution/context.hpp>
 #include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/query.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/strand.hpp>
@@ -364,6 +366,11 @@ struct StreamableHttpSessionManager::Impl {
     std::string host;
     unsigned short port;
     boost::asio::any_io_executor executor;
+    /// The executors new connections take in turn; none to serve them on `executor`. Set before
+    /// listen().
+    std::vector<boost::asio::any_io_executor> connection_executors_;
+    /// The connection executor the next connection takes. Touched on listener_strand only.
+    std::size_t next_connection_executor_{0};
     boost::asio::any_io_executor tool_executor_;
     boost::asio::strand<boost::asio::any_io_executor> listener_strand;
     boost::asio::steady_timer expiry_timer{listener_strand};
@@ -709,7 +716,24 @@ struct StreamableHttpSessionManager::Impl {
         return modern_server_;
     }
 
-    std::shared_ptr<detail_session_mgr::SessionRuntime> create_session(std::string principal) {
+    /// The executor a connection served on @p conn_strand was given: `executor`, unless
+    /// set_connection_executors() named others.
+    [[nodiscard]] boost::asio::any_io_executor loop_of_connection(
+        const boost::asio::any_io_executor& conn_strand) const {
+        if (connection_executors_.empty()) {
+            return executor;
+        }
+        const auto& context = boost::asio::query(conn_strand, boost::asio::execution::context);
+        for (const auto& loop : connection_executors_) {
+            if (&boost::asio::query(loop, boost::asio::execution::context) == &context) {
+                return loop;
+            }
+        }
+        return executor;
+    }
+
+    std::shared_ptr<detail_session_mgr::SessionRuntime> create_session(
+        std::string principal, const boost::asio::any_io_executor& loop) {
         if (closed.load(std::memory_order_acquire)) {
             return nullptr;
         }
@@ -718,8 +742,8 @@ struct StreamableHttpSessionManager::Impl {
 
         // On the strand of the connection that created the session, a handler that blocks would
         // hold up every other session created on that connection.
-        auto session_strand = detail::make_strand_executor(executor);
-        auto server = build_server(executor);
+        auto session_strand = detail::make_strand_executor(loop);
+        auto server = build_server(loop);
 
         auto runtime = std::make_shared<detail_session_mgr::SessionRuntime>(
             session_id, event_store_capacity, event_store_max_bytes);
@@ -1286,7 +1310,8 @@ struct StreamableHttpSessionManager::Impl {
             return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
                                                            "Transport closed");
         }
-        auto server = build_server(executor);
+        const auto loop = loop_of_connection(conn_strand);
+        auto server = build_server(loop);
         if (!server) {
             return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
                                                            "Server unavailable");
@@ -1307,8 +1332,8 @@ struct StreamableHttpSessionManager::Impl {
             // SessionLimits::max_sessions.
             std::unique_lock lock(sessions_mutex_);
             limits.max_sessions = max_sessions > sessions.size() ? max_sessions - sessions.size() : 0;
-            session = legacy_sse_->open(executor, conn_strand, std::move(principal), limits,
-                                        std::move(server));
+            session =
+                legacy_sse_->open(loop, conn_strand, std::move(principal), limits, std::move(server));
         }
         if (!session) {
             return detail_session_mgr::make_error_response(
@@ -1422,7 +1447,8 @@ struct StreamableHttpSessionManager::Impl {
     Task<StringResponse> handle_stateless_post(const detail::IncomingRequest& request,
                                                nlohmann::json request_json,
                                                std::unique_ptr<Server>& stateless_server,
-                                               std::string principal) const {
+                                               std::string principal,
+                                               boost::asio::any_io_executor dispatch_executor) const {
         if (closed.load(std::memory_order_acquire)) {
             co_return detail_session_mgr::make_error_response(
                 request, http::status::service_unavailable, "Transport closed");
@@ -1438,7 +1464,6 @@ struct StreamableHttpSessionManager::Impl {
             co_return detail_session_mgr::make_empty_json_response(request, http::status::accepted);
         }
 
-        const auto dispatch_executor = executor;
         if (!stateless_server) {
             stateless_server = build_server(dispatch_executor);
         }
@@ -1493,7 +1518,7 @@ struct StreamableHttpSessionManager::Impl {
 
         const detail::ModernStart start{
             .strand = conn_strand,
-            .dispatch_executor = executor,
+            .dispatch_executor = loop_of_connection(conn_strand),
             .options = stream_options_,
             .counters = stream_counters_,
             .json_only = json_only_mode_->load(std::memory_order_acquire),
@@ -1712,7 +1737,7 @@ struct StreamableHttpSessionManager::Impl {
 
     std::variant<std::shared_ptr<detail_session_mgr::SessionRuntime>, StringResponse>
     resolve_session_for_post(const detail::IncomingRequest& request, const nlohmann::json& request_json,
-                             std::string principal) {
+                             std::string principal, const boost::asio::any_io_executor& loop) {
         if (closed.load(std::memory_order_acquire)) {
             return detail_session_mgr::make_error_response(request, http::status::service_unavailable,
                                                            "Transport closed");
@@ -1729,7 +1754,7 @@ struct StreamableHttpSessionManager::Impl {
                 return detail_session_mgr::make_error_response(
                     request, http::status::service_unavailable, "Too many sessions");
             }
-            auto created = create_session(std::move(principal));
+            auto created = create_session(std::move(principal), loop);
             if (created == nullptr && !closed.load(std::memory_order_acquire)) {
                 return detail_session_mgr::make_error_response(
                     request, http::status::service_unavailable, "Too many sessions");
@@ -1866,7 +1891,8 @@ struct StreamableHttpSessionManager::Impl {
         if (stateless_json_mode_) {
             co_return co_await handle_stateless_post(
                 request, std::move(request_json), stateless_server,
-                detail::request_principal(principal_id, request_authorization(request)));
+                detail::request_principal(principal_id, request_authorization(request)),
+                loop_of_connection(conn_strand));
         }
 
         // The Server answers a request whose id is neither a string nor an integer within int64_t
@@ -1881,7 +1907,8 @@ struct StreamableHttpSessionManager::Impl {
 
         auto session_var = resolve_session_for_post(
             request, request_json,
-            detail::request_principal(principal_id, request_authorization(request)));
+            detail::request_principal(principal_id, request_authorization(request)),
+            loop_of_connection(conn_strand));
         if (std::holds_alternative<StringResponse>(session_var)) {
             co_return std::get<StringResponse>(session_var);
         }
@@ -2615,6 +2642,24 @@ StreamStats StreamableHttpSessionManager::stream_stats() const {
 
 Executor StreamableHttpSessionManager::get_executor() const { return Executor(impl_->executor); }
 
+void StreamableHttpSessionManager::set_connection_executors(const std::vector<Executor>& executors) {
+    std::scoped_lock lock(impl_->configuration_mutex_);
+    impl_->ensure_configurable();
+    impl_->connection_executors_.clear();
+    impl_->connection_executors_.reserve(executors.size());
+    for (const auto& executor : executors) {
+        impl_->connection_executors_.push_back(executor.get());
+    }
+}
+
+std::vector<Executor> StreamableHttpSessionManager::connection_executors() const {
+    std::scoped_lock lock(impl_->configuration_mutex_);
+    if (impl_->connection_executors_.empty()) {
+        return {Executor(impl_->executor)};
+    }
+    return {impl_->connection_executors_.begin(), impl_->connection_executors_.end()};
+}
+
 Task<void> StreamableHttpSessionManager::drain(std::chrono::milliseconds timeout) {
     if (timeout < std::chrono::milliseconds::zero()) {
         throw std::invalid_argument(
@@ -2805,7 +2850,9 @@ Task<void> StreamableHttpSessionManager::listen_impl(std::shared_ptr<Impl> impl)
                 continue;
             }
         }
-        auto conn_strand = detail::make_strand_executor(impl->executor);
+        const auto& loops = impl->connection_executors_;
+        auto conn_strand = detail::make_strand_executor(
+            loops.empty() ? impl->executor : loops[impl->next_connection_executor_++ % loops.size()]);
         auto native_handle = socket.release();
         boost::asio::ip::tcp::socket conn_socket(conn_strand, protocol, native_handle);
         auto connection = tls ? std::make_shared<Impl::Connection>(

@@ -37,12 +37,24 @@ struct HttpRunOptions {
      *        `io_threads - 1` threads that run_http() starts and joins before it returns.
      *
      * @details With more than one, coroutine handlers run at the same time on different threads,
-     * so what they share needs its own synchronization. Server::sync() refuses on each of these
-     * threads.
+     * so what they share needs its own synchronization. With @ref loop_per_thread, run_http()
+     * starts `io_threads` threads instead. Server::sync() refuses on each of these threads.
      *
      * @throws std::invalid_argument From run_http() when zero.
      */
     std::size_t io_threads{1};
+
+    /**
+     * @brief Whether each of the @ref io_threads serves connections on an event loop of its own.
+     *
+     * @details The calling thread's loop then accepts connections and hands them to the loops in
+     * turn, as StreamableHttpSessionManager::set_connection_executors() describes, so the
+     * handlers of a connection stay on one thread. Otherwise the threads share one loop, and any
+     * of them runs any handler. A handler that blocks holds up the other connections of its loop;
+     * Server::set_handler_executor() moves such handlers off the loops.
+     * StreamableHttpSessionManager::connection_executors() names the loops.
+     */
+    bool loop_per_thread{false};
 
     /**
      * @brief How many events each session of protocol revision 2025-11-25 or earlier keeps, so
