@@ -1250,6 +1250,60 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
         }
     };
 
+    /// What a tools/list that lists every tool of one catalog sends, built by the first such list.
+    struct ListedToolsText {
+        std::mutex mutex;
+        bool built{false};  // guarded by mutex
+        /// The tools as JSON text, comma-separated, in registration order. Null when a tool could
+        /// not be serialized, in which case the list is built (and fails) per request.
+        std::shared_ptr<const std::string> text;  // guarded by mutex
+        /// The schema texts `text` was written from, held so that servers listing the same schemas
+        /// find them; guarded by mutex.
+        std::vector<std::shared_ptr<const ListedSchemaText>> schemas;
+    };
+
+    /// The tools, resources and prompts a server serves. A published catalog never changes: an
+    /// edit changes a copy, which replaces it, and a request holds the catalog it started with
+    /// until it is answered. Copies share their entries.
+    struct Catalog {
+        std::vector<std::shared_ptr<const ListedTool>> tools;  // in registration order
+        std::map<std::string, std::shared_ptr<const ToolRegistration>, std::less<>> tool_handlers;
+        /// Replaced whenever the tools change.
+        std::shared_ptr<ListedToolsText> tools_text = std::make_shared<ListedToolsText>();
+        std::vector<std::shared_ptr<const Resource>> resources;  // in registration order
+        std::map<std::string, std::shared_ptr<const TypeErasedHandler>, std::less<>> resource_handlers;
+        std::vector<std::shared_ptr<const ResourceTemplateRegistration>> resource_templates;
+        std::vector<std::shared_ptr<const Prompt>> prompts;  // in registration order
+        std::map<std::string, std::shared_ptr<const TypeErasedHandler>, std::less<>> prompt_handlers;
+    };
+
+    /// The catalog requests are served from now.
+    [[nodiscard]] std::shared_ptr<const Catalog> current_catalog() const;
+    /// The catalog that edits change, made from the published one when no edit is pending. Called
+    /// with Registry::catalog_edit_mutex held.
+    Catalog& draft_catalog() const;
+    /// Ends an edit of draft_catalog(). Outside change_catalog(), a server that serves publishes it
+    /// at once, and one that does not yet when a request first reads the catalog. Called with
+    /// Registry::catalog_edit_mutex held.
+    void finish_catalog_edit() const;
+    /// Replaces the published catalog with the draft, if there is one. Called with
+    /// Registry::catalog_edit_mutex held.
+    void publish_catalog() const;
+    /// Sets @p capability, which a registration of @p kind implies, when it is unset.
+    template <typename Capability>
+    void imply_capability(std::optional<Capability>& capability, std::string_view kind) {
+        if (capability) {
+            return;
+        }
+        // Once the server serves, requests read the capabilities without synchronization.
+        if (serving.load(std::memory_order_acquire)) {
+            throw std::logic_error("A server that serves requests must declare the " +
+                                   std::string(kind) + " capability before it registers " +
+                                   std::string(kind));
+        }
+        capability = Capability{};
+    }
+
     void add_tool_registration(Tool&& tool, std::string name, CompiledToolSchemas schemas,
                                TypeErasedHandler handler, detail::ToolResultMode result_mode,
                                SyncTypeErasedHandler sync_handler = {});
@@ -1257,16 +1311,8 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     /// from to @p held.
     static void append_listed_tool(std::string& text, const ListedTool& listed,
                                    std::vector<std::shared_ptr<const ListedSchemaText>>& held);
-
-    std::vector<ListedTool>& tools = registry->tools;
-    std::mutex& tools_text_mutex = registry->tools_text_mutex;
-    std::shared_ptr<const std::string>& tools_text = registry->tools_text;
-    bool& tools_text_built = registry->tools_text_built;
-    std::vector<std::shared_ptr<const ListedSchemaText>>& tools_text_schemas =
-        registry->tools_text_schemas;
-    void forget_tools_text();
-    [[nodiscard]] std::shared_ptr<const std::string> listed_tools_text();
-    std::map<std::string, ToolRegistration, std::less<>>& tool_handlers = registry->tool_handlers;
+    /// The text of every tool of @p catalog as ListedToolsText::text holds it.
+    [[nodiscard]] static std::shared_ptr<const std::string> listed_tools_text(const Catalog& catalog);
     ToolValidationOptions& tool_validation = registry->tool_validation;
     std::optional<boost::asio::any_io_executor>& handler_executor = registry->handler_executor;
     std::atomic<std::uint64_t>& argument_rejections = registry->argument_rejections;
@@ -1299,14 +1345,8 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     mutable std::mutex task_runs_mutex;
     std::map<std::string, std::shared_ptr<detail::TaskRun>> task_runs;  // guarded by task_runs_mutex
 
-    std::vector<Resource>& resources = registry->resources;
-    std::map<std::string, TypeErasedHandler, std::less<>>& resource_handlers =
-        registry->resource_handlers;
     std::map<std::string, TypeErasedHandler, std::less<>>& extension_methods =
         registry->extension_methods;
-    std::vector<ResourceTemplateRegistration>& resource_templates = registry->resource_templates;
-    std::vector<Prompt>& prompts = registry->prompts;
-    std::map<std::string, TypeErasedHandler, std::less<>>& prompt_handlers = registry->prompt_handlers;
     std::vector<Middleware>& middlewares = registry->middlewares;
     SubscriptionHandler& subscribe_handler = registry->subscribe_handler;
     SubscriptionHandler& unsubscribe_handler = registry->unsubscribe_handler;
@@ -1349,19 +1389,18 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
         std::atomic<std::chrono::milliseconds::rep> reverse_request_timeout_ms{
             mcp::detail::constants::server::g_DEFAULT_REVERSE_REQUEST_TIMEOUT.count()};
         CompletionProvider completion_handler;
-        std::vector<ListedTool> tools;
-        /// The tools as JSON text, comma-separated, in registration order: what a tools/list that
-        /// lists them all sends, without building the tools again. Built by the first such list
-        /// after a registration, since a server built for one session may never be asked for its
-        /// tools. Null when a tool could not be serialized, in which case the list is built (and
-        /// fails) per request.
-        std::mutex tools_text_mutex;
-        std::shared_ptr<const std::string> tools_text;  // guarded by tools_text_mutex
-        bool tools_text_built{false};                   // guarded by tools_text_mutex
-        /// The schema texts tools_text was written from, held so that servers listing the same
-        /// schemas find them; guarded by tools_text_mutex.
-        std::vector<std::shared_ptr<const ListedSchemaText>> tools_text_schemas;
-        std::map<std::string, ToolRegistration, std::less<>> tool_handlers;
+        /// Recursive, as change_catalog() holds it while the registrations it runs take it again.
+        std::recursive_mutex catalog_edit_mutex;
+        /// The catalog edits change until it is published; null when none is pending. Guarded by
+        /// catalog_edit_mutex.
+        std::shared_ptr<Catalog> catalog_draft;
+        /// How many change_catalog() calls the thread holding catalog_edit_mutex is in.
+        std::size_t catalog_changes{0};
+        /// Set while catalog_draft holds edits that the next read of the catalog publishes.
+        std::atomic_bool catalog_pending{false};
+        std::mutex catalog_mutex;
+        std::shared_ptr<const Catalog> catalog =
+            std::make_shared<const Catalog>();  // guarded by catalog_mutex
         ToolValidationOptions tool_validation;
         /// Where tool handlers run, when that is not the executor the server runs on.
         std::optional<boost::asio::any_io_executor> handler_executor;
@@ -1382,13 +1421,8 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
         std::atomic_bool tasks_enabled{false};
         TaskOptions task_options;
         std::shared_ptr<TaskStore> task_store;
-        std::vector<Resource> resources;
-        std::map<std::string, TypeErasedHandler, std::less<>> resource_handlers;
         /// Request methods of extensions, served to 2026-07-28 clients (add_extension_method).
         std::map<std::string, TypeErasedHandler, std::less<>> extension_methods;
-        std::vector<ResourceTemplateRegistration> resource_templates;
-        std::vector<Prompt> prompts;
-        std::map<std::string, TypeErasedHandler, std::less<>> prompt_handlers;
         std::vector<Middleware> middlewares;
         SubscriptionHandler subscribe_handler;
         SubscriptionHandler unsubscribe_handler;
@@ -1403,14 +1437,6 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
         std::mutex members_mutex;
         std::vector<std::weak_ptr<Impl>> members;  // guarded by members_mutex
     };
-
-    /// A resource or resource template implies the resources capability; one the application set
-    /// stays as it is.
-    void imply_resources() {
-        if (!capabilities.resources) {
-            capabilities.resources = ServerCapabilities::ResourcesCapability{};
-        }
-    }
 
     /// The servers sharing this one's registry that are still alive, this one included.
     [[nodiscard]] std::vector<std::shared_ptr<Impl>> registry_members() {
@@ -1609,18 +1635,19 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     Task<std::string> handle_extension_wire(const nlohmann::json& json_msg, const RequestScope& scope,
                                             const TypeErasedHandler& handler);
     Task<std::string> handle_tools_call_wire(const nlohmann::json& json_msg, const RequestScope& scope);
-    Task<std::string> handle_tools_list_wire(const nlohmann::json& json_msg, const RequestScope& scope);
+    Task<std::string> handle_tools_list_wire(const nlohmann::json& json_msg,
+                                             const RequestScope& scope) const;
     Task<std::string> handle_resources_list_wire(const nlohmann::json& json_msg,
-                                                 const RequestScope& scope);
+                                                 const RequestScope& scope) const;
     Task<std::string> handle_resources_read_wire(const nlohmann::json& json_msg,
                                                  const RequestScope& scope);
     Task<std::string> handle_resource_templates_list_wire(const nlohmann::json& json_msg,
-                                                          const RequestScope& scope);
+                                                          const RequestScope& scope) const;
     Task<std::string> handle_subscribe_wire(const nlohmann::json& json_msg, const RequestScope& scope);
     Task<std::string> handle_unsubscribe_wire(const nlohmann::json& json_msg,
                                               const RequestScope& scope);
     Task<std::string> handle_prompts_list_wire(const nlohmann::json& json_msg,
-                                               const RequestScope& scope);
+                                               const RequestScope& scope) const;
     Task<std::string> handle_prompts_get_wire(const nlohmann::json& json_msg,
                                               const RequestScope& scope);
     Task<std::string> handle_set_level_wire(const nlohmann::json& json_msg);
@@ -1639,7 +1666,8 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     Task<nlohmann::json> call_task_preparation(const ToolRegistration& tool, Context& ctx,
                                                const nlohmann::json& arguments,
                                                std::optional<TaskPreparation>& prepared);
-    Task<nlohmann::json> invoke_tool_impl(CallToolParams params,
+    /// Calls the tool @p params names in @p catalog, which the call holds until it returns.
+    Task<nlohmann::json> invoke_tool_impl(std::shared_ptr<const Catalog> catalog, CallToolParams params,
                                           std::shared_ptr<std::atomic<bool>> cancelled,
                                           std::optional<ProgressToken> progress_token,
                                           std::shared_ptr<const RequestMetadata> request_meta = nullptr,
@@ -1651,7 +1679,8 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
                                           std::shared_ptr<detail::TaskRun> task_run = nullptr);
     /// invoke_tool_impl for a server without middleware, which needs neither the parameters
     /// object nor a handler of its own: the tool is called with @p arguments as they are.
-    Task<nlohmann::json> invoke_tool_direct(const std::string& name, const nlohmann::json& arguments,
+    Task<nlohmann::json> invoke_tool_direct(std::shared_ptr<const Catalog> catalog,
+                                            const std::string& name, const nlohmann::json& arguments,
                                             std::shared_ptr<std::atomic<bool>> cancelled,
                                             std::optional<ProgressToken> progress_token,
                                             std::shared_ptr<const RequestMetadata> request_meta,
@@ -1773,13 +1802,14 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     /// The task's handler is called with @p arguments.
     std::string start_task(const nlohmann::json& json_msg, const RequestScope& scope,
                            const CallToolView& call, const nlohmann::json& arguments,
-                           const boost::asio::any_io_executor& executor);
+                           const boost::asio::any_io_executor& executor,
+                           std::shared_ptr<const Catalog> catalog);
     /// Whether @p owner or the server as a whole already runs as many task handlers as the limits
     /// allow. The caller holds task_runs_mutex.
     bool task_limit_reached_locked(const std::string& owner) const;
     /// Runs the handler of a task and records its outcome.
     static Task<void> run_task_worker(std::shared_ptr<Impl> impl, std::shared_ptr<detail::TaskRun> run,
-                                      CallToolParams params,
+                                      std::shared_ptr<const Catalog> catalog, CallToolParams params,
                                       std::shared_ptr<const RequestMetadata> request_meta,
                                       std::shared_ptr<const std::string> principal,
                                       std::optional<std::chrono::milliseconds> ttl);
