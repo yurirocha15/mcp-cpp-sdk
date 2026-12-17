@@ -828,12 +828,9 @@ struct StdioTransport::Impl {
             co_await waiter->signal.async_wait(
                 boost::asio::redirect_error(boost::asio::use_awaitable, error));
         }
-        if (shared_state->closed.load(std::memory_order_acquire) && !waiter->written) {
-            throw TransportError(TransportError::Kind::eClosed, "StdioTransport is closed");
-        }
+        // A write that fails closes the transport (see write_lines()).
         if (!waiter->written) {
-            throw TransportError(TransportError::Kind::eIo,
-                                 "StdioTransport failed to write to the output stream");
+            throw TransportError(TransportError::Kind::eClosed, "StdioTransport is closed");
         }
     }
 

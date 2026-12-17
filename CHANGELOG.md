@@ -35,7 +35,7 @@ Versioning; a `0.x` version is a stable release unless its version has an
 - `ElicitationSchema::from_json_schema()` throws `std::invalid_argument`, as
   documented, for a schema with a member of the wrong JSON type, instead of a
   `nlohmann::json` exception.
-- A `StdioTransport` write whose reader has gone fails with
+- A `StdioTransport` write that fails closes the transport and fails with
   `TransportError::Kind::eClosed` every time, where it sometimes failed with `eIo`.
 - On Windows, `Server::run_http()`, `StreamableHttpSessionManager` and
   `HttpServerTransport` fail on a port that another socket is using, instead of
