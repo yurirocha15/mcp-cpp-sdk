@@ -29,7 +29,8 @@ void Server::set_tool_task_preparation(const std::string& name, ToolTaskPreparat
         throw std::logic_error(
             "A tool's task preparation cannot change once the server serves requests");
     }
-    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    const std::scoped_lock edit(impl_->registry->catalog_edit_mutex,
+                                impl_->registry->catalog_draft_mutex);
     auto& catalog = impl_->draft_catalog();
     const auto tool = catalog.tool_handlers.find(name);
     if (tool == catalog.tool_handlers.end()) {
@@ -46,7 +47,8 @@ void Server::set_tool_task_mode(const std::string& name, ToolTaskMode mode) {
         throw std::logic_error("A tool's task mode cannot change once the server serves requests");
     }
     {
-        std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+        const std::scoped_lock edit(impl_->registry->catalog_edit_mutex,
+                                    impl_->registry->catalog_draft_mutex);
         auto& catalog = impl_->draft_catalog();
         const auto tool = catalog.tool_handlers.find(name);
         if (tool == catalog.tool_handlers.end()) {

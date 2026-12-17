@@ -1281,14 +1281,14 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     /// The catalog requests are served from now.
     [[nodiscard]] std::shared_ptr<const Catalog> current_catalog() const;
     /// The catalog that edits change, made from the published one when no edit is pending. Called
-    /// with Registry::catalog_edit_mutex held.
+    /// with Registry::catalog_draft_mutex held.
     Catalog& draft_catalog() const;
     /// Ends an edit of draft_catalog(). Outside change_catalog(), a server that serves publishes it
     /// at once, and one that does not yet when a request first reads the catalog. Called with
-    /// Registry::catalog_edit_mutex held.
+    /// Registry::catalog_draft_mutex held.
     void finish_catalog_edit() const;
     /// Replaces the published catalog with the draft, if there is one. Called with
-    /// Registry::catalog_edit_mutex held.
+    /// Registry::catalog_draft_mutex held.
     void publish_catalog() const;
     /// Sets @p capability, which a registration of @p kind implies, when it is unset.
     template <typename Capability>
@@ -1396,8 +1396,11 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
         CompletionProvider completion_handler;
         /// Recursive, as change_catalog() holds it while the registrations it runs take it again.
         std::recursive_mutex catalog_edit_mutex;
-        /// The catalog edits change until it is published; null when none is pending. Guarded by
-        /// catalog_edit_mutex.
+        /// Guards catalog_draft, catalog_changes and catalog_pending. Not held while the function of
+        /// change_catalog() runs, so a request may wait for it. Recursive, as a publication can
+        /// destroy removed handlers, whose destructors may edit the catalog.
+        std::recursive_mutex catalog_draft_mutex;
+        /// The catalog edits change until it is published; null when none is pending.
         std::shared_ptr<Catalog> catalog_draft;
         /// How many change_catalog() calls the thread holding catalog_edit_mutex is in.
         std::size_t catalog_changes{0};
