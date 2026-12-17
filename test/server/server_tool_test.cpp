@@ -621,6 +621,7 @@ TEST(ServerToolsList, ListsTheSchemasEachServerWasGiven) {
     const nlohmann::json fraction = {{"type", "object"}, {"maxProperties", 1.0}};
     const nlohmann::json output = {{"type", "object"}, {"minProperties", 0}};
     const auto handler = [](const nlohmann::json&) { return nlohmann::json::object(); };
+    // Tools are listed by name: "plain", then "raw", then "t".
     const auto listed = [](mcp::Server& server, std::size_t index) {
         return list_tools_directly(server)["result"]["tools"].at(index);
     };
@@ -632,9 +633,9 @@ TEST(ServerToolsList, ListsTheSchemasEachServerWasGiven) {
     second.add_tool("plain", "d", whole, handler);
     EXPECT_EQ(listed(first, 0)["inputSchema"].dump(), whole.dump());
     EXPECT_FALSE(listed(first, 0).contains("outputSchema"));
-    EXPECT_EQ(listed(second, 0)["inputSchema"].dump(), fraction.dump());
-    EXPECT_EQ(listed(second, 0)["outputSchema"].dump(), output.dump());
-    EXPECT_EQ(listed(second, 1)["inputSchema"].dump(), whole.dump());
+    EXPECT_EQ(listed(second, 1)["inputSchema"].dump(), fraction.dump());
+    EXPECT_EQ(listed(second, 1)["outputSchema"].dump(), output.dump());
+    EXPECT_EQ(listed(second, 0)["inputSchema"].dump(), whole.dump());
 
     auto raw = named_tool("raw");
     raw.outputSchema = output;
@@ -642,10 +643,10 @@ TEST(ServerToolsList, ListsTheSchemasEachServerWasGiven) {
     second.set_page_size(2);
     const auto page = list_tools_directly(second)["result"];
     ASSERT_TRUE(page.contains("nextCursor")) << page.dump();
-    EXPECT_EQ(page["tools"].at(0)["outputSchema"].dump(), output.dump());
-    EXPECT_EQ(page["tools"].at(1)["inputSchema"].dump(), whole.dump());
+    EXPECT_EQ(page["tools"].at(0)["inputSchema"].dump(), whole.dump());
+    EXPECT_EQ(page["tools"].at(1)["outputSchema"].dump(), output.dump());
     second.set_page_size(0);
-    EXPECT_EQ(listed(second, 2), nlohmann::json(raw));
+    EXPECT_EQ(listed(second, 1), nlohmann::json(raw));
 }
 
 // The listing writes each schema from a text shared between servers, spliced in where a
@@ -664,7 +665,7 @@ TEST(ServerToolsList, ToolHoldingThePlaceholderTextIsListedAsItSerializes) {
         server.add_raw_tool(*tool, raw_result);
     }
     EXPECT_EQ(list_tools_directly(server)["result"]["tools"],
-              nlohmann::json::array({input_text, output_text, both}));
+              nlohmann::json::array({both, input_text, output_text}));
 
     auto other = make_tool_server();
     other.add_raw_tool(both, raw_result);
@@ -753,7 +754,8 @@ TEST(ServerToolsList, ListingIsTheToolsOwnTextForEverySchemaForm) {
         EXPECT_NE(first_page.find(R"("tools":[)" + nlohmann::json(tools[0]).dump() + "]"),
                   std::string::npos)
             << first_page;
-        const auto second_page = list_tools_wire(*servers[index], {{"cursor", "1"}});
+        const auto cursor = nlohmann::json::parse(first_page)["result"]["nextCursor"];
+        const auto second_page = list_tools_wire(*servers[index], {{"cursor", cursor}});
         EXPECT_NE(second_page.find(R"("tools":[)" + nlohmann::json(tools[1]).dump() + "]"),
                   std::string::npos)
             << second_page;
@@ -1348,16 +1350,20 @@ nlohmann::json answer_directly(mcp::Server& server, const std::string& method,
     return response;
 }
 
-/// The names that a tools/list sent straight to @p server lists, in order.
-std::vector<std::string> listed_tool_names(mcp::Server& server) {
+/// The names of the tools a tools/list answer lists, in order.
+std::vector<std::string> names_on(const nlohmann::json& response) {
     std::vector<std::string> names;
-    const auto response = list_tools_directly(server);
     EXPECT_TRUE(response.contains("result")) << response;
     for (const auto& tool :
          response.value("result", nlohmann::json::object()).value("tools", nlohmann::json::array())) {
         names.push_back(tool.at("name").get<std::string>());
     }
     return names;
+}
+
+/// The names that a tools/list sent straight to @p server lists, in order.
+std::vector<std::string> listed_tool_names(mcp::Server& server) {
+    return names_on(list_tools_directly(server));
 }
 
 /// Registers a tool named @p name whose result is the text @p text.
@@ -1447,6 +1453,80 @@ TEST(ServerCatalog, ARemovalOnItsOwnIsListed) {
     server.remove_tool("removed");
 
     EXPECT_EQ(listed_tool_names(server), std::vector<std::string>{"kept"});
+}
+
+TEST(ServerCatalog, EachListIsSortedByItsKey) {
+    mcp::ServerCapabilities caps;
+    caps.tools = mcp::ServerCapabilities::ToolsCapability{};
+    caps.prompts = mcp::ServerCapabilities::PromptsCapability{};
+    caps.resources = mcp::ServerCapabilities::ResourcesCapability{};
+    mcp::Server server(mcp::Implementation{"catalog-server", "1.0"}, caps);
+    for (const std::string name : {"b", "a"}) {
+        add_text_tool(server, name, name);
+        server.add_text_prompt(name, "", {},
+                               [](const mcp::Server::PromptArguments&) { return std::string(); });
+        server.add_text_resource("mcp://" + name, name, [] { return std::string(); });
+        mcp::ResourceTemplate files;
+        files.uriTemplate = "mcp://" + name + "/{path}";
+        files.name = name;
+        server.add_resource_template(files);
+    }
+    const auto keys = [&server](const std::string& method, const char* list, const char* key) {
+        const auto response = answer_directly(server, method);
+        EXPECT_TRUE(response.contains("result")) << response;
+        std::vector<std::string> found;
+        for (const auto& entry :
+             response.value("result", nlohmann::json::object()).value(list, nlohmann::json::array())) {
+            found.push_back(entry.at(key).get<std::string>());
+        }
+        return found;
+    };
+
+    EXPECT_EQ(keys("tools/list", "tools", "name"), (std::vector<std::string>{"a", "b"}));
+    EXPECT_EQ(keys("prompts/list", "prompts", "name"), (std::vector<std::string>{"a", "b"}));
+    EXPECT_EQ(keys("resources/list", "resources", "uri"),
+              (std::vector<std::string>{"mcp://a", "mcp://b"}));
+    EXPECT_EQ(keys("resources/templates/list", "resourceTemplates", "uriTemplate"),
+              (std::vector<std::string>{"mcp://a/{path}", "mcp://b/{path}"}));
+}
+
+// A page starts after the last tool of the page before it, so a tool removed from an earlier page
+// does not make the listing skip one.
+TEST(ServerCatalog, ARemovalBeforeTheCursorSkipsNoTool) {
+    auto server = make_tool_server();
+    for (const std::string name : {"t1", "t2", "t3", "t4", "t5"}) {
+        add_text_tool(server, name, name);
+    }
+    server.set_page_size(2);
+    const auto first = answer_directly(server, "tools/list");
+    ASSERT_EQ(names_on(first), (std::vector<std::string>{"t1", "t2"}));
+
+    server.remove_tool("t1");
+
+    const auto second =
+        answer_directly(server, "tools/list", {{"cursor", first["result"]["nextCursor"]}});
+    EXPECT_EQ(names_on(second), (std::vector<std::string>{"t3", "t4"}));
+}
+
+TEST(ServerCatalog, ACursorPastTheShortenedListEndsTheListing) {
+    auto server = make_tool_server();
+    for (const std::string name : {"t1", "t2", "t3", "t4"}) {
+        add_text_tool(server, name, name);
+    }
+    server.set_page_size(2);
+    const auto first = answer_directly(server, "tools/list");
+    ASSERT_EQ(names_on(first), (std::vector<std::string>{"t1", "t2"}));
+
+    server.change_catalog([&server] {
+        server.remove_tool("t1");
+        server.remove_tool("t2");
+        server.remove_tool("t3");
+    });
+
+    const auto second =
+        answer_directly(server, "tools/list", {{"cursor", first["result"]["nextCursor"]}});
+    EXPECT_EQ(names_on(second), std::vector<std::string>{"t4"});
+    EXPECT_FALSE(second.value("result", nlohmann::json::object()).contains("nextCursor")) << second;
 }
 
 // A request on another thread is answered while a change runs, from the catalog before the change,

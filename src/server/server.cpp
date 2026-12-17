@@ -6,6 +6,22 @@ namespace methods = mcp::constants::methods;
 
 namespace mcp {
 
+namespace {
+
+/// Inserts @p entry into @p entries, which stay sorted by the key @p key gives.
+template <typename Entry, typename Key>
+void insert_sorted(std::vector<std::shared_ptr<const Entry>>& entries,
+                   std::shared_ptr<const Entry> entry, const Key& key) {
+    const auto at = std::ranges::upper_bound(
+        entries, key(*entry), std::less<>{},
+        [&key](const std::shared_ptr<const Entry>& listed) -> const std::string& {
+            return key(*listed);
+        });
+    entries.insert(at, std::move(entry));
+}
+
+}  // namespace
+
 Server::Server(const Implementation& server_info, const ServerCapabilities& capabilities)
     : Server(std::make_shared<Impl>()) {
     impl_->server_info = server_info;
@@ -212,7 +228,8 @@ void Server::Impl::add_tool_registration(Tool&& tool, std::string name, Compiled
         throw std::invalid_argument("Duplicate tool registration: " + name);
     }
     imply_capability(capabilities.tools, "tools");
-    catalog.tools.push_back(std::move(listed));
+    insert_sorted(catalog.tools, std::move(listed),
+                  [](const ListedTool& entry) -> const std::string& { return entry.tool.name; });
     catalog.tool_handlers.emplace(std::move(name), std::move(registered));
     catalog.tools_text = std::make_shared<ListedToolsText>();
     finish_catalog_edit();
@@ -309,7 +326,8 @@ void Server::register_resource(const Resource& resource, TypeErasedHandler handl
         throw std::invalid_argument("Duplicate resource registration: " + resource.uri);
     }
     impl_->imply_capability(impl_->capabilities.resources, "resources");
-    catalog.resources.push_back(std::make_shared<const Resource>(resource));
+    insert_sorted(catalog.resources, std::make_shared<const Resource>(resource),
+                  [](const Resource& entry) -> const std::string& { return entry.uri; });
     catalog.resource_handlers.emplace(resource.uri, std::move(registered));
     impl_->finish_catalog_edit();
 }
@@ -322,7 +340,8 @@ void Server::register_prompt(const Prompt& prompt, TypeErasedHandler handler) {
         throw std::invalid_argument("Duplicate prompt registration: " + prompt.name);
     }
     impl_->imply_capability(impl_->capabilities.prompts, "prompts");
-    catalog.prompts.push_back(std::make_shared<const Prompt>(prompt));
+    insert_sorted(catalog.prompts, std::make_shared<const Prompt>(prompt),
+                  [](const Prompt& entry) -> const std::string& { return entry.name; });
     catalog.prompt_handlers.emplace(prompt.name, std::move(registered));
     impl_->finish_catalog_edit();
 }
@@ -546,13 +565,17 @@ void Server::register_resource_template(const ResourceTemplate& tmpl, TypeErased
         }
     }
     impl_->imply_capability(impl_->capabilities.resources, "resources");
-    catalog.resource_templates.push_back(
+    insert_sorted(
+        catalog.resource_templates,
         std::make_shared<const Impl::ResourceTemplateRegistration>(Impl::ResourceTemplateRegistration{
             .metadata = tmpl,
             .matcher_source = std::move(pattern.source),
             .matcher = std::move(pattern.matcher),
             .handler = std::move(handler),
-        }));
+        }),
+        [](const Impl::ResourceTemplateRegistration& entry) -> const std::string& {
+            return entry.metadata.uriTemplate;
+        });
     impl_->finish_catalog_edit();
 }
 

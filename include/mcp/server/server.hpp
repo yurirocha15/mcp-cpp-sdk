@@ -433,10 +433,10 @@ class MCP_API Server {
      * @details A request is served from the catalog as it was before the change or after it,
      * never from a part of it, and a request already running keeps the entries it started with.
      * Each page of a paginated list is a request of its own, so the pages of one list can come
-     * from both sides of a change. The schemas of the tools that @p change adds are compiled as
-     * it adds them, before any of its changes takes effect. When @p change throws, none of them
-     * does, no capability is set, and the exception propagates. Changes made on other threads
-     * wait until it returns; requests do not.
+     * from both sides of a change; set_page_size() says where each page starts. The schemas of the
+     * tools that @p change adds are compiled as it adds them, before any of its changes takes effect.
+     * When @p change throws, none of them does, no capability is set, and the exception propagates.
+     * Changes made on other threads wait until it returns; requests do not.
      *
      * From its first request on (with run(), from when run() starts), a server serves requests:
      * it can then register a kind of entry only when it declares the matching capability, which
@@ -580,9 +580,11 @@ class MCP_API Server {
     /**
      * @brief Set the page size for paginated list responses.
      *
-     * @details A list request whose cursor is not one a `nextCursor` of this server could have
-     * held, including one past the end of a list that has since become shorter, is answered with
-     * -32602 (Invalid params).
+     * @details Tools and prompts are listed by name, resources by URI and resource templates by
+     * URI template, each in byte order. A `nextCursor` holds the last key of its page, and the next
+     * page starts after that key, so entries added or removed between pages do not shift the rest
+     * of the list. A cursor this server could not have issued is answered with -32602 (Invalid
+     * params).
      *
      * @param size The maximum number of items per page. 0 means no pagination.
      */
