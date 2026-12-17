@@ -20,10 +20,10 @@ names the release version (release/version_bump.py PINS), so a change to that
 text counts for them, and CHANGELOG.md, whose entries they check and from which
 the release notes are written.
 
-ci.yml calls conformance.yml and conformance-guards.yml as its conformance and
-conformance_guards jobs, and docs-build.yml as its docs job, so they count for the CI result.
-conformance-alpha.yml and docs.yml (which calls docs-build.yml and deploys the site) filter their
-own triggers with `paths:`, and CodeQL is GitHub's default setup, which has no path filter.
+ci.yml calls conformance.yml and conformance-alpha.yml as its conformance jobs,
+conformance-guards.yml as its conformance_guards job, and docs-build.yml as its docs job, so they
+count for the CI result. docs.yml (which calls docs-build.yml and deploys the site) filters its own
+triggers with `paths:`, and CodeQL is GitHub's default setup, which has no path filter.
 
 Prints one ``job=true|false`` line per job for ``$GITHUB_OUTPUT``. Any doubt (no
 base commit, a git failure, a file no list names) answers ``true`` for every job
@@ -141,6 +141,13 @@ JOB_INPUTS = {
         "scripts/run_examples.py",
         "scripts/test_check_json_matrix.py",
     ),
+    # The instruction counts of the request workload in the change and in its base.
+    "performance": LIBRARY + (
+        "scripts/build.py",
+        "scripts/init.py",
+        "scripts/ir_gate.py",
+        "test/perf/*",
+    ),
     # The README's C++ blocks count for it as well (needed_jobs()). It also checks that the
     # README holds the minimal examples verbatim.
     "readme": (
@@ -163,8 +170,10 @@ JOB_INPUTS = {
         "test/release/*",
     ),
     "benchmark": ("benchmark/*",),
-    # conformance.yml. Its fixtures build the library, so the library's build files count.
+    # conformance.yml and conformance-alpha.yml. Their fixtures build the library, so the library's
+    # build files count.
     "conformance": (
+        ".github/workflows/conformance-alpha.yml",
         ".github/workflows/conformance.yml",
         "CMakeLists.txt",
         "VERSION",

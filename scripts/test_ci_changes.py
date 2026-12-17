@@ -23,7 +23,7 @@ PACKAGES = {"package_core", "native_package", "homebrew_package", "windows_packa
 # The package builds run on pushes and manual runs, never on pull requests.
 PACKAGE_BUILDS = PACKAGES - {"package_core"}
 PULL_REQUEST_JOBS = ALL_JOBS - PACKAGE_BUILDS
-LIBRARY_JOBS = {"code", "conan", "lint"}
+LIBRARY_JOBS = {"code", "conan", "lint", "performance"}
 # src/ and include/ are also read by the conformance fixtures and the guard scripts.
 SOURCE_JOBS = LIBRARY_JOBS | {"conformance", "conformance_guards"}
 GUARDS = {"conformance_guards"}
@@ -136,7 +136,7 @@ class ClassifierTests(unittest.TestCase):
                             {"conformance", "conformance_guards"}),
                            ("conformance/expected-failures-alpha.yml", {"conformance", "conformance_guards"}),
                            (".github/workflows/conformance-alpha.yml",
-                            {"release", "conformance_guards"})):
+                            {"release", "conformance", "conformance_guards"})):
             for event in ("pull_request", "push"):
                 with self.subTest(path=path, event=event):
                     self.assertEqual(self.jobs_for_change(path, event), jobs)
@@ -209,8 +209,9 @@ class ClassifierTests(unittest.TestCase):
             "test/core/protocol_test.cpp": {"code"} | GUARDS,
             "test/data/json-schema/suite.json": {"code", "release"},
             "test/include/support/pipe_stream.hpp": {"code"},
-            "test/perf/schema_workload.cpp": {"code"} | GUARDS,
-            "scripts/schema_ir_gate.py": {"release"} | GUARDS,
+            "test/perf/schema_workload.cpp": {"code", "performance"} | GUARDS,
+            "test/perf/request_workload.cpp": {"code", "performance"} | GUARDS,
+            "scripts/ir_gate.py": {"performance", "release"} | GUARDS,
             "examples/features/pagination.cpp": {"code", "lint"} | DOCS,
             "examples/sync/minimal_server.cpp": {"code", "lint", "readme"} | DOCS,
             "scripts/check_readme_snippets.py": {"code", "readme", "release"} | GUARDS,
@@ -398,14 +399,6 @@ class RepositoryTests(unittest.TestCase):
                 self.assertNotRegex(text, r"(?m)^  (push|pull_request):")
                 self.assertNotRegex(text, r"(?m)^concurrency:")
 
-    def test_alpha_workflow_reads_what_the_conformance_job_reads(self) -> None:
-        blocks = self.workflow_paths("conformance-alpha.yml")
-        alpha = {pattern.replace("**", "*") for pattern in blocks[0] if not pattern.startswith("!")}
-        alpha.discard(".github/workflows/conformance-alpha.yml")
-        conformance = set(ci_changes.JOB_INPUTS["conformance"])
-        conformance.discard(".github/workflows/conformance.yml")
-        self.assertEqual(alpha, conformance)
-
     def test_docs_workflow_reads_what_the_docs_job_reads(self) -> None:
         blocks = self.workflow_paths("docs.yml")
         self.assertEqual(len(blocks), 1)
@@ -415,7 +408,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(deploy, docs)
 
     def test_workflow_path_filters_name_tracked_files(self) -> None:
-        for workflow, event_count in (("conformance-alpha.yml", 2), ("docs.yml", 1)):
+        for workflow, event_count in (("docs.yml", 1),):
             blocks = self.workflow_paths(workflow)
             self.assertEqual(len(blocks), event_count, workflow)
             self.assertEqual(blocks[0], blocks[-1], workflow)

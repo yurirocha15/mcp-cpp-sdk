@@ -1,56 +1,22 @@
 name: MCP conformance, alpha runner
 
 on:
-  # A manual run checks any branch. Pull requests are checked whatever branch they target,
-  # so a pull request stacked on another one gets the same checks; pushes only on main.
-  # This workflow reports results only: ci.yml never calls it, so the CI result never waits on it
-  # (scripts/check_alpha_runner_guard.py enforces that).
+  # ci.yml calls this workflow when a file it reads changed (scripts/ci_changes.py), so a failure
+  # fails the CI result. A manual run checks any branch.
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/conformance-alpha.yml'
-      - 'CMakeLists.txt'
-      - 'VERSION'
-      - 'cmake/**'
-      - 'conanfile.py'
-      - 'conformance/**'
-      - 'include/**'
-      - 'scripts/build.py'
-      - 'scripts/init.py'
-      - 'src/**'
-      - '!**.md'
-  pull_request:
-    branches: ['**']
-    paths:
-      - '.github/workflows/conformance-alpha.yml'
-      - 'CMakeLists.txt'
-      - 'VERSION'
-      - 'cmake/**'
-      - 'conanfile.py'
-      - 'conformance/**'
-      - 'include/**'
-      - 'scripts/build.py'
-      - 'scripts/init.py'
-      - 'src/**'
-      - '!**.md'
 
 permissions:
   contents: read
 
-concurrency:
-  # A new push to a pull request replaces its older run. Pushes to main each keep their own run.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# No concurrency group: in a called workflow github.workflow is the caller's name, so a group
+# here would equal ci.yml's own and queue or cancel this run behind it.
 
 jobs:
   alpha-runner:
-    name: Alpha runner, requirement sets 2026-07-28 and 2025-11-25 (advisory)
+    name: Alpha runner, requirement sets 2026-07-28 and 2025-11-25
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    # A report, never a gate: the job cannot fail the workflow, and no other job may need it
-    # (scripts/check_alpha_runner_guard.py enforces both).
-    continue-on-error: true
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,7 +70,7 @@ jobs:
         run: |
           if [ -f build/conformance-results-alpha/summary.txt ]; then
             {
-              echo '### Alpha runner, requirement sets 2026-07-28 and 2025-11-25 (advisory)'
+              echo '### Alpha runner, requirement sets 2026-07-28 and 2025-11-25'
               echo '```'
               cat build/conformance-results-alpha/summary.txt
               echo '```'

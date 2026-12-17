@@ -373,6 +373,16 @@ if(ENABLE_TSAN AND NOT BUILD_TESTING)
       "sanitizer flags are never applied and the build is not sanitized")
 endif()
 
+# The workloads scripts/ir_gate.py counts the instructions of.
+option(MCP_CPP_SDK_BUILD_WORKLOADS
+       "Build the instruction-count workloads without the tests" OFF)
+if(BUILD_TESTING OR MCP_CPP_SDK_BUILD_WORKLOADS)
+  add_executable(mcp-schema-workload test/perf/schema_workload.cpp)
+  target_link_libraries(mcp-schema-workload PRIVATE mcp-cpp-sdk)
+  add_executable(mcp-request-workload test/perf/request_workload.cpp)
+  target_link_libraries(mcp-request-workload PRIVATE mcp-cpp-sdk)
+endif()
+
 if(BUILD_TESTING)
   find_package(GTest REQUIRED)
   enable_testing()
@@ -643,9 +653,6 @@ if(BUILD_TESTING)
     mcp-deprecated-call
     PROPERTIES PASS_REGULAR_EXPRESSION
                "error[^\r\n]*SEP-2577: Logging is deprecated since protocol")
-  # The workload scripts/schema_ir_gate.py counts the instructions of.
-  add_executable(mcp-schema-workload test/perf/schema_workload.cpp)
-  target_link_libraries(mcp-schema-workload PRIVATE mcp-cpp-sdk)
   # The server the stdio client tests launch as a child process.
   add_executable(mcp-test-stdio-server test/support/stdio_test_server.cpp)
   target_link_libraries(mcp-test-stdio-server PRIVATE mcp-cpp-sdk)
