@@ -1283,9 +1283,8 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     /// The catalog that edits change, made from the published one when no edit is pending. Called
     /// with Registry::catalog_draft_mutex held.
     Catalog& draft_catalog() const;
-    /// Ends an edit of draft_catalog(). Outside change_catalog(), a server that serves publishes it
-    /// at once, and one that does not yet when a request first reads the catalog. Called with
-    /// Registry::catalog_draft_mutex held.
+    /// Ends an edit of draft_catalog(). Outside change_catalog(), publishes the draft if the server
+    /// serves; otherwise the first request does. Called with Registry::catalog_draft_mutex held.
     void finish_catalog_edit() const;
     /// Replaces the published catalog with the draft, if there is one. Called with
     /// Registry::catalog_draft_mutex held.
@@ -1365,8 +1364,8 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
         Implementation server_info;
         ServerCapabilities capabilities;
         /// Held by a registration that sets a capability and by a request that copies the
-        /// capabilities, which marks the server as serving first: the request sees the
-        /// capability, or the registration sees `serving` and throws.
+        /// capabilities after it set `serving`, so the request sees the capability or the
+        /// registration throws.
         std::mutex capabilities_mutex;
         std::optional<std::string> instructions;
         CacheHints cache_hints{};

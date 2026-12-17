@@ -1513,9 +1513,7 @@ std::optional<Server::PaginationSlice> Server::Impl::paginate(
         return PaginationSlice{.begin = 0, .end = total, .next_cursor = std::nullopt};
     }
 
-    // A cursor is the base64url of the last key the previous page listed, as next_cursor below
-    // writes it. The page starts after that key, so entries added or removed before it do not
-    // move the rest of the list. Anything that does not decode is not a cursor this server issued.
+    // The cursor is the last key of the page before (see Server::set_page_size()).
     std::size_t begin = 0;
     if (json_msg.contains("params") && detail::has_json_value(json_msg.at("params"), "cursor")) {
         const auto& cursor = json_msg.at("params").at("cursor");
