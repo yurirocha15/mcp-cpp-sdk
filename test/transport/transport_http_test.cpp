@@ -2075,6 +2075,40 @@ TEST_F(HttpTransportTest, WriteMessagePinsBearerProviderAtRequestStart) {
     EXPECT_EQ(observed_authorization, "Bearer pinned-at-start");
 }
 
+TEST_F(HttpTransportTest, WriteMessageRefusesABearerTokenWithAControlCharacter) {
+    asio::ip::tcp::acceptor acceptor(io_ctx_,
+                                     asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0));
+    const auto port = acceptor.local_endpoint().port();
+
+    boost::system::error_code read_error;
+    mcp_test::spawn_detached(io_ctx_, [&]() -> mcp::Task<void> {
+        beast::tcp_stream stream(co_await acceptor.async_accept(asio::use_awaitable));
+        beast::flat_buffer buffer;
+        http::request<http::string_body> request;
+        co_await http::async_read(stream, buffer, request,
+                                  asio::redirect_error(asio::use_awaitable, read_error));
+        if (!read_error) {
+            http::response<http::string_body> response{http::status::accepted, 11};
+            response.prepare_payload();
+            co_await http::async_write(stream, response, asio::use_awaitable);
+        }
+    });
+
+    mcp::HttpClientTransport client(io_ctx_.get_executor(),
+                                    "http://127.0.0.1:" + std::to_string(port) + "/mcp");
+    client.set_bearer_token_provider([]() { return std::string("token\r\nX-Extra: 1"); });
+
+    nlohmann::json notification = {{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}};
+    std::exception_ptr write_error;
+    mcp_test::spawn_then(io_ctx_, client.write_message(notification.dump()),
+                         [&write_error](std::exception_ptr error) { write_error = error; });
+    io_ctx_.run();
+
+    ASSERT_NE(write_error, nullptr) << "the request was sent";
+    EXPECT_THROW(std::rethrow_exception(write_error), std::invalid_argument);
+    EXPECT_EQ(read_error, http::error::end_of_stream) << read_error.message();
+}
+
 // RFC 6750 allows more than one space after the scheme; the token is what follows them.
 TEST(HttpBearerToken, SpacesAfterTheSchemeAreSkipped) {
     EXPECT_EQ(mcp::http_bearer_token("Bearer tok"), "tok");

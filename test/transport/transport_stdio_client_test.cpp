@@ -19,6 +19,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -33,6 +34,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -467,6 +469,32 @@ TEST(StdioClientTransport, EnvironmentCanStartEmpty) {
     });
     EXPECT_EQ(inherited["set"], false);
     EXPECT_EQ(added["value"], "added");
+}
+
+TEST(StdioClientTransport, TheServerInheritsOnlyTheStandardDescriptors) {
+    // F_DUPFD leaves the copy without close-on-exec, and a number this high is none of those the
+    // server opens for itself.
+    const int null_device = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(null_device, 0) << std::strerror(errno);
+    const int descriptor = ::fcntl(null_device, F_DUPFD, 100);
+    ::close(null_device);
+    ASSERT_GE(descriptor, 0) << std::strerror(errno);
+    Harness harness;
+    json standard;
+    json inherited;
+    harness.run([&]() -> mcp::Task<void> {
+        auto transport =
+            std::make_shared<mcp::StdioClientTransport>(harness.io.get_executor(), server_options());
+        mcp::Client client(transport, harness.io.get_executor());
+        co_await client.connect("stdio-client-test", "1.0");
+        standard = co_await call(client, "descriptor", arg("fd", STDERR_FILENO));
+        inherited = co_await call(client, "descriptor", arg("fd", descriptor));
+        client.close();
+        co_await transport->shutdown();
+    });
+    ::close(descriptor);
+    EXPECT_EQ(standard["open"], true);
+    EXPECT_EQ(inherited["open"], false);
 }
 #endif
 

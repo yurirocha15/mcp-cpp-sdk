@@ -10,6 +10,36 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 - The repository root has a ROS `package.xml` (`mcp_cpp_sdk`), so colcon
   builds the SDK from a source checkout in a ROS 2 workspace.
+- A C API, `<mcp/c/mcp.h>`, runs servers and clients from C and from C++ of any
+  standard, with tools, resources, prompts, progress, logging and form elicitation.
+
+### Fixed
+
+- `Server::run_stdio()` and `run_http()` put back the program's `SIGINT` and
+  `SIGTERM` handlers when they return, instead of leaving the default ones.
+- `Client::close()` and the end of the connection fail a 2026-07-28 call at once
+  while the client's handler answers the server's question, and
+  `ClientOptions::task_timeout` bounds that wait for a task.
+- `Server::run_stdio()` returns at once when `stop()` is called as its session
+  ends, instead of after the shutdown timeout.
+- `HttpClientTransport` and `LegacySseClientTransport` fail a request whose
+  bearer token holds a control character, without sending it.
+- `HttpClientTransport` and `LegacySseClientTransport` refuse a URL that holds a
+  space or a control character, which a URL must percent-encode.
+- A `Client` pinned to 2026-07-28 that cannot send `server/discover` fails
+  `connect()` with the transport failure, such as a refused connection or an
+  HTTP error status, instead of -32600.
+- On POSIX, a server that `StdioClientTransport` starts inherits only its
+  standard input, output and error, not the other descriptors of the client,
+  such as a listening socket.
+- `ElicitationSchema::from_json_schema()` throws `std::invalid_argument`, as
+  documented, for a schema with a member of the wrong JSON type, instead of a
+  `nlohmann::json` exception.
+- A `StdioTransport` write that fails closes the transport and fails with
+  `TransportError::Kind::eClosed` every time, where it sometimes failed with `eIo`.
+- On Windows, `Server::run_http()`, `StreamableHttpSessionManager` and
+  `HttpServerTransport` fail on a port that another socket is using, instead of
+  sharing it.
 
 ## [0.5.0] - 2026-12-14
 

@@ -13,7 +13,12 @@ import subprocess
 import sys
 from typing import Iterable, Sequence
 
-from .consumer_validation import validate_elf_dependencies, write_consumer_project
+from .consumer_validation import (
+    C_CONSUMERS,
+    C_PROJECT,
+    validate_elf_dependencies,
+    write_consumer_project,
+)
 from .model import SemVer, ValidationError
 from .templates import render_file
 
@@ -54,36 +59,39 @@ def validate_installed_prefix(prefix: Path, *, workspace: Path, version: SemVer)
         shutil.rmtree(workspace)
     source = workspace / "consumer"
     build = workspace / "consumer-build"
+    c_build = workspace / "consumer-c-build"
     write_consumer_project(source, str(version))
-    _run(
-        [
-            "cmake",
-            "-S",
-            str(source),
-            "-B",
-            str(build),
-            "-G",
-            "Ninja",
-            # CMake resolves a relative prefix against the source directory, not the cwd.
-            f"-DCMAKE_PREFIX_PATH={prefix.resolve()}",
-        ]
-    )
-    _run(["cmake", "--build", str(build)])
-    shared_readelf = workspace / "shared.readelf"
-    static_readelf = workspace / "static.readelf"
-    shared_readelf.write_text(
-        _run(["readelf", "--dynamic", "--wide", str(build / "shared-consumer")]),
-        encoding="utf-8",
-    )
-    static_readelf.write_text(
-        _run(["readelf", "--dynamic", "--wide", str(build / "static-consumer")]),
-        encoding="utf-8",
-    )
-    validate_elf_dependencies(
-        shared_readelf=shared_readelf,
-        static_readelf=static_readelf,
-        version_text=str(version),
-    )
+    for project, project_build in ((source, build), (source / C_PROJECT, c_build)):
+        _run(
+            [
+                "cmake",
+                "-S",
+                str(project),
+                "-B",
+                str(project_build),
+                "-G",
+                "Ninja",
+                # CMake resolves a relative prefix against the source directory, not the cwd.
+                f"-DCMAKE_PREFIX_PATH={prefix.resolve()}",
+            ]
+        )
+        _run(["cmake", "--build", str(project_build)])
+    for consumer_prefix, project_build in (("", build), ("c-", c_build)):
+        shared_readelf = workspace / f"{consumer_prefix}shared.readelf"
+        static_readelf = workspace / f"{consumer_prefix}static.readelf"
+        shared_program = project_build / f"{consumer_prefix}shared-consumer"
+        static_program = project_build / f"{consumer_prefix}static-consumer"
+        shared_readelf.write_text(
+            _run(["readelf", "--dynamic", "--wide", str(shared_program)]), encoding="utf-8"
+        )
+        static_readelf.write_text(
+            _run(["readelf", "--dynamic", "--wide", str(static_program)]), encoding="utf-8"
+        )
+        validate_elf_dependencies(
+            shared_readelf=shared_readelf,
+            static_readelf=static_readelf,
+            version_text=str(version),
+        )
     library_paths = []
     if prefix.resolve() != Path("/usr"):
         library_paths = sorted(
@@ -93,8 +101,10 @@ def validate_installed_prefix(prefix: Path, *, workspace: Path, version: SemVer)
     if library_paths:
         current = environment.get("LD_LIBRARY_PATH", "")
         environment["LD_LIBRARY_PATH"] = ":".join(library_paths + ([current] if current else []))
-    for name in ("shared-consumer", "static-consumer"):
-        subprocess.run([str(build / name)], check=True, env=environment)
+    programs = [build / "shared-consumer", build / "static-consumer"]
+    programs.extend(c_build / name for name in C_CONSUMERS)
+    for program in programs:
+        subprocess.run([str(program)], check=True, env=environment)
 
 
 def _collect_identity(kind: str, target: str, output: Path) -> None:
