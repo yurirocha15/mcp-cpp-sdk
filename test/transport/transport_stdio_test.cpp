@@ -805,15 +805,18 @@ TEST_F(StdioTransportTest, OwnedStdoutStaysPrivateWhenStderrIsClosed) {
     {
         CapturedProcessStreams capture(out, err);
         ::close(STDERR_FILENO);
+        // The reactor of this io_context can take descriptor 2 while standard error is closed, so
+        // it must be destroyed before the capture puts standard error back there.
+        boost::asio::io_context io_ctx;
         std::istringstream input;
-        auto transport = mcp::StdioTransport::create_owning_stdout(io_ctx_.get_executor(), input);
+        auto transport = mcp::StdioTransport::create_owning_stdout(io_ctx.get_executor(), input);
 
-        mcp_test::spawn_detached(io_ctx_, [&]() -> mcp::Task<void> {
+        mcp_test::spawn_detached(io_ctx, [&]() -> mcp::Task<void> {
             co_await transport->write_message(kFramedMessage);
             emit_stray_application_output();
             co_await transport->write_message(kFramedMessage);
         });
-        io_ctx_.run();
+        io_ctx.run();
         std::cout.flush();
         transport.reset();
     }
