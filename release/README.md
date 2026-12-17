@@ -24,6 +24,9 @@ isolated Python and an explicit module allow-list; modules that call the GitHub
 API also require GitHub CLI 2.96.0 or newer. Build identities are checked against the target catalog in
 `packaging/targets.json`. The Windows SDK archive is built by
 `scripts/release/build_windows.ps1` from the locked Conan inputs in `windows/`.
+Before it, `scripts/release/install_windows_tools.ps1` installs the CMake and
+Chocolatey releases whose SHA-256 `windows/tool-lock.json` records, whatever
+versions the runner image carries.
 
 `windows/conan.lock` is shared by the Windows build and by both Conan candidate
 checks, so it must resolve the repository `conanfile.py` and the ConanCenter

@@ -1,0 +1,10 @@
+{
+    "cmake": {
+        "version": "3.31.6",
+        "sha256": "d163cd3ab4959b0a53fa8988f2ddbd2e6c501658201e6a154386bad9dbe4f836"
+    },
+    "chocolatey": {
+        "version": "2.8.0",
+        "sha256": "ee434a25ee80583a667647f117bd9d18dfce4aefbb3b17bf05f5a54a63641a93"
+    }
+}
