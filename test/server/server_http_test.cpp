@@ -1882,6 +1882,27 @@ std::future<Answers> start_slow_call(uint16_t port, bool pipelined) {
     });
 }
 
+/// Calls the slow tool of a server in stateless JSON mode over a raw connection, and reads until the
+/// connection ends.
+std::future<void> start_stateless_slow_call(uint16_t port) {
+    return std::async(std::launch::async, [port] {
+        asio::io_context client_ctx;
+        beast::tcp_stream stream(client_ctx);
+        connect_when_listening(stream, port);
+        http::request<http::string_body> req{http::verb::post, "/mcp", 11};
+        req.set(http::field::host, "127.0.0.1");
+        req.set(http::field::content_type, "application/json");
+        req.set(http::field::accept, "application/json, text/event-stream");
+        req.body() = make_tool_call_request("1", "slow", nlohmann::json::object()).dump();
+        req.prepare_payload();
+        boost::system::error_code ended;
+        http::write(stream, req, ended);
+        beast::flat_buffer buffer;
+        http::response<http::string_body> response;
+        http::read(stream, buffer, response, ended);
+    });
+}
+
 }  // namespace
 
 class ServerHttpDrainTest : public ServerHttpTest {
@@ -2916,6 +2937,31 @@ TEST_F(ServerHttpDrainTest, ALoopPerThreadEndsAtTheShutdownTimeout) {
     EXPECT_GE(took, shutdown_timeout);
     // Past the timeout, a loop left running would go on until its handler gives up waiting.
     EXPECT_LT(took, g_release_guard / 2);
+    EXPECT_FALSE(run_error_);
+    gate_->release = true;
+    for (auto& call : calls) {
+        call.wait();
+    }
+}
+
+// A call of stateless JSON mode waits on its connection, which closing the manager does not end, so
+// past the shutdown timeout each loop still runs one when the run destroys its loops.
+TEST_F(ServerHttpDrainTest, ALoopPerThreadEndsAtTheShutdownTimeoutWithStatelessCalls) {
+    mcp::HttpRunOptions options;
+    options.io_threads = 2;
+    options.loop_per_thread = true;
+    options.drain_timeout = std::chrono::milliseconds(100);
+    options.shutdown_timeout = std::chrono::milliseconds(500);
+    options.configure = [](mcp::StreamableHttpSessionManager& manager) {
+        manager.set_stateless_json_mode(true);
+    };
+    const auto port = start(options);
+
+    std::array<std::future<void>, 2> calls{start_stateless_slow_call(port),
+                                           start_stateless_slow_call(port)};
+    ASSERT_TRUE(eventually([&] { return gate_->calls.load() == 2; }));
+    server_->stop();
+    join();
     EXPECT_FALSE(run_error_);
     gate_->release = true;
     for (auto& call : calls) {

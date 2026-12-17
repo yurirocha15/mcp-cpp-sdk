@@ -135,4 +135,19 @@ void destroy_loop(std::unique_ptr<boost::asio::io_context> io_ctx) {
     }
 }
 
+void destroy_loops(std::vector<std::unique_ptr<RunLoop>> loops) {
+    const auto destroy = [](std::vector<std::unique_ptr<RunLoop>>& all) {
+        for (auto& loop : all) {
+            loop->shutdown();
+        }
+        all.clear();
+    };
+    if (std::ranges::any_of(loops,
+                            [](const auto& loop) { return awaits_elsewhere(loop->get_executor()); })) {
+        run_detached([loops = std::move(loops), destroy]() mutable { destroy(loops); });
+        return;
+    }
+    destroy(loops);
+}
+
 }  // namespace mcp::detail

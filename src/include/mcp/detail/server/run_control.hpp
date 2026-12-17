@@ -168,4 +168,20 @@ void run_detached(Work work) {
  */
 void destroy_loop(std::unique_ptr<boost::asio::io_context> io_ctx);
 
+/// An io_context whose services can be shut down before it is destroyed.
+class RunLoop : public boost::asio::io_context {
+   public:
+    using io_context::io_context;
+    using io_context::shutdown;
+};
+
+/**
+ * @brief As destroy_loop(), for the loops of one run: each is shut down, which destroys the
+ *        handlers it holds, before any is destroyed.
+ *
+ * @details A handler of one loop may own objects of another, such as the session manager a
+ * coroutine holds, with the connections of every loop.
+ */
+void destroy_loops(std::vector<std::unique_ptr<RunLoop>> loops);
+
 }  // namespace mcp::detail

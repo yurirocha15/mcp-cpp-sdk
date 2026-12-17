@@ -45,8 +45,7 @@ using LoopWork = boost::asio::executor_work_guard<boost::asio::io_context::execu
 /// calling thread's until they have all ended, as their handlers may still hand work to it.
 class RunLoops {
    public:
-    RunLoops(boost::asio::io_context& main,
-             const std::vector<std::unique_ptr<boost::asio::io_context>>& own)
+    RunLoops(boost::asio::io_context& main, const std::vector<std::unique_ptr<detail::RunLoop>>& own)
         : main_(main), running_(own.size()) {
         all_.push_back(&main);
         for (const auto& loop : own) {
@@ -315,17 +314,17 @@ void Server::run_http(const std::string& host, uint16_t port,
 void Server::run_http(const std::string& host, uint16_t port, const HttpRunOptions& options) {
     check_options(options);
 
-    auto loop = std::make_unique<boost::asio::io_context>();
-    std::vector<std::unique_ptr<boost::asio::io_context>> own_loops;
+    auto loop = std::make_unique<detail::RunLoop>();
+    std::vector<std::unique_ptr<detail::RunLoop>> own_loops;
     if (options.loop_per_thread) {
         for (std::size_t i = 0; i < options.io_threads; ++i) {
-            own_loops.push_back(std::make_unique<boost::asio::io_context>(1));
+            own_loops.push_back(std::make_unique<detail::RunLoop>(1));
         }
     }
     std::exception_ptr ep;
     {
         // What the run uses is destroyed at the end of this block, before its loops, which
-        // detail::destroy_loop() destroys.
+        // detail::destroy_loops() destroys.
         boost::asio::io_context& io_ctx = *loop;
         const Executor executor(io_ctx.get_executor());
         RunLoops loops(io_ctx, own_loops);
@@ -380,10 +379,8 @@ void Server::run_http(const std::string& host, uint16_t port, const HttpRunOptio
             ep = run->failure;
         }
     }
-    for (auto& own : own_loops) {
-        detail::destroy_loop(std::move(own));
-    }
-    detail::destroy_loop(std::move(loop));
+    own_loops.push_back(std::move(loop));
+    detail::destroy_loops(std::move(own_loops));
 
     if (ep) {
         std::rethrow_exception(ep);
