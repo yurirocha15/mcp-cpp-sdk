@@ -906,8 +906,7 @@ jobs:
         exit "$status"
 
   conformance:
-    # The pinned conformance suites (conformance.yml), called here so that a failure fails the CI
-    # result.
+    # The pinned conformance suites (conformance.yml), called so that a failure fails the CI result.
     name: Conformance
     needs: changes
     if: needs.changes.outputs.conformance == 'true'

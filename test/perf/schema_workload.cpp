@@ -170,7 +170,7 @@ std::vector<Item> stops() {
     };
 }
 
-/// The group's schemas and values, or nothing for a group this workload does not have.
+/// Nothing for a group this workload does not have.
 std::optional<std::vector<Item>> group_items(const std::string& group) {
     if (group == "tools") {
         return tools();
@@ -228,7 +228,7 @@ int main(int argc, char** argv) {
         const auto iterations = std::stoul(argv[2]);
         const auto found = group_items(group);
         if (!found) {
-            // scripts/ir_gate.py reads 2 as a group this build does not have.
+            // See UNKNOWN_GROUP in scripts/ir_gate.py.
             std::fprintf(stderr, "unknown group %s\n", group.c_str());
             return 2;
         }

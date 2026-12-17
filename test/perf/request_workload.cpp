@@ -11,8 +11,7 @@
 //   http           Streamable HTTP over loopback, the protocol the client picks
 //   http_legacy    Streamable HTTP over loopback, 2025-11-25
 //
-// Counting the instructions of two runs with different iteration counts and dividing the difference
-// gives the cost of one call without the start-up. Uses only the public API.
+// Uses only the public API.
 //
 // Prints a fingerprint of the group, the tool and its arguments, so that two builds are only
 // compared on the same workload, and the number of answers that echo the argument, so that a call
@@ -154,7 +153,7 @@ int main(int argc, char** argv) {
     }
     const std::string group = argv[1];
     if (group != "memory" && group != "memory_legacy" && group != "http" && group != "http_legacy") {
-        // scripts/ir_gate.py reads 2 as a group this build does not have.
+        // See UNKNOWN_GROUP in scripts/ir_gate.py.
         std::fprintf(stderr, "unknown group %s\n", group.c_str());
         return 2;
     }

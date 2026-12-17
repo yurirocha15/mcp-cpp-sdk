@@ -51,23 +51,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-# The most instructions head may take per iteration, as a fraction of base's: 1.03 lets head take
-# up to 3% more than base, 1.00 allows no increase.
+# The most instructions head may take per iteration, as a fraction of base's.
 LIMITS = {
     "schema": {
-        # Evaluation every tool call runs: a 3% margin for changes to the shared evaluation code.
+        # Evaluation that every tool call runs.
         "tools": 1.03,
         "native": 1.03,
         # Applicator and reference schemas evaluate subschemas many times over, so a small cost per
         # subschema adds up; a stopped validation's instructions are the most work an input can
-        # cause. Neither may grow.
+        # cause.
         "applicators": 1.00,
         "stops": 1.00,
-        # A schema is compiled once and cached, while validation runs on every call, so compiling
-        # may take up to 20% more.
+        # A schema is compiled once and cached, while validation runs on every call.
         "compile": 1.20,
     },
-    # Every request takes this path: a 3% margin. The HTTP groups repeat within 0.1%.
+    # Every request takes this path.
     "requests": {
         "memory": 1.03,
         "memory_legacy": 1.03,
@@ -122,8 +120,7 @@ def callgrind_run(executable: Path, group: str, iterations: int) -> Run:
             [
                 "valgrind",
                 "--tool=callgrind",
-                # The HTTP groups run the server on a thread of its own, and with Valgrind's default
-                # scheduling the count of a run depends on which thread runs next.
+                # With the default scheduler the HTTP groups' counts vary with thread order.
                 "--fair-sched=yes",
                 f"--callgrind-out-file={output}",
                 str(executable.absolute()),
