@@ -432,13 +432,16 @@ class MCP_API Server {
      *
      * @details A request is served from the catalog as it was before the change or after it,
      * never from a part of it, and a request already running keeps the entries it started with.
-     * The schemas of the tools that @p change adds are compiled as it adds them, before any of
-     * its changes takes effect. When @p change throws, none of them does and the exception
-     * propagates. Changes made on other threads wait until it returns.
+     * Each page of a paginated list is a request of its own, so the pages of one list can come
+     * from both sides of a change. The schemas of the tools that @p change adds are compiled as
+     * it adds them, before any of its changes takes effect. When @p change throws, none of them
+     * does, no capability is set, and the exception propagates. Changes made on other threads
+     * wait until it returns; requests do not.
      *
-     * A server that serves requests can register a kind of entry only when it declares the
-     * matching capability, which the first registration otherwise sets: declare it, with
-     * `listChanged` set, before it serves. A client learns of a change from
+     * From its first request on (with run(), from when run() starts), a server serves requests:
+     * it can then register a kind of entry only when it declares the matching capability, which
+     * a registration made earlier sets. Declare it, with `listChanged` set, before the server
+     * serves. A client learns of a change from
      * notify_tools_list_changed(), notify_prompts_list_changed() or
      * notify_resources_list_changed(), sent after this returns.
      *
@@ -546,7 +549,7 @@ class MCP_API Server {
      * `server.capabilities().tools->listChanged = true;` after registering a tool, or
      * `server.capabilities().logging = nlohmann::json::object();`. A registration does not
      * replace a capability that is already set, and one made while the server serves requests
-     * throws std::logic_error instead of setting one.
+     * (see change_catalog()) throws std::logic_error instead of setting one.
      */
     [[nodiscard]] ServerCapabilities& capabilities();
     /// @copydoc capabilities()

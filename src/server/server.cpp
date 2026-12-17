@@ -66,8 +66,10 @@ Server::~Server() {
 
 std::shared_ptr<const Server::Impl::Catalog> Server::Impl::current_catalog() const {
     if (registry->catalog_pending.load(std::memory_order_acquire)) {
-        std::scoped_lock edit(registry->catalog_edit_mutex);
-        if (registry->catalog_changes == 0) {
+        // A change_catalog() on another thread holds the lock while its function runs, which may
+        // wait for this request; the request is then served from the catalog before the change.
+        const std::unique_lock edit(registry->catalog_edit_mutex, std::try_to_lock);
+        if (edit.owns_lock() && registry->catalog_changes == 0) {
             publish_catalog();
         }
     }
@@ -378,17 +380,35 @@ void Server::remove_resource_template(std::string_view uri_template) {
 void Server::change_catalog(const std::function<void()>& change) {
     auto& registry = *impl_->registry;
     std::scoped_lock edit(registry.catalog_edit_mutex);
-    // The edits pending before the change, which stay pending when it throws.
+    if (registry.catalog_changes == 0) {
+        // Requests that read the catalog while the change runs are served the edits made before.
+        impl_->publish_catalog();
+    }
+    // The edits of an enclosing change, which stay pending when this one throws.
     auto before = registry.catalog_draft;
     if (before) {
         registry.catalog_draft = std::make_shared<Impl::Catalog>(*before);
     }
+    auto& capabilities = impl_->capabilities;
+    const bool had_tools = capabilities.tools.has_value();
+    const bool had_prompts = capabilities.prompts.has_value();
+    const bool had_resources = capabilities.resources.has_value();
     ++registry.catalog_changes;
     try {
         change();
     } catch (...) {
         --registry.catalog_changes;
         registry.catalog_draft = std::move(before);
+        const std::scoped_lock lock(registry.capabilities_mutex);
+        if (!had_tools) {
+            capabilities.tools.reset();
+        }
+        if (!had_prompts) {
+            capabilities.prompts.reset();
+        }
+        if (!had_resources) {
+            capabilities.resources.reset();
+        }
         throw;
     }
     --registry.catalog_changes;

@@ -10,9 +10,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 - The repository root has a ROS `package.xml` (`mcp_cpp_sdk`), so colcon
   builds the SDK from a source checkout in a ROS 2 workspace.
-- A serving `Server` adds and removes tools, prompts and resources with
-  `remove_tool()` and its siblings, and `change_catalog()` makes several such
-  changes take effect together.
+- A serving `Server` adds tools, prompts and resources with the `add_` calls and
+  removes them with `remove_tool()` and its siblings, and `change_catalog()`
+  makes such changes take effect together.
 - `HttpRunOptions::loop_per_thread` serves each connection of `run_http()` on
   one of `io_threads` event loops, one per thread, which
   `StreamableHttpSessionManager::connection_executors()` names.

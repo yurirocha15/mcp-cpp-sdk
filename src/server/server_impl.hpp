@@ -1292,10 +1292,10 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     /// Sets @p capability, which a registration of @p kind implies, when it is unset.
     template <typename Capability>
     void imply_capability(std::optional<Capability>& capability, std::string_view kind) {
+        const std::scoped_lock lock(registry->capabilities_mutex);
         if (capability) {
             return;
         }
-        // Once the server serves, requests read the capabilities without synchronization.
         if (serving.load(std::memory_order_acquire)) {
             throw std::logic_error("A server that serves requests must declare the " +
                                    std::string(kind) + " capability before it registers " +
@@ -1363,6 +1363,10 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     struct Registry {
         Implementation server_info;
         ServerCapabilities capabilities;
+        /// Held by a registration that sets a capability and by a request that copies the
+        /// capabilities, which marks the server as serving first: the request sees the
+        /// capability, or the registration sees `serving` and throws.
+        std::mutex capabilities_mutex;
         std::optional<std::string> instructions;
         CacheHints cache_hints{};
         bool report_server_info{true};
