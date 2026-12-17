@@ -1016,7 +1016,9 @@ Task<std::string> Server::Impl::handle_tools_list_wire(const nlohmann::json& jso
                                                        const RequestScope& scope) const {
     const auto catalog = current_catalog();
     const auto& tools = catalog->tools;
-    auto page = paginate(tools.size(), json_msg);
+    auto page = paginate(
+        tools.size(),
+        [&tools](std::size_t index) -> std::string_view { return tools[index]->tool.name; }, json_msg);
     if (!page) {
         co_return make_error_wire(json_msg.at("id").get<RequestId>(),
                                   mcp::constants::jsonrpc::g_INVALID_PARAMS,
@@ -1067,7 +1069,10 @@ Task<std::string> Server::Impl::handle_resources_list_wire(const nlohmann::json&
                                                            const RequestScope& scope) const {
     const auto catalog = current_catalog();
     const auto& resources = catalog->resources;
-    auto page = paginate(resources.size(), json_msg);
+    auto page = paginate(
+        resources.size(),
+        [&resources](std::size_t index) -> std::string_view { return resources[index]->uri; },
+        json_msg);
     if (!page) {
         co_return make_error_wire(json_msg.at("id").get<RequestId>(),
                                   mcp::constants::jsonrpc::g_INVALID_PARAMS,
@@ -1153,7 +1158,12 @@ Task<std::string> Server::Impl::handle_resource_templates_list_wire(const nlohma
                                                                     const RequestScope& scope) const {
     const auto catalog = current_catalog();
     const auto& resource_templates = catalog->resource_templates;
-    auto page = paginate(resource_templates.size(), json_msg);
+    auto page = paginate(
+        resource_templates.size(),
+        [&resource_templates](std::size_t index) -> std::string_view {
+            return resource_templates[index]->metadata.uriTemplate;
+        },
+        json_msg);
     if (!page) {
         co_return make_error_wire(json_msg.at("id").get<RequestId>(),
                                   mcp::constants::jsonrpc::g_INVALID_PARAMS,
@@ -1245,7 +1255,9 @@ Task<std::string> Server::Impl::handle_prompts_list_wire(const nlohmann::json& j
                                                          const RequestScope& scope) const {
     const auto catalog = current_catalog();
     const auto& prompts = catalog->prompts;
-    auto page = paginate(prompts.size(), json_msg);
+    auto page = paginate(
+        prompts.size(),
+        [&prompts](std::size_t index) -> std::string_view { return prompts[index]->name; }, json_msg);
     if (!page) {
         co_return make_error_wire(json_msg.at("id").get<RequestId>(),
                                   mcp::constants::jsonrpc::g_INVALID_PARAMS,
@@ -1494,35 +1506,39 @@ TypeErasedHandler Server::Impl::build_middleware_chain(TypeErasedHandler final_h
     return handler;
 }
 
-std::optional<Server::PaginationSlice> Server::Impl::paginate(std::size_t total,
-                                                              const nlohmann::json& json_msg) const {
+std::optional<Server::PaginationSlice> Server::Impl::paginate(
+    std::size_t total, const std::function<std::string_view(std::size_t)>& key_at,
+    const nlohmann::json& json_msg) const {
     if (page_size == 0 || total == 0) {
         return PaginationSlice{.begin = 0, .end = total, .next_cursor = std::nullopt};
     }
 
-    // A cursor is the decimal offset of the page's first entry, as next_cursor below writes it.
-    // Anything else, or an offset past the end of the list, is not a cursor this server issued.
-    std::size_t offset = 0;
+    // A cursor is the base64url of the last key the previous page listed, as next_cursor below
+    // writes it. The page starts after that key, so entries added or removed before it do not
+    // move the rest of the list. Anything that does not decode is not a cursor this server issued.
+    std::size_t begin = 0;
     if (json_msg.contains("params") && detail::has_json_value(json_msg.at("params"), "cursor")) {
         const auto& cursor = json_msg.at("params").at("cursor");
         if (!cursor.is_string()) {
             return std::nullopt;
         }
-        const auto& text = cursor.get_ref<const std::string&>();
-        const char* const text_end = text.data() + text.size();
-        const auto [parsed_end, error] = std::from_chars(text.data(), text_end, offset);
-        if (error != std::errc{} || parsed_end != text_end || offset >= total) {
+        const auto last = detail::base64url_decode(cursor.get_ref<const std::string&>());
+        if (!last) {
             return std::nullopt;
         }
+        const auto indices = std::views::iota(std::size_t{0}, total);
+        const auto after =
+            std::ranges::upper_bound(indices, std::string_view(*last), std::less<>{}, key_at);
+        begin = static_cast<std::size_t>(after - indices.begin());
     }
 
-    auto end = std::min(offset + page_size, total);
+    const auto end = begin + std::min(page_size, total - begin);
     std::optional<std::string> next_cursor;
     if (end < total) {
-        next_cursor = std::to_string(end);
+        next_cursor = detail::base64url_encode(key_at(end - 1));
     }
 
-    return PaginationSlice{.begin = offset, .end = end, .next_cursor = std::move(next_cursor)};
+    return PaginationSlice{.begin = begin, .end = end, .next_cursor = std::move(next_cursor)};
 }
 
 }  // namespace mcp

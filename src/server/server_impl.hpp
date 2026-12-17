@@ -1254,7 +1254,7 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     struct ListedToolsText {
         std::mutex mutex;
         bool built{false};  // guarded by mutex
-        /// The tools as JSON text, comma-separated, in registration order. Null when a tool could
+        /// The tools as JSON text, comma-separated, in the catalog's order. Null when a tool could
         /// not be serialized, in which case the list is built (and fails) per request.
         std::shared_ptr<const std::string> text;  // guarded by mutex
         /// The schema texts `text` was written from, held so that servers listing the same schemas
@@ -1266,14 +1266,15 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     /// edit changes a copy, which replaces it, and a request holds the catalog it started with
     /// until it is answered. Copies share their entries.
     struct Catalog {
-        std::vector<std::shared_ptr<const ListedTool>> tools;  // in registration order
+        std::vector<std::shared_ptr<const ListedTool>> tools;  // sorted by name
         std::map<std::string, std::shared_ptr<const ToolRegistration>, std::less<>> tool_handlers;
         /// Replaced whenever the tools change.
         std::shared_ptr<ListedToolsText> tools_text = std::make_shared<ListedToolsText>();
-        std::vector<std::shared_ptr<const Resource>> resources;  // in registration order
+        std::vector<std::shared_ptr<const Resource>> resources;  // sorted by URI
         std::map<std::string, std::shared_ptr<const TypeErasedHandler>, std::less<>> resource_handlers;
+        // Sorted by URI template.
         std::vector<std::shared_ptr<const ResourceTemplateRegistration>> resource_templates;
-        std::vector<std::shared_ptr<const Prompt>> prompts;  // in registration order
+        std::vector<std::shared_ptr<const Prompt>> prompts;  // sorted by name
         std::map<std::string, std::shared_ptr<const TypeErasedHandler>, std::less<>> prompt_handlers;
     };
 
@@ -1754,7 +1755,11 @@ struct Server::Impl : std::enable_shared_from_this<Server::Impl> {
     [[nodiscard]] std::string initialize_not_served_wire(const RequestId& id) const;
     [[nodiscard]] std::string unsupported_version_wire(const RequestId& id,
                                                        std::string requested) const;
-    std::optional<PaginationSlice> paginate(std::size_t total, const nlohmann::json& json_msg) const;
+    /// The page the request's cursor asks for of @p total entries sorted by the keys @p key_at
+    /// gives, or nothing for a cursor this server could not have issued.
+    std::optional<PaginationSlice> paginate(std::size_t total,
+                                            const std::function<std::string_view(std::size_t)>& key_at,
+                                            const nlohmann::json& json_msg) const;
 
     /// Serves a 2026-07-28 tools/call, prompts/get or resources/read, whose handler may ask the
     /// client for input: the request is then answered input_required, and a retry carrying its

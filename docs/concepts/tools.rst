@@ -398,7 +398,8 @@ requests. ``change_catalog()`` runs a function and makes the changes it makes
 take effect together: a request is served from the catalog as it was before the
 change or after it, and a request already running keeps the entries it started
 with. Each page of a paginated list is a request of its own, so the pages of one
-list can come from both sides of a change. The schemas of the tools it adds are
+list can come from both sides of a change, and each page starts after the last
+entry of the page before it, so a change does not shift the entries after it. The schemas of the tools it adds are
 compiled as they are added, before anything changes, and when the function
 throws, nothing changes. From its first request on, a server can register a kind
 of entry only when it declares the matching capability, so declare it, with
