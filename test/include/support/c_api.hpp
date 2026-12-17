@@ -279,8 +279,7 @@ inline mcp::ElicitResult accepted(nlohmann::json content) {
 }
 
 /**
- * @brief An elicitation handler of a C++ client that sets @p asked when the question arrives and
- *        answers @p answer once @p release is set.
+ * @brief An elicitation handler that sets @p asked, then answers @p answer once @p release is set.
  *
  * @details The client's event loop goes on while it waits, so the client can still cancel or close.
  */

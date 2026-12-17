@@ -116,8 +116,7 @@ TEST(CApiServerTest, AToolSchemaThatIsNotJsonIsRefused) {
         << mcp_last_error_message();
 }
 
-// The message of a refused JSON argument quotes it with '?' for each byte that is not UTF-8, so it
-// can be given back to the SDK, as a program that reports its failures does.
+// mcp_server_add_tool() refuses a description that is not UTF-8, so it checks the message.
 TEST(CApiServerTest, TheLastErrorOfJsonThatIsNotUtf8IsUtf8) {
     CServer server;
     Body body = [](mcp_ctx*, const std::string&) {};

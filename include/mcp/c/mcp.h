@@ -27,8 +27,7 @@
 
 /**
  * @def MCP_C_DEPRECATED(message)
- * @brief Marks a C declaration deprecated; MCP_DISABLE_DEPRECATION_ATTRIBUTES turns it off, as it
- *        does for the C++ headers.
+ * @brief Marks a C declaration deprecated, unless MCP_DISABLE_DEPRECATION_ATTRIBUTES is defined.
  */
 #ifdef MCP_DISABLE_DEPRECATION_ATTRIBUTES
 #define MCP_C_DEPRECATED(message)
@@ -154,8 +153,6 @@ MCP_API void mcp_string_free(char* text);
  */
 typedef void (*mcp_deprecation_fn)(const char* feature, const char* proposal, const char* migration,
                                    void* user_data);
-
-/* ---------------------------------------------------------------------------------------- */
 
 /** @brief An MCP server. */
 typedef struct mcp_server mcp_server;
@@ -301,23 +298,22 @@ MCP_API mcp_status mcp_server_set_allowed_origins(mcp_server* server, const char
                                                   size_t count);
 
 /**
- * @brief Serves one client over standard input and output until it closes, stop is called, or
- *        SIGINT or SIGTERM arrives.
+ * @brief Serves one client over standard input and output until it closes or the run stops.
  *
- * @details Blocks the calling thread. The program's SIGINT and SIGTERM handlers are back in place
- * once the last run in progress in the process has returned. Returns MCP_WRONG_STATE while another
- * run of this server is in progress.
+ * @details Blocks the calling thread. mcp_server_stop(), SIGINT and SIGTERM stop the run. The
+ * program's SIGINT and SIGTERM handlers are back in place once the last run in progress in the
+ * process has returned. Returns MCP_WRONG_STATE while another run of this server is in progress.
  */
 MCP_API mcp_status mcp_server_run_stdio(mcp_server* server);
 
 /**
- * @brief Serves Streamable HTTP on @p host and @p port until stop is called, or SIGINT or
- *        SIGTERM arrives.
+ * @brief Serves Streamable HTTP on @p host and @p port until the run stops.
  *
- * @details Blocks the calling thread. The program's SIGINT and SIGTERM handlers are back in place
- * once the last run in progress in the process has returned. Returns MCP_WRONG_STATE while another
- * run of this server is in progress. @p host is an IP address, such as "127.0.0.1", not a host
- * name. A @p port of 0 lets the system choose; mcp_server_bound_port() tells which.
+ * @details Blocks the calling thread. mcp_server_stop(), SIGINT and SIGTERM stop the run. The
+ * program's SIGINT and SIGTERM handlers are back in place once the last run in progress in the
+ * process has returned. Returns MCP_WRONG_STATE while another run of this server is in progress.
+ * @p host is an IP address, such as "127.0.0.1", not a host name. A @p port of 0 lets the system
+ * choose; mcp_server_bound_port() tells which.
  */
 MCP_API mcp_status mcp_server_run_http(mcp_server* server, const char* host, uint16_t port);
 
@@ -347,8 +343,10 @@ MCP_API mcp_status mcp_server_bound_port(mcp_server* server, uint16_t* port);
 MCP_API mcp_status mcp_server_notify_resource_updated(mcp_server* server, const char* uri);
 
 /**
- * @brief Adds a text content block to a tool's result, a text content to a resource's, or a user
- *        message to a prompt's.
+ * @brief Adds @p text to the result of the request.
+ *
+ * @details It is a text content block of a tool's result, a text content of a resource's, or a
+ * user message of a prompt's.
  */
 MCP_API mcp_status mcp_ctx_add_text(mcp_ctx* ctx, const char* text);
 
@@ -420,8 +418,6 @@ MCP_API mcp_status mcp_ctx_elicit_form(mcp_ctx* ctx, const char* message,
                                        const char* requested_schema_json, mcp_elicit_action* action,
                                        char** content_json);
 
-/* ---------------------------------------------------------------------------------------- */
-
 /** @brief An MCP client. */
 typedef struct mcp_client mcp_client;
 
@@ -456,14 +452,14 @@ typedef void (*mcp_log_fn)(mcp_log_level level, const char* logger, const char* 
                            void* user_data);
 
 /**
- * @brief Answers a form elicitation with mcp_elicitation_accept(), mcp_elicitation_decline() or
- *        mcp_elicitation_cancel().
+ * @brief Answers a form elicitation.
  *
- * @details Runs on a callback thread of the client, one request at a time, and may block while the
- * user answers; the client's other calls go on. @p request is valid until the callback returns. A
- * callback that returns without answering answers the server with an error; in a 2026-07-28
- * session, where the question comes in the result of one of the client's calls, that call fails
- * instead.
+ * @details Answers with mcp_elicitation_accept(), mcp_elicitation_decline() or
+ * mcp_elicitation_cancel(). Runs on a callback thread of the client, one request at a time, and may
+ * block while the user answers; the client's other calls go on. @p request is valid until the
+ * callback returns. A callback that returns without answering answers the server with an error; in
+ * a 2026-07-28 session, where the question comes in the result of one of the client's calls, that
+ * call fails instead.
  *
  * @param requested_schema_json The JSON Schema of the form.
  */
@@ -471,8 +467,7 @@ typedef void (*mcp_elicitation_fn)(mcp_elicitation* request, const char* message
                                    const char* requested_schema_json, void* user_data);
 
 /**
- * @brief Creates a client that starts a server process and talks to it over its standard input
- *        and output.
+ * @brief Creates a client of a server process, over its standard input and output.
  *
  * @details On POSIX systems the first connect that starts a server process sets the program's
  * SIGPIPE to ignored, when it is at its default, and does not put it back: a write to a server
@@ -490,9 +485,8 @@ MCP_API mcp_status mcp_client_create_stdio(const char* const* argv, mcp_client**
  *
  * @details @p url starts with "http://" or "https://", names a host, and holds no credentials, space
  * or control character; another one returns MCP_INVALID_ARGUMENT. A NULL @p bearer_token sends no
- * Authorization header; one with a control
- * character other than tab returns MCP_INVALID_ARGUMENT. @p client receives the new client, to
- * destroy with mcp_client_destroy().
+ * Authorization header; one with a control character other than tab returns MCP_INVALID_ARGUMENT.
+ * @p client receives the new client, to destroy with mcp_client_destroy().
  */
 MCP_API mcp_status mcp_client_create_http(const char* url, const char* bearer_token,
                                           mcp_client** client);
@@ -508,16 +502,18 @@ MCP_API mcp_status mcp_client_create_http(const char* url, const char* bearer_to
 MCP_API mcp_status mcp_client_destroy(mcp_client* client);
 
 /**
- * @brief Sets how long each request waits for its answer, the user's time to answer a question
- *        included. Call it before connecting.
+ * @brief Sets how long each request waits for its answer. Call it before connecting.
  *
- * @details @p timeout_ms is at least 1. Unless set, ClientOptions::request_timeout's default
- * applies.
+ * @details The wait includes the user's time to answer a question. @p timeout_ms is at least 1.
+ * Unless set, ClientOptions::request_timeout's default applies.
  */
 MCP_API mcp_status mcp_client_set_request_timeout_ms(mcp_client* client, uint32_t timeout_ms);
 
-/** @brief Routes the client's deprecation notices to @p fn; NULL silences them. Call it before
- *         connecting. */
+/**
+ * @brief Routes the client's deprecation notices to @p fn; NULL silences them.
+ *
+ * @details Call it before connecting.
+ */
 MCP_API mcp_status mcp_client_on_deprecation(mcp_client* client, mcp_deprecation_fn fn,
                                              void* user_data);
 
@@ -656,6 +652,7 @@ MCP_API mcp_status mcp_client_list_prompts(mcp_client* client, const char* curso
 
 /**
  * @brief Reads a resource.
+ *
  * @details @p result_json receives the resources/read result as the SDK read it (see
  * mcp_tool_result_json()).
  */

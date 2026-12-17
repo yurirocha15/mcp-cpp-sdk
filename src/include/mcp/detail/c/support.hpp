@@ -123,7 +123,7 @@ decltype(auto) call_application(Callback&& callback) {
  * @brief Marks the calling thread as running a callback of a server or client until destroyed.
  *
  * @details Destroying the object from such a thread would wait for the thread itself, and so would
- * a blocking call from its event loop; the functions that would refuse with MCP_WRONG_THREAD.
+ * a blocking call from its event loop, so those calls return MCP_WRONG_THREAD.
  */
 class CallbackScope {
    public:

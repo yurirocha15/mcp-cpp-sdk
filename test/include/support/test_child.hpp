@@ -22,7 +22,7 @@ extern char** environ;
 
 namespace mcp_test {
 
-/// A process that start_test_child() started, and the pipes to its standard input and output.
+/// A child of start_test_child(), with the pipes to its standard input and output.
 struct TestChild {
     pid_t pid = -1;
     int input = -1;
@@ -39,15 +39,12 @@ inline constexpr int g_output = 4;
 }  // namespace test_child_detail
 
 /**
- * @brief Runs the current test again in a new process of this test binary, whose standard input
- *        and output are the returned pipes.
+ * @brief Runs the current test in a new process of this binary, connected by the returned pipes.
  *
- * @details The new run executes the test up to its first enter_test_child() call, the way gtest's
- * threadsafe death tests run. A forked copy of this process would instead inherit the locks and
- * waiters of the threads that earlier tests left running, such as those of Asio's system_context,
- * without the threads, and the destructors that std::exit() runs could wait for them forever.
- * Only the pipes connect the new run to this process: it makes its own copy of anything else the
- * test creates before enter_test_child().
+ * @details The new run executes the test up to enter_test_child(), as gtest's threadsafe death
+ * tests do. A fork alone would inherit the locks of threads that earlier tests left running, such
+ * as those of Asio's system_context, and std::exit() could wait for them forever. The new run
+ * shares nothing else with this process.
  */
 inline TestChild start_test_child() {
     int to_child[2];
@@ -59,11 +56,11 @@ inline TestChild start_test_child() {
     const auto* test = ::testing::UnitTest::GetInstance()->current_test_info();
     std::string program = ::testing::internal::GetArgvs().front();
     std::string filter = std::string("--gtest_filter=") + test->test_suite_name() + "." + test->name();
-    // Built before fork(): until exec, the child may only call async-signal-safe functions. A
-    // sharded run might not hold the test, so the shard variables are left out.
+    // Built before fork(), as the child may call only async-signal-safe functions until execve().
     std::vector<std::string> variables{std::string(test_child_detail::g_variable) + "=1"};
     for (char** variable = environ; *variable != nullptr; ++variable) {
         const std::string_view entry(*variable);
+        // A shard of the new run might not hold the test.
         if (!entry.starts_with("GTEST_TOTAL_SHARDS=") && !entry.starts_with("GTEST_SHARD_INDEX=")) {
             variables.emplace_back(entry);
         }
@@ -78,7 +75,7 @@ inline TestChild start_test_child() {
 
     const pid_t pid = ::fork();
     if (pid == 0) {
-        // Above any descriptor the pipes or /dev/null may take, then where the new run looks.
+        // Out of the range of g_input and g_output, which the dup2() calls below overwrite.
         const int input = ::fcntl(to_child[0], F_DUPFD, 10);
         const int output = ::fcntl(from_child[1], F_DUPFD, 10);
         for (const int descriptor : {to_child[0], to_child[1], from_child[0], from_child[1]}) {
@@ -104,13 +101,12 @@ inline TestChild start_test_child() {
     return {.pid = pid, .input = to_child[1], .output = from_child[0]};
 }
 
-/// In a run that start_test_child() started, puts the pipes to the test that started it on
-/// standard input and output and returns true. In any other process, returns false.
+/// In a run of start_test_child(), puts its pipes on stdin and stdout and returns true.
 inline bool enter_test_child() {
     if (std::getenv(test_child_detail::g_variable) == nullptr) {
         return false;
     }
-    // What gtest has written so far goes to /dev/null, not to the test that reads the output.
+    // Flushes gtest's output to /dev/null before stdout becomes the pipe.
     std::fflush(nullptr);
     if (::dup2(test_child_detail::g_input, STDIN_FILENO) < 0 ||
         ::dup2(test_child_detail::g_output, STDOUT_FILENO) < 0) {
