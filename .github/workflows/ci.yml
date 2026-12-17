@@ -821,7 +821,7 @@ jobs:
   performance:
     # Counts the instructions of the request workload (test/perf/request_workload.cpp) in a build of
     # the change and one of its base, on the same runner, and fails when a group takes more than
-    # its limit in scripts/ir_gate.py. The times of both builds are reported and never fail it.
+    # its limit in scripts/ir_gate.py. The ratio of the two builds' times is reported and never fails it.
     name: Performance (instruction counts)
     needs: changes
     if: needs.changes.outputs.performance == 'true'

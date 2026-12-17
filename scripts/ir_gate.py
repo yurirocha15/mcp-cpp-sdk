@@ -17,7 +17,8 @@ The workloads and their groups:
             compile      compiling the schemas of the other groups
   requests  mcp-request-workload (test/perf/request_workload.cpp)
             memory, memory_legacy, http, http_legacy
-                         one tools/call per iteration over each transport and protocol
+                         one tools/call per iteration over the memory transport or
+                         Streamable HTTP, with the protocol the client picks or 2025-11-25
 
 A group is compared only when both builds print the same fingerprint for it, so that only the same
 workload is compared, and only when the base build knows the group (its workload exits with 2 for
@@ -25,7 +26,7 @@ one it does not). A group that is not compared is reported and does not fail the
 can change the workload.
 
 With --wall-rounds, the workloads also run without Callgrind, head and base in turn, and the
-median ratio of their times is reported. Those times depend on the host, so they never fail the
+ratio of their median times is reported. Those times depend on the host, so they never fail the
 gate.
 
 Usage:
@@ -203,7 +204,7 @@ Timer = Callable[[Path, str, int], float]
 
 
 def wall_clock(timer: Timer, head: Path, base: Path, groups: list[str], rounds: int, iterations: int) -> dict:
-    """The median head/base time ratio of each group, from rounds that alternate the two builds."""
+    """Head's median time over base's for each group, from rounds that alternate the two builds."""
     ratios = {}
     for group in groups:
         head_times, base_times = [], []

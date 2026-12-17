@@ -275,9 +275,10 @@ branch. A manual run of ``docs.yml`` deploys the site only from ``main``.
 
 The ``performance`` job builds the change and its base with
 ``scripts/build.py --workloads`` and runs ``scripts/ir_gate.py --workload
-requests`` on both. It counts the instructions of one ``tools/call`` over each
-transport and protocol under Callgrind and fails when the change takes more
-than the limit of a group in ``ir_gate.py``. It also reports the time ratio of
+requests`` on both. It counts the instructions of one ``tools/call`` over the
+memory transport and Streamable HTTP, with the protocol the client picks and
+with ``2025-11-25``, under Callgrind and fails when the change takes more than
+the limit of a group in ``ir_gate.py``. It also reports the time ratio of
 the two builds, which never fails the job. To compare two local builds, pass
 their ``mcp-request-workload`` executables as ``--head`` and ``--base``.
 
