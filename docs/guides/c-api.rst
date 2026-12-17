@@ -46,7 +46,8 @@ Conventions
   A server's answer that the client cannot use, such as a result not of the
   shape of its method's result, is ``MCP_INVALID_ANSWER``.
 * Strings are NUL-terminated UTF-8. The SDK copies each one it is given, and
-  refuses one that is not well-formed UTF-8 with ``MCP_INVALID_ARGUMENT``.
+  refuses one that is not well-formed UTF-8 with ``MCP_INVALID_ARGUMENT``, except
+  the command of ``mcp_client_create_stdio()``.
 * JSON is passed as text, which a program reads and writes with the JSON library
   it already uses: tool arguments, schemas and results. JSON text given to the
   SDK nests arrays and objects at most 64 levels deep. A result is what the SDK
@@ -90,7 +91,7 @@ other statuses say what happened instead:
    callback without doing more work. A 2026-07-28 session does not send its
    result; an older session may still send it.
 ``MCP_UNSUPPORTED``
-   The client did not declare elicitation. Nothing was sent.
+   The client did not declare form elicitation. Nothing was sent.
 ``MCP_NO_ANSWER``
    In a session older than 2026-07-28, the client answered with an error or did
    not answer in time.
