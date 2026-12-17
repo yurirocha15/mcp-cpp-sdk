@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace mcp::detail {
 
@@ -100,16 +101,19 @@ void RunControl::run_blocking(const std::function<Task<void>()>& start) {
 
 ShutdownDeadline::~ShutdownDeadline() { finish(); }
 
-void ShutdownDeadline::start(boost::asio::io_context& io_ctx, std::chrono::milliseconds timeout) {
+void ShutdownDeadline::start(std::vector<boost::asio::io_context*> loops,
+                             std::chrono::milliseconds timeout) {
     const std::scoped_lock lock(mutex_);
     if (thread_.joinable() || finished_) {
         return;
     }
     timeout = std::min(timeout, mcp::detail::constants::drain::g_MAX_TIMEOUT);
-    thread_ = std::thread([this, &io_ctx, timeout] {
+    thread_ = std::thread([this, loops = std::move(loops), timeout] {
         std::unique_lock wait_lock(mutex_);
         if (!finished_changed_.wait_for(wait_lock, timeout, [this] { return finished_; })) {
-            io_ctx.stop();
+            for (auto* loop : loops) {
+                loop->stop();
+            }
         }
     });
 }
@@ -129,6 +133,21 @@ void destroy_loop(std::unique_ptr<boost::asio::io_context> io_ctx) {
     if (awaits_elsewhere(io_ctx->get_executor())) {
         run_detached([io_ctx = std::move(io_ctx)]() mutable { io_ctx.reset(); });
     }
+}
+
+void destroy_loops(std::vector<std::unique_ptr<RunLoop>> loops) {
+    const auto destroy = [](std::vector<std::unique_ptr<RunLoop>>& all) {
+        for (auto& loop : all) {
+            loop->shutdown();
+        }
+        all.clear();
+    };
+    if (std::ranges::any_of(loops,
+                            [](const auto& loop) { return awaits_elsewhere(loop->get_executor()); })) {
+        run_detached([loops = std::move(loops), destroy]() mutable { destroy(loops); });
+        return;
+    }
+    destroy(loops);
 }
 
 }  // namespace mcp::detail

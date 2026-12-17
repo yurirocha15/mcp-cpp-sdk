@@ -10,6 +10,12 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 - The repository root has a ROS `package.xml` (`mcp_cpp_sdk`), so colcon
   builds the SDK from a source checkout in a ROS 2 workspace.
+- A serving `Server` adds tools, prompts and resources with the `add_` calls and
+  removes them with `remove_tool()` and its siblings, and `change_catalog()`
+  makes such changes take effect together.
+- `HttpRunOptions::loop_per_thread` serves each connection of `run_http()` on
+  one of `io_threads` event loops, one per thread, which
+  `StreamableHttpSessionManager::connection_executors()` names.
 
 ## [0.5.0] - 2026-12-14
 
@@ -140,6 +146,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
   refuses it.
 - An idle Streamable HTTP session of 2025-11-25 or earlier takes about 3.3 KB of
   heap instead of 9.3 KB, as measured in a gateway holding 1,000 such sessions.
+- Tools, prompts, resources and resource templates are listed by name or URI,
+  and a page's cursor resumes after the last entry it listed, so entries added
+  or removed between pages shift nothing.
 
 ### Deprecated
 

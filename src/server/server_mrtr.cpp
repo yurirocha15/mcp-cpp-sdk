@@ -258,11 +258,12 @@ std::optional<std::string> Server::Impl::retry_header_mismatch(const nlohmann::j
         return std::nullopt;
     }
     const auto params = deserialize_request_params<CallToolParams>(json_msg, methods::g_TOOLS_CALL);
-    const auto tool = tool_handlers.find(params.name);
-    if (tool == tool_handlers.end()) {
+    const auto catalog = current_catalog();
+    const auto tool = catalog->tool_handlers.find(params.name);
+    if (tool == catalog->tool_handlers.end()) {
         return std::nullopt;
     }
-    return detail::param_header_mismatch(tool->second.schemas.param_headers->headers, params.arguments,
+    return detail::param_header_mismatch(tool->second->schemas.param_headers->headers, params.arguments,
                                          *scope.param_headers);
 }
 

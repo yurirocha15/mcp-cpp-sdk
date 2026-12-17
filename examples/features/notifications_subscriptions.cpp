@@ -5,6 +5,7 @@
 /// - Client::listen(): a subscriptions/listen stream (protocol revision 2026-07-28) that names the
 ///   notifications the client wants
 /// - Subscription::acknowledged() and unhonored(): the subset the server agrees to send
+/// - Server::change_catalog(): a tool added while the server serves requests
 /// - Server-side notifications: notify_tools_list_changed(), notify_resources_list_changed(),
 ///   notify_resource_updated(); the server sends them to every open stream that asked for the type
 /// - Subscription::next() reading the notifications, close() ending a stream, and
@@ -166,6 +167,15 @@ int main() {
                             "expected only the prompt notifications to be left out");
                     }
 
+                    // ========== CHANGE THE CATALOG ==========
+                    server.change_catalog([&server] {
+                        server.add_tool<nlohmann::json, nlohmann::json>(
+                            "greet", "Greets the caller", nlohmann::json{{"type", "object"}},
+                            [](const nlohmann::json&) -> nlohmann::json {
+                                return {{"greeting", "hello"}};
+                            });
+                    });
+                    std::cout << "[Server] Added the greet tool\n";
                     // ========== SERVER SENDS, CLIENT READS ==========
                     std::cout << "[Server] Triggering notify_resource_updated\n";
                     co_await server.notify_resource_updated(resource_uri);
@@ -196,6 +206,11 @@ int main() {
                             throw std::runtime_error("unexpected notification " + event->method);
                         }
                     }
+                    const ListToolsResult listed = co_await client.list_tools();
+                    if (listed.tools.size() != 1 || listed.tools.front().name != "greet") {
+                        throw std::runtime_error("expected the greet tool after the change");
+                    }
+                    std::cout << "[Client] Listed the " << listed.tools.front().name << " tool\n";
 
                     co_await stream.close();
                     std::cout << "[Client] First stream: " << end_reason_name(stream.end_reason())

@@ -151,8 +151,10 @@ While the registration might look similar to static resources, the handler
 is invoked every time the client reads the resource, allowing you to return
 fresh data.
 
-If the list of available resources itself changes (e.g., new files are created),
-you should notify the client so they can refresh their cache:
+Resources and resource templates are added and removed while the server serves
+as tools are; see :doc:`tools`. If the list of available resources itself
+changes (e.g., new files are created), you should notify the client so they can
+refresh their cache:
 
 .. code-block:: cpp
 

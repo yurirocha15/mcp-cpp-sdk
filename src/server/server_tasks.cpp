@@ -29,22 +29,36 @@ void Server::set_tool_task_preparation(const std::string& name, ToolTaskPreparat
         throw std::logic_error(
             "A tool's task preparation cannot change once the server serves requests");
     }
-    const auto tool = impl_->tool_handlers.find(name);
-    if (tool == impl_->tool_handlers.end()) {
+    const std::scoped_lock edit(impl_->registry->catalog_edit_mutex,
+                                impl_->registry->catalog_draft_mutex);
+    auto& catalog = impl_->draft_catalog();
+    const auto tool = catalog.tool_handlers.find(name);
+    if (tool == catalog.tool_handlers.end()) {
         throw std::invalid_argument("Unknown tool: " + name);
     }
-    tool->second.task_preparation = std::move(preparation);
+    auto changed = std::make_shared<Impl::ToolRegistration>(*tool->second);
+    changed->task_preparation = std::move(preparation);
+    tool->second = std::move(changed);
+    impl_->finish_catalog_edit();
 }
 
 void Server::set_tool_task_mode(const std::string& name, ToolTaskMode mode) {
     if (impl_->serving.load(std::memory_order_acquire)) {
         throw std::logic_error("A tool's task mode cannot change once the server serves requests");
     }
-    const auto tool = impl_->tool_handlers.find(name);
-    if (tool == impl_->tool_handlers.end()) {
-        throw std::invalid_argument("Unknown tool: " + name);
+    {
+        const std::scoped_lock edit(impl_->registry->catalog_edit_mutex,
+                                    impl_->registry->catalog_draft_mutex);
+        auto& catalog = impl_->draft_catalog();
+        const auto tool = catalog.tool_handlers.find(name);
+        if (tool == catalog.tool_handlers.end()) {
+            throw std::invalid_argument("Unknown tool: " + name);
+        }
+        auto changed = std::make_shared<Impl::ToolRegistration>(*tool->second);
+        changed->task_mode = mode;
+        tool->second = std::move(changed);
+        impl_->finish_catalog_edit();
     }
-    tool->second.task_mode = mode;
     if (mode != ToolTaskMode::eNever && !impl_->handler_executor) {
         const std::string warning =
             "Tool \"" + name +
@@ -152,7 +166,8 @@ bool Server::Impl::task_limit_reached_locked(const std::string& owner) const {
 
 std::string Server::Impl::start_task(const nlohmann::json& json_msg, const RequestScope& scope,
                                      const CallToolView& call, const nlohmann::json& arguments,
-                                     const boost::asio::any_io_executor& executor) {
+                                     const boost::asio::any_io_executor& executor,
+                                     std::shared_ptr<const Catalog> catalog) {
     const std::string owner = scope.principal ? *scope.principal : std::string();
     // The limits count handlers that have not returned, not stored tasks: a cancelled or expired
     // task keeps its slot until its handler ends. The check, the creation and the registration
@@ -200,14 +215,15 @@ std::string Server::Impl::start_task(const nlohmann::json& json_msg, const Reque
     auto answer = make_result_wire(json_msg.at("id").get<RequestId>(), scope,
                                    nlohmann::json(CreateTaskResult{record->to_detailed().task}));
     boost::asio::co_spawn(run->strand,
-                          run_task_worker(shared_from_this(), run, std::move(params), scope.meta,
-                                          scope.principal, record->ttl),
+                          run_task_worker(shared_from_this(), run, std::move(catalog),
+                                          std::move(params), scope.meta, scope.principal, record->ttl),
                           boost::asio::detached);
     return answer;
 }
 
 Task<void> Server::Impl::run_task_worker(std::shared_ptr<Impl> impl,
-                                         std::shared_ptr<detail::TaskRun> run, CallToolParams params,
+                                         std::shared_ptr<detail::TaskRun> run,
+                                         std::shared_ptr<const Catalog> catalog, CallToolParams params,
                                          std::shared_ptr<const RequestMetadata> request_meta,
                                          std::shared_ptr<const std::string> principal,
                                          std::optional<std::chrono::milliseconds> ttl) {
@@ -221,9 +237,10 @@ Task<void> Server::Impl::run_task_worker(std::shared_ptr<Impl> impl,
                               boost::asio::detached);
     }
     try {
-        result = co_await impl->invoke_tool_impl(std::move(params), run->cancelled, std::nullopt,
-                                                 std::move(request_meta), false, no_notifications,
-                                                 std::move(principal), nullptr, nullptr, nullptr, run);
+        result = co_await impl->invoke_tool_impl(std::move(catalog), std::move(params), run->cancelled,
+                                                 std::nullopt, std::move(request_meta), false,
+                                                 no_notifications, std::move(principal), nullptr,
+                                                 nullptr, nullptr, run);
     } catch (const detail::TaskAbandoned&) {
         // The task was cancelled, expired or its server went away: the store holds its outcome.
         abandoned = true;

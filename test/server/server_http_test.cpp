@@ -16,9 +16,11 @@
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/execution/context.hpp>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/query.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
@@ -29,6 +31,7 @@
 #include <boost/beast/http.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -38,6 +41,7 @@
 #include <exception>
 #include <functional>
 #include <future>
+#include <map>
 #include <mcp/core/constants.hpp>
 #include <memory>
 #include <mutex>
@@ -1796,6 +1800,7 @@ namespace {
 /// What the slow tool of a test reports and waits for.
 struct Gate {
     std::atomic<bool> started{false};
+    std::atomic<int> calls{0};
     std::atomic<bool> release{false};
 };
 
@@ -1877,6 +1882,27 @@ std::future<Answers> start_slow_call(uint16_t port, bool pipelined) {
     });
 }
 
+/// Calls the slow tool of a server in stateless JSON mode over a raw connection, and reads until the
+/// connection ends.
+std::future<void> start_stateless_slow_call(uint16_t port) {
+    return std::async(std::launch::async, [port] {
+        asio::io_context client_ctx;
+        beast::tcp_stream stream(client_ctx);
+        connect_when_listening(stream, port);
+        http::request<http::string_body> req{http::verb::post, "/mcp", 11};
+        req.set(http::field::host, "127.0.0.1");
+        req.set(http::field::content_type, "application/json");
+        req.set(http::field::accept, "application/json, text/event-stream");
+        req.body() = make_tool_call_request("1", "slow", nlohmann::json::object()).dump();
+        req.prepare_payload();
+        boost::system::error_code ended;
+        http::write(stream, req, ended);
+        beast::flat_buffer buffer;
+        http::response<http::string_body> response;
+        http::read(stream, buffer, response, ended);
+    });
+}
+
 }  // namespace
 
 class ServerHttpDrainTest : public ServerHttpTest {
@@ -1885,6 +1911,7 @@ class ServerHttpDrainTest : public ServerHttpTest {
         server_->add_tool("slow", "Runs until released", nlohmann::json{{"type", "object"}},
                           [gate = gate_](const nlohmann::json&) -> mcp::Task<nlohmann::json> {
                               gate->started = true;
+                              ++gate->calls;
                               co_await wait_for_release(gate);
                               co_return nlohmann::json("done");
                           });
@@ -2705,9 +2732,13 @@ TEST_F(ServerHttpDrainTest, TheManagersDrainEndsAtItsTimeout) {
     loop.join();
 }
 
+/// Runs with two loop threads, which share one loop or, with the parameter set, run one each.
+class ServerHttpTwoThreadsTest : public ServerHttpDrainTest,
+                                 public ::testing::WithParamInterface<bool> {};
+
 // Two loop threads serve 2026-07-28 and legacy sessions at once, and the blocking calls of
 // Server::sync() are refused on both.
-TEST_F(ServerHttpDrainTest, TwoLoopThreadsServeModernAndLegacySessionsAndRefuseSync) {
+TEST_P(ServerHttpTwoThreadsTest, ServeModernAndLegacySessionsAndRefuseSync) {
     std::mutex probe_mutex;
     std::condition_variable probe_entered;
     std::set<std::thread::id> entered_on;
@@ -2737,6 +2768,7 @@ TEST_F(ServerHttpDrainTest, TwoLoopThreadsServeModernAndLegacySessionsAndRefuseS
     std::atomic<std::thread::id> calling_thread{};
     mcp::HttpRunOptions options;
     options.io_threads = 2;
+    options.loop_per_thread = GetParam();
     options.on_drain_start = [this] { note("drain"); };
     thread_ = std::thread([&] {
         calling_thread = std::this_thread::get_id();
@@ -2785,12 +2817,152 @@ TEST_F(ServerHttpDrainTest, TwoLoopThreadsServeModernAndLegacySessionsAndRefuseS
     {
         const std::scoped_lock lock(probe_mutex);
         EXPECT_EQ(refused_on.size(), 2U);
-        EXPECT_TRUE(refused_on.contains(calling_thread.load()));
+        // With a loop per thread the calling thread only accepts connections.
+        EXPECT_EQ(refused_on.contains(calling_thread.load()), !GetParam());
     }
     server_->stop();
     join();
     EXPECT_FALSE(run_error_);
     EXPECT_EQ(events(), (std::vector<std::string>{"drain"}));
+}
+
+INSTANTIATE_TEST_SUITE_P(LoopModes, ServerHttpTwoThreadsTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool>& info) {
+                             return info.param ? std::string("LoopPerThread")
+                                               : std::string("SharedLoop");
+                         });
+
+// The loops take connections in turn, and a legacy session stays on its connection's loop.
+TEST_F(ServerHttpDrainTest, ALoopPerThreadServesEachConnectionOnOneLoop) {
+    std::vector<const asio::execution_context*> loops;
+    std::mutex threads_mutex;
+    std::map<std::string, std::set<std::thread::id>> threads_of_loop;
+    server_->add_tool(
+        "loop", "Names the loop it runs on", nlohmann::json{{"type", "object"}},
+        [&](const nlohmann::json&) -> mcp::Task<nlohmann::json> {
+            const auto executor = co_await asio::this_coro::executor;
+            const auto found =
+                std::find(loops.begin(), loops.end(), &asio::query(executor, asio::execution::context));
+            const auto loop =
+                found == loops.end() ? std::string("none") : std::to_string(found - loops.begin());
+            {
+                const std::scoped_lock lock(threads_mutex);
+                threads_of_loop[loop].insert(std::this_thread::get_id());
+            }
+            co_return nlohmann::json(loop);
+        });
+    mcp::HttpRunOptions options;
+    options.io_threads = 2;
+    options.loop_per_thread = true;
+    options.configure = [&loops](mcp::StreamableHttpSessionManager& manager) {
+        for (const auto& executor : manager.connection_executors()) {
+            loops.push_back(&asio::query(executor.get(), asio::execution::context));
+        }
+    };
+    const auto url = "http://127.0.0.1:" + std::to_string(start(options)) + "/mcp";
+
+    const auto loops_called = [&url](const mcp::ClientOptions& client_options) {
+        mcp::Client client(mcp::Endpoint::http(url), client_options);
+        client.sync().connect("loops", "1.0");
+        std::set<std::string> called;
+        for (int call = 0; call < 20; ++call) {
+            called.insert(mcp::result_text(client.sync().call_tool("loop", nlohmann::json::object())));
+        }
+        return called;
+    };
+    mcp::ClientOptions legacy;
+    legacy.protocol = mcp::ClientProtocol::legacy();
+    EXPECT_EQ(loops_called(mcp::ClientOptions{}), std::set<std::string>{"0"});
+    EXPECT_EQ(loops_called(legacy), std::set<std::string>{"1"});
+
+    server_->stop();
+    join();
+    EXPECT_FALSE(run_error_);
+    EXPECT_EQ(loops.size(), 2U);
+    const std::scoped_lock lock(threads_mutex);
+    ASSERT_EQ(threads_of_loop["0"].size(), 1U);
+    ASSERT_EQ(threads_of_loop["1"].size(), 1U);
+    EXPECT_NE(*threads_of_loop["0"].begin(), *threads_of_loop["1"].begin());
+}
+
+TEST_F(ServerHttpDrainTest, ALoopPerThreadAnswersTheRequestsInFlightOnEveryLoop) {
+    mcp::HttpRunOptions options;
+    options.io_threads = 2;
+    options.loop_per_thread = true;
+    options.shutdown_timeout = std::chrono::seconds(20);
+    options.on_drain_start = [this] { note("drain"); };
+    const auto port = start(options);
+
+    // One connection for each loop.
+    std::array<std::future<Answers>, 2> calls{start_slow_call(port, false),
+                                              start_slow_call(port, false)};
+    ASSERT_TRUE(eventually([&] { return gate_->calls.load() == 2; }));
+    const auto stopped_at = std::chrono::steady_clock::now();
+    server_->stop();
+    ASSERT_TRUE(eventually([&] { return !events().empty(); }));
+    EXPECT_FALSE(finished_.load());
+    gate_->release = true;
+
+    for (auto& call : calls) {
+        const auto answers = call.get();
+        EXPECT_EQ(answers.first.status, 200);
+        EXPECT_NE(answers.first.body.find("done"), std::string::npos) << answers.first.body;
+    }
+    join();
+    EXPECT_LT(std::chrono::steady_clock::now() - stopped_at, options.shutdown_timeout / 2);
+    EXPECT_FALSE(run_error_);
+}
+
+// Handlers that never finish run on every loop.
+TEST_F(ServerHttpDrainTest, ALoopPerThreadEndsAtTheShutdownTimeout) {
+    const auto shutdown_timeout = std::chrono::milliseconds(500);
+    mcp::HttpRunOptions options;
+    options.io_threads = 2;
+    options.loop_per_thread = true;
+    options.drain_timeout = std::chrono::milliseconds(100);
+    options.shutdown_timeout = shutdown_timeout;
+    const auto port = start(options);
+
+    std::array<std::future<Answers>, 2> calls{start_slow_call(port, false),
+                                              start_slow_call(port, false)};
+    ASSERT_TRUE(eventually([&] { return gate_->calls.load() == 2; }));
+    const auto stopped_at = std::chrono::steady_clock::now();
+    server_->stop();
+    join();
+    const auto took = std::chrono::steady_clock::now() - stopped_at;
+    EXPECT_GE(took, shutdown_timeout);
+    // Past the timeout, a loop left running would go on until its handler gives up waiting.
+    EXPECT_LT(took, g_release_guard / 2);
+    EXPECT_FALSE(run_error_);
+    gate_->release = true;
+    for (auto& call : calls) {
+        call.wait();
+    }
+}
+
+// A call of stateless JSON mode waits on its connection, which closing the manager does not end, so
+// past the shutdown timeout each loop still runs one when the run destroys its loops.
+TEST_F(ServerHttpDrainTest, ALoopPerThreadEndsAtTheShutdownTimeoutWithStatelessCalls) {
+    mcp::HttpRunOptions options;
+    options.io_threads = 2;
+    options.loop_per_thread = true;
+    options.drain_timeout = std::chrono::milliseconds(100);
+    options.shutdown_timeout = std::chrono::milliseconds(500);
+    options.configure = [](mcp::StreamableHttpSessionManager& manager) {
+        manager.set_stateless_json_mode(true);
+    };
+    const auto port = start(options);
+
+    std::array<std::future<void>, 2> calls{start_stateless_slow_call(port),
+                                           start_stateless_slow_call(port)};
+    ASSERT_TRUE(eventually([&] { return gate_->calls.load() == 2; }));
+    server_->stop();
+    join();
+    EXPECT_FALSE(run_error_);
+    gate_->release = true;
+    for (auto& call : calls) {
+        call.wait();
+    }
 }
 
 // run_http() gives each session the event store its options ask for: a GET that resumes from an
