@@ -66,7 +66,7 @@ LIMITS = {
         # may take up to 20% more.
         "compile": 1.20,
     },
-    # Every request takes this path: a 3% margin. The HTTP groups repeat within about 0.2%.
+    # Every request takes this path: a 3% margin. The HTTP groups repeat within 0.1%.
     "requests": {
         "memory": 1.03,
         "memory_legacy": 1.03,
@@ -121,6 +121,9 @@ def callgrind_run(executable: Path, group: str, iterations: int) -> Run:
             [
                 "valgrind",
                 "--tool=callgrind",
+                # The HTTP groups run the server on a thread of its own, and with Valgrind's default
+                # scheduling the count of a run depends on which thread runs next.
+                "--fair-sched=yes",
                 f"--callgrind-out-file={output}",
                 str(executable),
                 group,
