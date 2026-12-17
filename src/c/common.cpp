@@ -44,9 +44,27 @@ thread_local LastError g_last_error;
 /// The innermost CallbackScope of the calling thread.
 thread_local const CallbackScope* g_callback_scope = nullptr;
 
+/// @p text with '?' for each byte that is not part of well-formed UTF-8. An exception's message
+/// may quote the input it refused.
+std::string well_formed_utf8(std::string_view text) {
+    std::string result;
+    result.reserve(text.size());
+    for (std::size_t index = 0; index < text.size();) {
+        const std::size_t length = unicode::decode_utf8(text, index).length;
+        if (length == 0) {
+            result += '?';
+            ++index;
+        } else {
+            result.append(text.substr(index, length));
+            index += length;
+        }
+    }
+    return result;
+}
+
 mcp_status fail(mcp_status status, const char* message, std::int32_t code = 0,
                 std::optional<std::string> data = std::nullopt) {
-    g_last_error.message = message;
+    g_last_error.message = well_formed_utf8(message);
     g_last_error.code = code;
     g_last_error.data = std::move(data);
     return status;

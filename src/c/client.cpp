@@ -396,7 +396,14 @@ mcp_status mcp_client_destroy(mcp_client* client) {
         if (client->elicitation_thread) {
             client->elicitation_thread->close();
         }
-        client->client.reset();
+        // A callback still running on the event loop may call mcp_client_close(), which reads the
+        // client under the mutex; ~Client waits for that callback, so it runs outside the mutex.
+        decltype(client->client) owned;
+        {
+            const std::scoped_lock lock(client->mutex);
+            owned = std::move(client->client);
+        }
+        owned.reset();
         delete client;
     });
 }

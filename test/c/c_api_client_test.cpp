@@ -827,6 +827,39 @@ TEST(CApiClientTest, DestroyFromACallbackIsRefused) {
     EXPECT_EQ(client.destroy(), MCP_OK);
 }
 
+// mcp_client_close() may be called from a callback that still runs while another thread destroys
+// the client.
+TEST(CApiClientTest, ACallbackMayCloseTheClientWhileItIsDestroyed) {
+    Peer peer(false);
+    peer.start();
+    CClient client(peer.url());
+    struct Probe {
+        mcp_client* handle = nullptr;
+        Signal entered;
+        Signal destroying;
+        mcp_status closed = MCP_ERROR;
+    } probe;
+    probe.handle = client.get();
+    ASSERT_EQ(mcp_client_on_notification(
+                  client.get(), "notifications/tools/list_changed",
+                  [](const char*, const char*, void* user_data) {
+                      auto& probe = *static_cast<Probe*>(user_data);
+                      probe.entered.set();
+                      probe.destroying.wait();
+                      probe.closed = mcp_client_close(probe.handle);
+                  },
+                  &probe),
+              MCP_OK);
+    client.connect();
+    mcp_client* const handle = client.release();
+    peer.server().sync().notify_tools_list_changed();
+    ASSERT_TRUE(probe.entered.wait());
+
+    probe.destroying.set();
+    EXPECT_EQ(mcp_client_destroy(handle), MCP_OK);
+    EXPECT_EQ(probe.closed, MCP_OK);
+}
+
 TEST(CApiClientTest, DestroyWaitsForTheElicitationCallback) {
     Peer peer(false);
     peer.start();
