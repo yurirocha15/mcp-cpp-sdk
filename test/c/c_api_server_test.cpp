@@ -2,6 +2,7 @@
 
 #include "support/c_api.hpp"
 #include "support/hang_guard.hpp"
+#include "support/test_child.hpp"
 #include "support/test_utils.hpp"
 
 #include "mcp/c/mcp.h"
@@ -1239,26 +1240,13 @@ class StdioChild {
    public:
     /// @param body Runs in the child and returns its exit status.
     explicit StdioChild(const std::function<int()>& body) {
-        int to_child[2];
-        int from_child[2];
-        EXPECT_EQ(::pipe(to_child), 0);
-        EXPECT_EQ(::pipe(from_child), 0);
-        // The child ends with std::exit(), which writes what the parent's streams held at the
-        // fork into its standard output.
-        std::fflush(nullptr);
-        child_ = ::fork();
-        if (child_ == 0) {
-            ::dup2(to_child[0], STDIN_FILENO);
-            ::dup2(from_child[1], STDOUT_FILENO);
-            for (const int descriptor : {to_child[0], to_child[1], from_child[0], from_child[1]}) {
-                ::close(descriptor);
-            }
+        if (mcp_test::enter_test_child()) {
             std::exit(body());
         }
-        ::close(to_child[0]);
-        ::close(from_child[1]);
-        to_child_ = to_child[1];
-        from_child_ = from_child[0];
+        const auto child = mcp_test::start_test_child();
+        child_ = child.pid;
+        to_child_ = child.input;
+        from_child_ = child.output;
     }
 
     ~StdioChild() {
