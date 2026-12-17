@@ -740,8 +740,8 @@ jobs:
 
   windows-package:
     # Builds, tests and packages the Windows release payload and validates the ConanCenter recipe
-    # on Windows, with the scripts and the Visual Studio, Python, Conan and Chocolatey pins the
-    # release workflow uses.
+    # on Windows, with the scripts and the Visual Studio, Python, Conan, CMake and Chocolatey pins
+    # the release workflow uses.
     name: Windows package
     needs: [changes, package-core]
     if: needs.changes.outputs.windows_package == 'true'
@@ -775,6 +775,17 @@ jobs:
         -PythonPath (Get-Command python.exe -CommandType Application).Source
         -ExpectedVersion $env:WINDOWS_RELEASE_CONAN_VERSION
         -Requirements release/windows/conan-requirements.txt
+        -GitHubPath $env:GITHUB_PATH
+
+    - name: Install the release CMake and Chocolatey
+      env:
+        WINDOWS_RELEASE_CMAKE_VERSION: ${{ vars.WINDOWS_RELEASE_CMAKE_VERSION }}
+        WINDOWS_RELEASE_CHOCO_VERSION: ${{ vars.WINDOWS_RELEASE_CHOCO_VERSION }}
+      run: >-
+        & ./scripts/release/install_windows_tools.ps1
+        -Lock release/windows/tool-lock.json
+        -ExpectedCMakeVersion $env:WINDOWS_RELEASE_CMAKE_VERSION
+        -ExpectedChocolateyVersion $env:WINDOWS_RELEASE_CHOCO_VERSION
         -GitHubPath $env:GITHUB_PATH
 
     - name: Build, test and package the Windows payload

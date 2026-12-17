@@ -220,6 +220,16 @@ jobs:
           -ExpectedVersion $env:WINDOWS_RELEASE_CONAN_VERSION
           -Requirements release/windows/conan-requirements.txt
           -GitHubPath $env:GITHUB_PATH
+      - name: Install the exact hash-locked CMake and Chocolatey
+        env:
+          WINDOWS_RELEASE_CMAKE_VERSION: ${{ vars.WINDOWS_RELEASE_CMAKE_VERSION }}
+          WINDOWS_RELEASE_CHOCO_VERSION: ${{ vars.WINDOWS_RELEASE_CHOCO_VERSION }}
+        run: >-
+          & ./scripts/release/install_windows_tools.ps1
+          -Lock release/windows/tool-lock.json
+          -ExpectedCMakeVersion $env:WINDOWS_RELEASE_CMAKE_VERSION
+          -ExpectedChocolateyVersion $env:WINDOWS_RELEASE_CHOCO_VERSION
+          -GitHubPath $env:GITHUB_PATH
       - name: Build and package the MSVC 2022 SDK
         env:
           VERSION: ${{ inputs.version }}
