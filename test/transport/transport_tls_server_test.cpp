@@ -22,6 +22,8 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -30,6 +32,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -261,6 +264,48 @@ TEST(TlsServerTest, LoadsItsCertificateFromFilesWithAnEncryptedKey) {
 
     options.key_password = [] { return std::string("wrong"); };
     EXPECT_THROW((void)mcp::TlsServerContext::create(options), mcp::TlsConfigError);
+}
+
+// The child holds the passphrase on standard input: a key that loads was decrypted with it.
+TEST(TlsKeyPasswordDeathTest, AnEncryptedKeyWithoutKeyPasswordIsRefused) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Leaving the terminal needs a POSIX session";
+#else
+    const auto encrypted_key = [](const Issued& issued) {
+        return mcp_test::tls::key_to_pem(issued.key.get(), "secret");
+    };
+    mcp::TlsServerOptions server_pem;
+    server_pem.certificate_chain_pem = certs().server.cert_pem;
+    server_pem.private_key_pem = encrypted_key(certs().server);
+    mcp::TlsServerOptions server_file;
+    server_file.certificate_chain_pem = certs().server.cert_pem;
+    server_file.private_key_file = write_temp("unprompted-key.pem", encrypted_key(certs().server));
+    auto client = trusting_ca();
+    client.client_certificate_file = write_temp("unprompted-client.pem", certs().client.cert_pem);
+    client.client_key_file = write_temp("unprompted-client-key.pem", encrypted_key(certs().client));
+
+    const auto load_without_terminal = [&] {
+        mcp_test::tls::leave_terminal_with_input("secret\n");
+        int failures = 0;
+        const auto expect_refused = [&failures](const char* name, const std::function<void()>& create) {
+            try {
+                create();
+                std::fprintf(stderr, "%s: the key loaded\n", name);
+            } catch (const mcp::TlsConfigError& error) {
+                if (std::string_view(error.what()).find("key_password") != std::string_view::npos) {
+                    return;
+                }
+                std::fprintf(stderr, "%s: %s\n", name, error.what());
+            }
+            ++failures;
+        };
+        expect_refused("server PEM", [&] { (void)mcp::TlsServerContext::create(server_pem); });
+        expect_refused("server file", [&] { (void)mcp::TlsServerContext::create(server_file); });
+        expect_refused("client file", [&] { (void)mcp::TlsClientContext::create(client); });
+        std::_Exit(failures == 0 ? 0 : 1);
+    };
+    EXPECT_EXIT(load_without_terminal(), ::testing::ExitedWithCode(0), "");
+#endif
 }
 
 TEST(TlsServerTest, RefusesOptionsThatCannotBeUsed) {

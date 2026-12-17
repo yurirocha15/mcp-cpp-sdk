@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include "mcp/detail/constants.hpp"
+#include "mcp/detail/net/tls.hpp"
 #include "mcp/detail/text/encoding.hpp"
 #include "mcp/detail/text/secure_random.hpp"
 
@@ -39,7 +40,9 @@ using KeyPtr = std::unique_ptr<EVP_PKEY, KeyDeleter>;
 KeyPtr load_private_key(const std::string& pem) {
     const std::unique_ptr<BIO, BioDeleter> bio(
         BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())));
-    KeyPtr key(bio ? PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr) : nullptr);
+    KeyPtr key(
+        bio ? PEM_read_bio_PrivateKey(bio.get(), nullptr, &mcp::detail::refuse_passphrase, nullptr)
+            : nullptr);
     if (!key) {
         throw std::invalid_argument("The private key is not a readable unencrypted PEM key");
     }

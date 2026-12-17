@@ -29,15 +29,21 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
 
 namespace mcp_test::tls {
 
@@ -76,9 +82,16 @@ inline std::string read_bio(BIO* bio) {
     return {data, static_cast<std::size_t>(size)};
 }
 
-inline std::string cert_to_pem(X509* cert) {
+/// @p cert as PEM, encrypted with @p password when it is not empty.
+inline std::string cert_to_pem(X509* cert, const std::string& password = {}) {
     std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new(BIO_s_mem()), &BIO_free);
-    PEM_write_bio_X509(bio.get(), cert);
+    if (password.empty()) {
+        PEM_write_bio_X509(bio.get(), cert);
+    } else {
+        PEM_ASN1_write_bio(CHECKED_I2D_OF(X509, i2d_X509), PEM_STRING_X509, bio.get(), cert,
+                           EVP_aes_128_cbc(), reinterpret_cast<const unsigned char*>(password.data()),
+                           static_cast<int>(password.size()), nullptr, nullptr);
+    }
     return read_bio(bio.get());
 }
 
@@ -93,6 +106,20 @@ inline std::string key_to_pem(EVP_PKEY* key, const std::string& password = {}) {
     }
     return read_bio(bio.get());
 }
+
+#if !defined(_WIN32)
+/// Leaves the controlling terminal and makes standard input a pipe holding @p input, which
+/// OpenSSL's own passphrase prompt reads when there is no terminal. Exits with code 2 on failure.
+inline void leave_terminal_with_input(std::string_view input) {
+    std::array<int, 2> ends{};
+    if (::setsid() < 0 || ::pipe(ends.data()) != 0 ||
+        ::write(ends[1], input.data(), input.size()) != static_cast<ssize_t>(input.size()) ||
+        ::dup2(ends[0], STDIN_FILENO) < 0) {
+        std::_Exit(2);
+    }
+    ::close(ends[1]);
+}
+#endif
 
 inline void add_extension(X509* cert, X509V3_CTX& context, int nid, const std::string& value) {
     X509_EXTENSION* extension = X509V3_EXT_conf_nid(nullptr, &context, nid, value.c_str());

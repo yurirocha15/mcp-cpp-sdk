@@ -7,12 +7,14 @@
 #include "support/jwt_test_keys.hpp"
 #include "support/loopback_server.hpp"
 #include "support/spawn.hpp"
+#include "support/tls_test_support.hpp"
 
 #include <gtest/gtest.h>
 
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
+#include <cstdlib>
 #include <exception>
 #include <functional>
 #include <mcp/auth/client_authentication.hpp>
@@ -627,6 +629,27 @@ TEST(ClientAuthenticationTest, AnRsaKeyUnder2048BitsIsRefused) {
     EXPECT_THROW((void)mcp::auth::choose_signing_algorithm(jwt, std::nullopt), std::invalid_argument);
     EXPECT_THROW((void)mcp::auth::sign_client_assertion(jwt, "c", "https://as/token", "RS256"),
                  std::invalid_argument);
+}
+
+// The child holds the passphrase on standard input: a key that signs was decrypted with it.
+TEST(ClientAuthenticationDeathTest, AnEncryptedKeyIsRefused) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Leaving the terminal needs a POSIX session";
+#else
+    mcp::auth::PrivateKeyJwtConfig jwt;
+    jwt.private_key_pem = mcp_test::tls::key_to_pem(mcp_test::shared_ec_key(), "secret");
+    EXPECT_EXIT(
+        {
+            mcp_test::tls::leave_terminal_with_input("secret\n");
+            try {
+                (void)mcp::auth::sign_client_assertion(jwt, "c", "https://as/token", "ES256");
+            } catch (const std::invalid_argument&) {
+                std::_Exit(0);
+            }
+            std::_Exit(1);
+        },
+        ::testing::ExitedWithCode(0), "");
+#endif
 }
 
 // Only RSA keys and EC keys on P-256 sign client assertions, each with its own algorithms.

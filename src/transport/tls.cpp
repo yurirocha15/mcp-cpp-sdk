@@ -85,7 +85,8 @@ std::size_t add_pem_certificates(X509_STORE* store, const std::string& pem,
     }
     std::size_t count = 0;
     for (;;) {
-        X509* certificate = PEM_read_bio_X509_AUX(bio.get(), nullptr, nullptr, nullptr);
+        X509* certificate =
+            PEM_read_bio_X509_AUX(bio.get(), nullptr, &detail::refuse_passphrase, nullptr);
         if (certificate == nullptr) {
             break;
         }
@@ -104,7 +105,8 @@ std::size_t add_pem_certificates(X509_STORE* store, const std::string& pem,
     return count;
 }
 
-/// Sets the passphrase provider for the key loads that follow, until the guard ends.
+/// Sets the passphrase provider for the certificate and key loads that follow, until the guard
+/// ends. Without one, an encrypted certificate or key fails to load.
 class PasswordScope {
    public:
     PasswordScope(SSL_CTX* context, const std::function<std::string()>& password) : context_(context) {
@@ -112,6 +114,9 @@ class PasswordScope {
             SSL_CTX_set_default_passwd_cb(context, &password_callback);
             SSL_CTX_set_default_passwd_cb_userdata(
                 context, const_cast<std::function<std::string()>*>(&password));
+        } else {
+            SSL_CTX_set_default_passwd_cb(context, &detail::refuse_passphrase);
+            SSL_CTX_set_default_passwd_cb_userdata(context, &asked_);
         }
     }
     PasswordScope(const PasswordScope&) = delete;
@@ -123,8 +128,18 @@ class PasswordScope {
         SSL_CTX_set_default_passwd_cb_userdata(context_, nullptr);
     }
 
+    /// The error for a key of @p owner that did not load for @p reason.
+    [[nodiscard]] TlsConfigError load_error(const std::string& owner, const std::string& reason) const {
+        if (asked_) {
+            return TlsConfigError("The " + owner + " key is encrypted and key_password is not set");
+        }
+        return TlsConfigError("Cannot load the " + owner + " key: " + reason);
+    }
+
    private:
     SSL_CTX* context_;
+    // Mutable: OpenSSL's callback sets it while the guard is const.
+    mutable bool asked_{false};
 };
 
 /// Loads the client certificate chain and its key into @p context.
@@ -137,20 +152,16 @@ void load_client_certificate(SSL_CTX* context, const TlsClientOptions& options) 
     if (options.client_certificate_file.empty()) {
         return;
     }
+    const PasswordScope password(context, options.key_password);
     if (SSL_CTX_use_certificate_chain_file(
             context, detail::openssl_path(options.client_certificate_file).c_str()) != 1) {
         throw TlsConfigError("Cannot load the client certificate " +
                              options.client_certificate_file.filename().string() + ": " +
                              openssl_reason());
     }
-    int loaded = 0;
-    {
-        const PasswordScope password(context, options.key_password);
-        loaded = SSL_CTX_use_PrivateKey_file(
-            context, detail::openssl_path(options.client_key_file).c_str(), SSL_FILETYPE_PEM);
-    }
-    if (loaded != 1) {
-        throw TlsConfigError("Cannot load the client key: " + openssl_reason());
+    if (SSL_CTX_use_PrivateKey_file(context, detail::openssl_path(options.client_key_file).c_str(),
+                                    SSL_FILETYPE_PEM) != 1) {
+        throw password.load_error("client", openssl_reason());
     }
     if (SSL_CTX_check_private_key(context) != 1) {
         throw TlsConfigError("The client key does not match the client certificate: " +
@@ -173,6 +184,7 @@ void load_server_certificate(net::ssl::context& context, const TlsServerOptions&
     if (key_file == key_pem) {
         throw TlsConfigError("Name the server key in one of private_key_file and private_key_pem");
     }
+    const PasswordScope password(native, options.key_password);
     boost::system::error_code error;
     if (chain_file) {
         if (SSL_CTX_use_certificate_chain_file(
@@ -191,11 +203,10 @@ void load_server_certificate(net::ssl::context& context, const TlsServerOptions&
                                  error.message());
         }
     }
-    const PasswordScope password(native, options.key_password);
     if (key_file) {
         if (SSL_CTX_use_PrivateKey_file(native, detail::openssl_path(options.private_key_file).c_str(),
                                         SSL_FILETYPE_PEM) != 1) {
-            throw TlsConfigError("Cannot load the server key: " + openssl_reason());
+            throw password.load_error("server", openssl_reason());
         }
     } else {
         context.use_private_key(
@@ -203,7 +214,7 @@ void load_server_certificate(net::ssl::context& context, const TlsServerOptions&
             net::ssl::context::pem, error);
         if (error) {
             ERR_clear_error();
-            throw TlsConfigError("Cannot load the server key: " + error.message());
+            throw password.load_error("server", error.message());
         }
     }
     if (SSL_CTX_check_private_key(native) != 1) {
@@ -376,6 +387,13 @@ std::shared_ptr<const TlsClientContext> default_client_context() {
     static const std::shared_ptr<const TlsClientContext> s_context =
         TlsClientContext::create(TlsClientOptions{});
     return s_context;
+}
+
+int refuse_passphrase(char* /*buffer*/, int /*size*/, int /*rwflag*/, void* user_data) {
+    if (user_data != nullptr) {
+        *static_cast<bool*>(user_data) = true;
+    }
+    return -1;
 }
 
 std::string openssl_path(const std::filesystem::path& path) {
