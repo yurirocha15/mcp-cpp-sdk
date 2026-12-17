@@ -179,7 +179,7 @@ class WindowsReleaseScriptContractTests(unittest.TestCase):
 
 
 def job_block(workflow: str, job: str) -> str:
-    """The lines of one job of @p workflow, from its key to the next job's."""
+    """The lines of one job of @p workflow, after its key up to the next job's."""
 
     match = re.search(rf"(?ms)^  {re.escape(job)}:\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", workflow)
     if match is None:
@@ -209,7 +209,8 @@ class WindowsToolInstallerTests(unittest.TestCase):
             "https://github.com/chocolatey/choco/releases/download/$ExpectedChocolateyVersion/"
             "chocolatey.$ExpectedChocolateyVersion.nupkg",
             "cmake version $([regex]::Escape($ExpectedCMakeVersion))",
-            "--allow-downgrade",
+            "--allow-downgrade --force",
+            "$GitHubPath,\n    \"$cmakeBin`n\"",
             "$chocolateyVersion -cne $ExpectedChocolateyVersion",
         ):
             with self.subTest(fragment=fragment):

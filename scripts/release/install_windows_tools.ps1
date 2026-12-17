@@ -83,11 +83,11 @@ $chocolateyPackage = Save-LockedDownload `
     -Name 'chocolatey' `
     -ExpectedVersion $ExpectedChocolateyVersion `
     -Url "https://github.com/chocolatey/choco/releases/download/$ExpectedChocolateyVersion/chocolatey.$ExpectedChocolateyVersion.nupkg"
-# The runner's Chocolatey, which may be newer than the pin, replaces itself with the verified
-# package from that package's folder.
+# The runner's Chocolatey replaces itself with the verified package from that package's
+# folder: --allow-downgrade when the image has a newer version, --force when it has the same.
 $choco = (Get-Command -Name 'choco.exe' -CommandType Application | Select-Object -First 1).Source
 & $choco upgrade chocolatey --version $ExpectedChocolateyVersion `
-    --source (Split-Path -Parent $chocolateyPackage) --allow-downgrade --yes --no-progress
+    --source (Split-Path -Parent $chocolateyPackage) --allow-downgrade --force --yes --no-progress
 if ($LASTEXITCODE -ne 0) {
     throw 'Failed to install the hash-locked Chocolatey client'
 }
