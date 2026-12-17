@@ -36,10 +36,6 @@
 #include <thread>
 #include <utility>
 
-#if !defined(_WIN32)
-#include <unistd.h>
-#endif
-
 namespace transport_tls_server_test {
 
 namespace {
@@ -270,8 +266,7 @@ TEST(TlsServerTest, LoadsItsCertificateFromFilesWithAnEncryptedKey) {
     EXPECT_THROW((void)mcp::TlsServerContext::create(options), mcp::TlsConfigError);
 }
 
-// OpenSSL's own passphrase prompt reads standard input when the process has no terminal, so the
-// child leaves its terminal and puts the passphrase there: a key that loads was read from it.
+// The child holds the passphrase on standard input: a key that loads was decrypted with it.
 TEST(TlsKeyPasswordDeathTest, AnEncryptedKeyWithoutKeyPasswordIsRefused) {
 #if defined(_WIN32)
     GTEST_SKIP() << "Leaving the terminal needs a POSIX session";
@@ -290,12 +285,7 @@ TEST(TlsKeyPasswordDeathTest, AnEncryptedKeyWithoutKeyPasswordIsRefused) {
     client.client_key_file = write_temp("unprompted-client-key.pem", encrypted_key(certs().client));
 
     const auto load_without_terminal = [&] {
-        std::array<int, 2> input{};
-        if (::setsid() < 0 || ::pipe(input.data()) != 0 || ::write(input[1], "secret\n", 7) != 7 ||
-            ::dup2(input[0], STDIN_FILENO) < 0) {
-            std::_Exit(2);
-        }
-        ::close(input[1]);
+        mcp_test::tls::leave_terminal_with_input("secret\n");
         int failures = 0;
         const auto expect_refused = [&failures](const char* name, const std::function<void()>& create) {
             try {

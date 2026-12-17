@@ -13,9 +13,9 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 ### Fixed
 
-- An encrypted TLS key without `key_password` makes `create()` throw
-  `TlsConfigError`, instead of OpenSSL asking for the passphrase on the terminal
-  or reading it from standard input.
+- An encrypted TLS key or certificate without `key_password`, or an encrypted
+  `private_key_jwt` key, is refused instead of OpenSSL asking for its passphrase
+  on the terminal or on standard input.
 
 ## [0.5.0] - 2026-12-14
 

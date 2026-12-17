@@ -40,7 +40,7 @@ bool read_pem_file(const std::string& path, SystemRoots& roots) {
     bool any = false;
     for (;;) {
         // _AUX also reads the "TRUSTED CERTIFICATE" form some distributions ship.
-        X509* certificate = PEM_read_bio_X509_AUX(bio.get(), nullptr, nullptr, nullptr);
+        X509* certificate = PEM_read_bio_X509_AUX(bio.get(), nullptr, &refuse_passphrase, nullptr);
         if (certificate == nullptr) {
             break;
         }
