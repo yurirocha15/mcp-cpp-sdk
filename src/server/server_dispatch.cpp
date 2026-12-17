@@ -578,7 +578,10 @@ Task<std::string> Server::Impl::handle_initialize_wire(const nlohmann::json& jso
     InitializeResult init_result;
     init_result.protocolVersion =
         negotiate_protocol_version(initialize_request.protocolVersion, protocol_policy);
-    init_result.capabilities = capabilities;
+    {
+        const std::scoped_lock lock(registry->capabilities_mutex);
+        init_result.capabilities = capabilities;
+    }
     init_result.serverInfo = server_info;
     init_result.instructions = instructions;
 
@@ -629,7 +632,10 @@ Task<std::string> Server::Impl::handle_discover_wire(const nlohmann::json& json_
                                                      const RequestScope& scope) const {
     DiscoverResult discover_result;
     discover_result.supportedVersions = supported_versions();
-    discover_result.capabilities = capabilities;
+    {
+        const std::scoped_lock lock(registry->capabilities_mutex);
+        discover_result.capabilities = capabilities;
+    }
     if (tasks_enabled.load(std::memory_order_acquire)) {
         mcp::declare_extension(discover_result.capabilities, mcp::constants::tasks::g_EXTENSION_ID);
     }

@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <limits>
 #include <mcp/core/constants.hpp>
 #include <memory>
@@ -1401,6 +1402,99 @@ TEST(ServerCatalog, AChangeThatThrowsChangesNothing) {
                  std::runtime_error);
 
     EXPECT_EQ(listed_tool_names(server), std::vector<std::string>{"kept"});
+    // The change's edits are dropped, not published with the next one.
+    add_text_tool(server, "later", "later");
+    EXPECT_EQ(listed_tool_names(server), (std::vector<std::string>{"kept", "later"}));
+}
+
+// Before the server serves, a change that throws also leaves unset the capability its
+// registrations implied.
+TEST(ServerCatalog, AChangeThatThrowsSetsNoCapability) {
+    mcp::Server server(mcp::Implementation{.name = "no-capabilities", .version = "1.0"},
+                       mcp::ServerCapabilities{});
+
+    EXPECT_THROW(server.change_catalog([&] {
+        add_text_tool(server, "never", "never");
+        throw std::runtime_error("the change fails");
+    }),
+                 std::runtime_error);
+
+    EXPECT_FALSE(server.capabilities().tools.has_value());
+}
+
+// A change that throws inside another drops its own edits and keeps those of the enclosing one.
+TEST(ServerCatalog, ANestedChangeThatThrowsKeepsTheEnclosingEdits) {
+    auto server = make_tool_server();
+
+    server.change_catalog([&] {
+        add_text_tool(server, "outer", "outer");
+        EXPECT_THROW(server.change_catalog([&] {
+            add_text_tool(server, "inner", "inner");
+            throw std::runtime_error("the inner change fails");
+        }),
+                     std::runtime_error);
+    });
+
+    EXPECT_EQ(listed_tool_names(server), std::vector<std::string>{"outer"});
+}
+
+TEST(ServerCatalog, ARemovalOnItsOwnIsListed) {
+    auto server = make_tool_server();
+    add_text_tool(server, "kept", "kept");
+    add_text_tool(server, "removed", "removed");
+    ASSERT_EQ(listed_tool_names(server), (std::vector<std::string>{"kept", "removed"}));
+
+    server.remove_tool("removed");
+
+    EXPECT_EQ(listed_tool_names(server), std::vector<std::string>{"kept"});
+}
+
+// A request on another thread is answered while a change runs, from the catalog before the change,
+// which holds the registrations made before it. The change may wait for that request.
+TEST(ServerCatalog, ARequestDoesNotWaitForAChangeOnAnotherThread) {
+    auto server = make_tool_server();
+    add_text_tool(server, "before", "before");
+    (void)answer_directly(server, "ping");
+
+    // Outside the change, so that a request that waits for it ends the test instead of hanging it.
+    std::future<std::vector<std::string>> listed;
+    bool answered = false;
+    server.change_catalog([&] {
+        add_text_tool(server, "during", "during");
+        listed = std::async(std::launch::async, [&server] { return listed_tool_names(server); });
+        answered = listed.wait_for(g_hang_guard) == std::future_status::ready;
+    });
+
+    ASSERT_TRUE(answered);
+    EXPECT_EQ(listed.get(), std::vector<std::string>{"before"});
+    EXPECT_EQ(listed_tool_names(server), (std::vector<std::string>{"before", "during"}));
+}
+
+// A registration on another thread while the first request is served is seen by that request, or
+// refused: it never sets a capability the request has already copied.
+TEST(ServerCatalog, ARegistrationDuringTheFirstRequestIsSeenOrRefused) {
+    constexpr int rounds = 20;
+    for (int round = 0; round < rounds; ++round) {
+        auto server = make_tool_server();
+        std::atomic<bool> go{false};
+        bool registered = false;
+        std::thread registering([&] {
+            while (!go.load()) {
+            }
+            try {
+                server.add_text_prompt(
+                    "late", "Registered while the server starts", {},
+                    [](const mcp::Server::PromptArguments&) { return std::string("late"); });
+                registered = true;
+            } catch (const std::logic_error&) {
+            }
+        });
+        go = true;
+        const auto initialized =
+            answer_directly(server, "initialize", make_initialize_request("1")["params"]);
+        registering.join();
+        EXPECT_EQ(initialized["result"]["capabilities"].contains("prompts"), registered) << initialized;
+    }
 }
 
 // A call already running when its tool is replaced finishes with the handler it started with, and
@@ -1479,8 +1573,8 @@ TEST(ServerCatalog, PromptsResourcesAndTemplatesAreRemoved) {
     EXPECT_THROW(server.remove_tool("never-registered"), std::invalid_argument);
 }
 
-// The capabilities are read without synchronization once the server serves, so a registration
-// that would set one is refused then.
+// Clients that initialized hold the capabilities already, so once the server serves, a registration
+// that would set one is refused.
 TEST(ServerCatalog, AServerThatServesRegistersOnlyWhatItDeclares) {
     auto server = make_tool_server();
     ASSERT_EQ(listed_tool_names(server), std::vector<std::string>{});
