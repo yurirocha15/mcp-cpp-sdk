@@ -182,10 +182,10 @@ class Peer {
 };
 
 /**
- * @brief An HTTP server of sessions that begin with initialize, which answers each tools/call with
- *        an event stream of the notifications it was given and then an empty result.
+ * @brief An HTTP server for messages that mcp::Server does not send.
  *
- * @details For messages that mcp::Server does not send.
+ * @details Its sessions begin with initialize, and it answers each tools/call with an event stream
+ * of the notifications it was given, then an empty result.
  */
 class RawPeer {
    public:
@@ -827,8 +827,6 @@ TEST(CApiClientTest, DestroyFromACallbackIsRefused) {
     EXPECT_EQ(client.destroy(), MCP_OK);
 }
 
-// mcp_client_close() may be called from a callback that still runs while another thread destroys
-// the client.
 TEST(CApiClientTest, ACallbackMayCloseTheClientWhileItIsDestroyed) {
     Peer peer(false);
     peer.start();

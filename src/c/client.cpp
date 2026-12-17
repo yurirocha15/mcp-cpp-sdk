@@ -150,8 +150,7 @@ StatusError unusable_answer(const std::exception& error) {
 }
 
 /**
- * @brief Runs @p request, a blocking request of @p session, and tells the peer's error apart
- *        from the SDK's.
+ * @brief Runs the blocking @p request of @p session, telling the peer's errors from the SDK's.
  *
  * @details A peer may answer with mcp::constants::jsonrpc::g_CONNECTION_CLOSED, the code of the
  * SDK's own errors for a connection that ended. Such an McpError of a client that does not talk
