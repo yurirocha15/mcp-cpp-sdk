@@ -985,8 +985,8 @@ TEST_F(StdioTransportTest, ReplacedStdoutBufferIsWritten) {
 #if defined(__linux__)
 namespace {
 
-/// Points standard output at a one-page pipe that is not read, until release() puts the
-/// descriptor back and closes the pipe, which fails a write still waiting on it.
+/// Points standard output at a one-page pipe that is not read, until release() closes the pipe,
+/// which ends a write still waiting on it, and restore() puts the descriptor back.
 class StalledStdout {
    public:
     StalledStdout() : saved_(::dup(STDOUT_FILENO)) {
@@ -1004,7 +1004,10 @@ class StalledStdout {
         read_end_ = ends[0];
     }
 
-    ~StalledStdout() { release(); }
+    ~StalledStdout() {
+        release();
+        restore();
+    }
 
     StalledStdout(const StalledStdout&) = delete;
     StalledStdout& operator=(const StalledStdout&) = delete;
@@ -1015,15 +1018,24 @@ class StalledStdout {
         return read_end_ >= 0 && ::ioctl(read_end_, FIONREAD, &queued) == 0 && queued >= capacity_;
     }
 
+    /// A write that the pipe cut short goes on with the rest of its bytes, so standard output
+    /// takes them into /dev/null until restore().
     void release() {
+        if (read_end_ >= 0) {
+            const int discard = ::open("/dev/null", O_WRONLY);
+            ::dup2(discard, STDOUT_FILENO);
+            ::close(discard);
+            ::close(read_end_);
+            read_end_ = -1;
+        }
+    }
+
+    /// Call once nothing writes to standard output any more.
+    void restore() {
         if (saved_ >= 0) {
             ::dup2(saved_, STDOUT_FILENO);
             ::close(saved_);
             saved_ = -1;
-        }
-        if (read_end_ >= 0) {
-            ::close(read_end_);
-            read_end_ = -1;
         }
     }
 
@@ -1073,6 +1085,7 @@ TEST_F(StdioTransportTest, CloseReleasesAWriteThePeerDoesNotRead) {
         io_ctx_.run();
         stalled.release();
     }
+    stalled.restore();
     EXPECT_TRUE(write_ended);
     EXPECT_FALSE(released_by_guard) << "close() left the write waiting";
 }
