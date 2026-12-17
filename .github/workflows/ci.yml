@@ -740,8 +740,7 @@ jobs:
 
   windows-package:
     # Builds, tests and packages the Windows release payload and validates the ConanCenter recipe
-    # on Windows, with the scripts and the Visual Studio, Python, Conan, CMake and Chocolatey pins
-    # the release workflow uses.
+    # on Windows, with the scripts and tool pins of the release workflow.
     name: Windows package
     needs: [changes, package-core]
     if: needs.changes.outputs.windows_package == 'true'

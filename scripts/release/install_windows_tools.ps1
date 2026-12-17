@@ -83,8 +83,7 @@ $chocolateyPackage = Save-LockedDownload `
     -Name 'chocolatey' `
     -ExpectedVersion $ExpectedChocolateyVersion `
     -Url "https://github.com/chocolatey/choco/releases/download/$ExpectedChocolateyVersion/chocolatey.$ExpectedChocolateyVersion.nupkg"
-# The runner's Chocolatey replaces itself with the verified package from that package's
-# folder: --allow-downgrade when the image has a newer version, --force when it has the same.
+# --allow-downgrade replaces a newer Chocolatey on the image, and --force the same version.
 $choco = (Get-Command -Name 'choco.exe' -CommandType Application | Select-Object -First 1).Source
 & $choco upgrade chocolatey --version $ExpectedChocolateyVersion `
     --source (Split-Path -Parent $chocolateyPackage) --allow-downgrade --force --yes --no-progress
