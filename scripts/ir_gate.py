@@ -125,7 +125,7 @@ def callgrind_run(executable: Path, group: str, iterations: int) -> Run:
                 # scheduling the count of a run depends on which thread runs next.
                 "--fair-sched=yes",
                 f"--callgrind-out-file={output}",
-                str(executable),
+                str(executable.absolute()),
                 group,
                 str(iterations),
             ],
@@ -191,7 +191,7 @@ def timed_run(executable: Path, group: str, iterations: int) -> float:
     """Runs @p executable without Callgrind and returns its time in seconds."""
     start = time.perf_counter()
     result = subprocess.run(
-        [str(executable), group, str(iterations)], capture_output=True, text=True, check=False
+        [str(executable.absolute()), group, str(iterations)], capture_output=True, text=True, check=False
     )
     elapsed = time.perf_counter() - start
     if result.returncode != 0:

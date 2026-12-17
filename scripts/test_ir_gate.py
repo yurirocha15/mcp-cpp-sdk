@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -61,6 +62,49 @@ class ParsingTest(unittest.TestCase):
         )
         with self.assertRaises(ir_gate.GateError):
             ir_gate.parse_fingerprint("nothing\n")
+
+
+class CallgrindRunTest(unittest.TestCase):
+    """callgrind_run() and timed_run() with a valgrind on PATH that runs the workload as Valgrind does."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        directory = Path(scratch.name)
+        tools = directory / "bin"
+        tools.mkdir()
+        # Writes a count to --callgrind-out-file and runs the program after the options.
+        self.executable(
+            tools / "valgrind",
+            'for arg; do case "$arg" in\n'
+            '  --callgrind-out-file=*) echo "totals: 7" > "${arg#*=}" ;;\n'
+            "  -*) ;;\n"
+            "  *) break ;;\n"
+            "esac; shift; done\n"
+            'exec "$@"\n',
+        )
+        self.executable(
+            directory / "workload",
+            '[ "$1" = known ] || exit 2\necho "fingerprint 00000000000000aa valid $2"\n',
+        )
+        environment = mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(directory)
+
+    @staticmethod
+    def executable(path: Path, script: str) -> None:
+        path.write_text("#!/bin/sh\n" + script)
+        path.chmod(0o755)
+
+    def test_a_workload_that_exits_with_2_does_not_know_the_group(self) -> None:
+        with self.assertRaises(ir_gate.UnknownGroup):
+            ir_gate.callgrind_run(Path("workload").absolute(), "unknown", 1)
+
+    def test_a_relative_workload_path_runs(self) -> None:
+        self.assertEqual(ir_gate.callgrind_run(Path("./workload"), "known", 3), ir_gate.Run(7, "00000000000000aa"))
+        self.assertGreater(ir_gate.timed_run(Path("./workload"), "known", 3), 0)
 
 
 class MeasureTest(unittest.TestCase):

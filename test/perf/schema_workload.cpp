@@ -20,7 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
-#include <stdexcept>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -170,7 +170,8 @@ std::vector<Item> stops() {
     };
 }
 
-std::vector<Item> group_items(const std::string& group) {
+/// The group's schemas and values, or nothing for a group this workload does not have.
+std::optional<std::vector<Item>> group_items(const std::string& group) {
     if (group == "tools") {
         return tools();
     }
@@ -190,7 +191,7 @@ std::vector<Item> group_items(const std::string& group) {
         }
         return all;
     }
-    throw std::invalid_argument("unknown group: " + group);
+    return std::nullopt;
 }
 
 std::uint64_t fnv1a(std::uint64_t hash, const std::string& text) {
@@ -225,7 +226,13 @@ int main(int argc, char** argv) {
     try {
         const std::string group = argv[1];
         const auto iterations = std::stoul(argv[2]);
-        const auto items = group_items(group);
+        const auto found = group_items(group);
+        if (!found) {
+            // scripts/ir_gate.py reads 2 as a group this build does not have.
+            std::fprintf(stderr, "unknown group %s\n", group.c_str());
+            return 2;
+        }
+        const auto& items = *found;
         std::size_t valid = 0;
         if (group == "compile") {
             // A compiled schema nothing holds is not returned from the cache, so every iteration
