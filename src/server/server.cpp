@@ -8,7 +8,6 @@ namespace mcp {
 
 namespace {
 
-/// Inserts @p entry into @p entries, which stay sorted by the key @p key gives.
 template <typename Entry, typename Key>
 void insert_sorted(std::vector<std::shared_ptr<const Entry>>& entries,
                    std::shared_ptr<const Entry> entry, const Key& key) {
@@ -82,8 +81,6 @@ Server::~Server() {
 
 std::shared_ptr<const Server::Impl::Catalog> Server::Impl::current_catalog() const {
     if (registry->catalog_pending.load(std::memory_order_acquire)) {
-        // change_catalog() does not hold this lock while its function runs, and keeps the edits
-        // it makes unpublished until it returns.
         const std::scoped_lock draft(registry->catalog_draft_mutex);
         if (registry->catalog_changes == 0) {
             publish_catalog();

@@ -409,10 +409,10 @@ class MCP_API Server {
     }
 
     /**
-     * @brief Stops serving a tool: tools/list no longer lists it, and a call that names it is
-     *        answered as one naming an unknown tool.
+     * @brief Stops serving the tool named @p name.
      *
-     * @details A call already running finishes with the tool it started with. Like the add_
+     * @details tools/list no longer lists it, and a call that names it is answered as one naming
+     * an unknown tool. A call already running finishes with the tool it started with. Like the add_
      * calls, it may be made while the server serves requests; change_catalog() makes several such
      * changes take effect together.
      *
@@ -427,8 +427,7 @@ class MCP_API Server {
     void remove_resource_template(std::string_view uri_template);
 
     /**
-     * @brief Runs @p change, and makes the tools, prompts and resources it adds and removes on
-     *        this server take effect together when it returns.
+     * @brief Runs @p change, whose additions and removals take effect together when it returns.
      *
      * @details A request is served from the catalog as it was before the change or after it,
      * never from a part of it, and a request already running keeps the entries it started with.
@@ -441,9 +440,8 @@ class MCP_API Server {
      * From its first request on (with run(), from when run() starts), a server serves requests:
      * it can then register a kind of entry only when it declares the matching capability, which
      * a registration made earlier sets. Declare it, with `listChanged` set, before the server
-     * serves. A client learns of a change from
-     * notify_tools_list_changed(), notify_prompts_list_changed() or
-     * notify_resources_list_changed(), sent after this returns.
+     * serves. A client learns of a change from notify_tools_list_changed(),
+     * notify_prompts_list_changed() or notify_resources_list_changed(), sent after this returns.
      *
      * @throws std::logic_error From a registration that @p change makes while the server serves
      *         requests, when the server does not declare the capability for it.

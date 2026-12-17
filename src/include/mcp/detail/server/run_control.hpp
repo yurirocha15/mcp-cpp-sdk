@@ -176,11 +176,11 @@ class RunLoop : public boost::asio::io_context {
 };
 
 /**
- * @brief As destroy_loop(), for the loops of one run: each is shut down, which destroys the
- *        handlers it holds, before any is destroyed.
+ * @brief As destroy_loop(), for every loop of one run.
  *
- * @details A handler of one loop may own objects of another, such as the session manager a
- * coroutine holds, with the connections of every loop.
+ * @details Every loop is shut down, which destroys the handlers it holds, before any is destroyed:
+ * a handler of one loop may own objects of another, such as the session manager a coroutine holds,
+ * with the connections of every loop.
  */
 void destroy_loops(std::vector<std::unique_ptr<RunLoop>> loops);
 

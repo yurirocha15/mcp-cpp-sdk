@@ -2832,8 +2832,7 @@ INSTANTIATE_TEST_SUITE_P(LoopModes, ServerHttpTwoThreadsTest, ::testing::Bool(),
                                                : std::string("SharedLoop");
                          });
 
-// With a loop per thread the loops take connections in turn, and the handlers of a connection's
-// requests, or of the legacy session it opens, run on its loop, which connection_executors() names.
+// The loops take connections in turn, and a legacy session stays on its connection's loop.
 TEST_F(ServerHttpDrainTest, ALoopPerThreadServesEachConnectionOnOneLoop) {
     std::vector<const asio::execution_context*> loops;
     std::mutex threads_mutex;
@@ -2886,8 +2885,6 @@ TEST_F(ServerHttpDrainTest, ALoopPerThreadServesEachConnectionOnOneLoop) {
     EXPECT_NE(*threads_of_loop["0"].begin(), *threads_of_loop["1"].begin());
 }
 
-// With a loop per thread a stop still answers the requests in flight on every loop, and the run
-// ends once they are answered.
 TEST_F(ServerHttpDrainTest, ALoopPerThreadAnswersTheRequestsInFlightOnEveryLoop) {
     mcp::HttpRunOptions options;
     options.io_threads = 2;
@@ -2916,8 +2913,7 @@ TEST_F(ServerHttpDrainTest, ALoopPerThreadAnswersTheRequestsInFlightOnEveryLoop)
     EXPECT_FALSE(run_error_);
 }
 
-// With a loop per thread the shutdown timeout ends the run while handlers that never finish run on
-// every loop.
+// Handlers that never finish run on every loop.
 TEST_F(ServerHttpDrainTest, ALoopPerThreadEndsAtTheShutdownTimeout) {
     const auto shutdown_timeout = std::chrono::milliseconds(500);
     mcp::HttpRunOptions options;

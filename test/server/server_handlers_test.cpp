@@ -1915,7 +1915,6 @@ TEST_F(ServerHandlersTest, ToolsListPagesThroughTheToolsByCursor) {
         }
         setup.raw_transport->enqueue_message(list_req.dump());
     };
-    // Each page is asked for with the cursor of the page before it.
     std::map<std::string, nlohmann::json> responses;
     setup.raw_transport->set_on_write([&responses, &setup, &list](std::string_view msg) {
         auto response = nlohmann::json::parse(msg);
@@ -1970,9 +1969,7 @@ TEST_F(ServerHandlersTest, ToolsListPagesThroughTheToolsByCursor) {
     EXPECT_EQ(null_cursor["result"]["nextCursor"], first["nextCursor"]);
 }
 
-// The server hands out the base64url of a key as a cursor. A cursor that is not a string, or not
-// canonical unpadded base64url, is one it never issued, and is refused with -32602 instead of being
-// read as some page.
+// A cursor is the canonical unpadded base64url of a key, so none of these is one.
 TEST_F(ServerHandlersTest, ToolsListRefusesCursorsTheServerCannotHaveIssued) {
     mcp::ServerCapabilities caps;
     caps.tools = mcp::ServerCapabilities::ToolsCapability{};

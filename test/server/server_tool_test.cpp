@@ -621,7 +621,7 @@ TEST(ServerToolsList, ListsTheSchemasEachServerWasGiven) {
     const nlohmann::json fraction = {{"type", "object"}, {"maxProperties", 1.0}};
     const nlohmann::json output = {{"type", "object"}, {"minProperties", 0}};
     const auto handler = [](const nlohmann::json&) { return nlohmann::json::object(); };
-    // Tools are listed by name: "plain", then "raw", then "t".
+    // Tools are listed by name.
     const auto listed = [](mcp::Server& server, std::size_t index) {
         return list_tools_directly(server)["result"]["tools"].at(index);
     };
@@ -1375,7 +1375,6 @@ void add_text_tool(mcp::Server& server, const std::string& name, const std::stri
 
 }  // namespace
 
-// The changes change_catalog() runs are not seen until it returns, and then all at once.
 TEST(ServerCatalog, AChangeIsSeenWhenItReturns) {
     auto server = make_tool_server();
     add_text_tool(server, "old", "old");
@@ -1413,8 +1412,6 @@ TEST(ServerCatalog, AChangeThatThrowsChangesNothing) {
     EXPECT_EQ(listed_tool_names(server), (std::vector<std::string>{"kept", "later"}));
 }
 
-// Before the server serves, a change that throws also leaves unset the capability its
-// registrations implied.
 TEST(ServerCatalog, AChangeThatThrowsSetsNoCapability) {
     mcp::Server server(mcp::Implementation{.name = "no-capabilities", .version = "1.0"},
                        mcp::ServerCapabilities{});
@@ -1428,7 +1425,6 @@ TEST(ServerCatalog, AChangeThatThrowsSetsNoCapability) {
     EXPECT_FALSE(server.capabilities().tools.has_value());
 }
 
-// A change that throws inside another drops its own edits and keeps those of the enclosing one.
 TEST(ServerCatalog, ANestedChangeThatThrowsKeepsTheEnclosingEdits) {
     auto server = make_tool_server();
 
@@ -1527,8 +1523,6 @@ TEST(ServerCatalog, ACursorPastTheShortenedListEndsTheListing) {
     EXPECT_FALSE(second.value("result", nlohmann::json::object()).contains("nextCursor")) << second;
 }
 
-// A request on another thread is answered while a change runs, from the catalog before the change,
-// which holds the registrations made before it. The change may wait for that request.
 TEST(ServerCatalog, ARequestDoesNotWaitForAChangeOnAnotherThread) {
     auto server = make_tool_server();
     add_text_tool(server, "before", "before");
@@ -1570,8 +1564,7 @@ TEST(ServerCatalog, FirstRequestsOnSeveralThreadsSeeTheToolsRegisteredBefore) {
     }
 }
 
-// A registration on another thread while the first request is served is seen by that request, or
-// refused: it never sets a capability the request has already copied.
+// A registration never sets a capability that the request has already copied.
 TEST(ServerCatalog, ARegistrationDuringTheFirstRequestIsSeenOrRefused) {
     constexpr int rounds = 20;
     for (int round = 0; round < rounds; ++round) {
@@ -1597,8 +1590,6 @@ TEST(ServerCatalog, ARegistrationDuringTheFirstRequestIsSeenOrRefused) {
     }
 }
 
-// A call already running when its tool is replaced finishes with the handler it started with, and
-// the next call reaches the new one.
 TEST(ServerCatalog, ACallInFlightFinishesWithTheToolItStartedWith) {
     auto server = make_tool_server();
     boost::asio::io_context io_ctx;
@@ -1689,7 +1680,6 @@ TEST(ServerCatalog, AServerThatServesRegistersOnlyWhatItDeclares) {
     EXPECT_EQ(listed_tool_names(server), std::vector<std::string>{"declared"});
 }
 
-// Lists made while another thread swaps the catalog see one whole catalog or the other.
 TEST(ServerCatalog, ListsDuringChangesSeeWholeCatalogs) {
     auto server = make_tool_server();
     add_text_tool(server, "a1", "a");

@@ -323,8 +323,7 @@ void Server::run_http(const std::string& host, uint16_t port, const HttpRunOptio
     }
     std::exception_ptr ep;
     {
-        // What the run uses is destroyed at the end of this block, before its loops, which
-        // detail::destroy_loops() destroys.
+        // The block ends what the run uses before detail::destroy_loops() destroys its loops.
         boost::asio::io_context& io_ctx = *loop;
         const Executor executor(io_ctx.get_executor());
         RunLoops loops(io_ctx, own_loops);

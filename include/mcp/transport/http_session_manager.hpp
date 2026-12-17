@@ -523,8 +523,8 @@ class MCP_API StreamableHttpSessionManager {
      */
     void set_connection_executors(const std::vector<Executor>& executors);
 
-    /// @brief The executors new connections are served on, in the order they take them: those
-    ///        of set_connection_executors(), or get_executor() alone.
+    /// @brief The executors new connections are served on, in the order they take them.
+    /// @return Those of set_connection_executors(), or get_executor() alone.
     [[nodiscard]] std::vector<Executor> connection_executors() const;
 
     /**
