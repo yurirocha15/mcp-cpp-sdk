@@ -82,10 +82,10 @@ Server::~Server() {
 
 std::shared_ptr<const Server::Impl::Catalog> Server::Impl::current_catalog() const {
     if (registry->catalog_pending.load(std::memory_order_acquire)) {
-        // A change_catalog() on another thread holds the lock while its function runs, which may
-        // wait for this request; the request is then served from the catalog before the change.
-        const std::unique_lock edit(registry->catalog_edit_mutex, std::try_to_lock);
-        if (edit.owns_lock() && registry->catalog_changes == 0) {
+        // change_catalog() does not hold this lock while its function runs, and keeps the edits
+        // it makes unpublished until it returns.
+        const std::scoped_lock draft(registry->catalog_draft_mutex);
+        if (registry->catalog_changes == 0) {
             publish_catalog();
         }
     }
@@ -118,11 +118,12 @@ void Server::Impl::publish_catalog() const {
     }
     std::shared_ptr<const Catalog> published = std::move(registry->catalog_draft);
     registry->catalog_draft.reset();
-    registry->catalog_pending.store(false, std::memory_order_release);
     {
         std::scoped_lock lock(registry->catalog_mutex);
         std::swap(registry->catalog, published);
     }
+    // Cleared after the swap, as a request that reads it unset reads the catalog without the lock.
+    registry->catalog_pending.store(false, std::memory_order_release);
 }
 
 namespace {
@@ -222,7 +223,7 @@ void Server::Impl::add_tool_registration(Tool&& tool, std::string name, Compiled
     registration.sync_handler = std::move(sync_handler);
     auto registered = std::make_shared<const ToolRegistration>(std::move(registration));
 
-    std::scoped_lock edit(registry->catalog_edit_mutex);
+    const std::scoped_lock edit(registry->catalog_edit_mutex, registry->catalog_draft_mutex);
     auto& catalog = draft_catalog();
     if (catalog.tool_handlers.contains(name)) {
         throw std::invalid_argument("Duplicate tool registration: " + name);
@@ -320,7 +321,8 @@ void Server::register_sync_prompt(const Prompt& prompt, SyncTypeErasedHandler ha
 
 void Server::register_resource(const Resource& resource, TypeErasedHandler handler) {
     auto registered = std::make_shared<const TypeErasedHandler>(std::move(handler));
-    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    const std::scoped_lock edit(impl_->registry->catalog_edit_mutex,
+                                impl_->registry->catalog_draft_mutex);
     auto& catalog = impl_->draft_catalog();
     if (catalog.resource_handlers.contains(resource.uri)) {
         throw std::invalid_argument("Duplicate resource registration: " + resource.uri);
@@ -334,7 +336,8 @@ void Server::register_resource(const Resource& resource, TypeErasedHandler handl
 
 void Server::register_prompt(const Prompt& prompt, TypeErasedHandler handler) {
     auto registered = std::make_shared<const TypeErasedHandler>(std::move(handler));
-    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    const std::scoped_lock edit(impl_->registry->catalog_edit_mutex,
+                                impl_->registry->catalog_draft_mutex);
     auto& catalog = impl_->draft_catalog();
     if (catalog.prompt_handlers.contains(prompt.name)) {
         throw std::invalid_argument("Duplicate prompt registration: " + prompt.name);
@@ -347,7 +350,8 @@ void Server::register_prompt(const Prompt& prompt, TypeErasedHandler handler) {
 }
 
 void Server::remove_tool(std::string_view name) {
-    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    const std::scoped_lock edit(impl_->registry->catalog_edit_mutex,
+                                impl_->registry->catalog_draft_mutex);
     auto& catalog = impl_->draft_catalog();
     const auto found = catalog.tool_handlers.find(name);
     if (found == catalog.tool_handlers.end()) {
@@ -360,7 +364,8 @@ void Server::remove_tool(std::string_view name) {
 }
 
 void Server::remove_prompt(std::string_view name) {
-    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    const std::scoped_lock edit(impl_->registry->catalog_edit_mutex,
+                                impl_->registry->catalog_draft_mutex);
     auto& catalog = impl_->draft_catalog();
     const auto found = catalog.prompt_handlers.find(name);
     if (found == catalog.prompt_handlers.end()) {
@@ -372,7 +377,8 @@ void Server::remove_prompt(std::string_view name) {
 }
 
 void Server::remove_resource(std::string_view uri) {
-    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    const std::scoped_lock edit(impl_->registry->catalog_edit_mutex,
+                                impl_->registry->catalog_draft_mutex);
     auto& catalog = impl_->draft_catalog();
     const auto found = catalog.resource_handlers.find(uri);
     if (found == catalog.resource_handlers.end()) {
@@ -384,7 +390,8 @@ void Server::remove_resource(std::string_view uri) {
 }
 
 void Server::remove_resource_template(std::string_view uri_template) {
-    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    const std::scoped_lock edit(impl_->registry->catalog_edit_mutex,
+                                impl_->registry->catalog_draft_mutex);
     auto& catalog = impl_->draft_catalog();
     const auto removed = std::erase_if(catalog.resource_templates, [uri_template](const auto& entry) {
         return entry->metadata.uriTemplate == uri_template;
@@ -398,26 +405,33 @@ void Server::remove_resource_template(std::string_view uri_template) {
 
 void Server::change_catalog(const std::function<void()>& change) {
     auto& registry = *impl_->registry;
-    std::scoped_lock edit(registry.catalog_edit_mutex);
-    if (registry.catalog_changes == 0) {
-        // Requests that read the catalog while the change runs are served the edits made before.
-        impl_->publish_catalog();
-    }
+    const std::scoped_lock edit(registry.catalog_edit_mutex);
     // The edits of an enclosing change, which stay pending when this one throws.
-    auto before = registry.catalog_draft;
-    if (before) {
-        registry.catalog_draft = std::make_shared<Impl::Catalog>(*before);
+    std::shared_ptr<Impl::Catalog> before;
+    {
+        const std::scoped_lock draft(registry.catalog_draft_mutex);
+        if (registry.catalog_changes == 0) {
+            // Requests that read the catalog while the change runs are served the edits made before.
+            impl_->publish_catalog();
+        }
+        before = registry.catalog_draft;
+        if (before) {
+            registry.catalog_draft = std::make_shared<Impl::Catalog>(*before);
+        }
+        ++registry.catalog_changes;
     }
     auto& capabilities = impl_->capabilities;
     const bool had_tools = capabilities.tools.has_value();
     const bool had_prompts = capabilities.prompts.has_value();
     const bool had_resources = capabilities.resources.has_value();
-    ++registry.catalog_changes;
     try {
         change();
     } catch (...) {
-        --registry.catalog_changes;
-        registry.catalog_draft = std::move(before);
+        {
+            const std::scoped_lock draft(registry.catalog_draft_mutex);
+            --registry.catalog_changes;
+            registry.catalog_draft = std::move(before);
+        }
         const std::scoped_lock lock(registry.capabilities_mutex);
         if (!had_tools) {
             capabilities.tools.reset();
@@ -430,6 +444,7 @@ void Server::change_catalog(const std::function<void()>& change) {
         }
         throw;
     }
+    const std::scoped_lock draft(registry.catalog_draft_mutex);
     --registry.catalog_changes;
     if (registry.catalog_changes == 0) {
         impl_->publish_catalog();
@@ -554,7 +569,8 @@ void Server::add_resource_template(const ResourceTemplate& tmpl) {
 
 void Server::register_resource_template(const ResourceTemplate& tmpl, TypeErasedHandler handler) {
     auto pattern = compile_uri_template(tmpl.uriTemplate);
-    std::scoped_lock edit(impl_->registry->catalog_edit_mutex);
+    const std::scoped_lock edit(impl_->registry->catalog_edit_mutex,
+                                impl_->registry->catalog_draft_mutex);
     auto& catalog = impl_->draft_catalog();
     for (const auto& registered : catalog.resource_templates) {
         if (registered->metadata.uriTemplate == tmpl.uriTemplate) {

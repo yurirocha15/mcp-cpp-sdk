@@ -1490,8 +1490,6 @@ TEST(ServerCatalog, EachListIsSortedByItsKey) {
               (std::vector<std::string>{"mcp://a/{path}", "mcp://b/{path}"}));
 }
 
-// A page starts after the last tool of the page before it, so a tool removed from an earlier page
-// does not make the listing skip one.
 TEST(ServerCatalog, ARemovalBeforeTheCursorSkipsNoTool) {
     auto server = make_tool_server();
     for (const std::string name : {"t1", "t2", "t3", "t4", "t5"}) {
@@ -1548,6 +1546,28 @@ TEST(ServerCatalog, ARequestDoesNotWaitForAChangeOnAnotherThread) {
     ASSERT_TRUE(answered);
     EXPECT_EQ(listed.get(), std::vector<std::string>{"before"});
     EXPECT_EQ(listed_tool_names(server), (std::vector<std::string>{"before", "during"}));
+}
+
+TEST(ServerCatalog, FirstRequestsOnSeveralThreadsSeeTheToolsRegisteredBefore) {
+    constexpr int rounds = 20;
+    constexpr int threads = 4;
+    for (int round = 0; round < rounds; ++round) {
+        auto server = make_tool_server();
+        add_text_tool(server, "before", "before");
+        std::promise<void> go;
+        const auto started = go.get_future().share();
+        std::vector<std::future<std::vector<std::string>>> listed;
+        for (int thread = 0; thread < threads; ++thread) {
+            listed.push_back(std::async(std::launch::async, [&server, started] {
+                started.wait();
+                return listed_tool_names(server);
+            }));
+        }
+        go.set_value();
+        for (auto& names : listed) {
+            EXPECT_EQ(names.get(), std::vector<std::string>{"before"}) << "round " << round;
+        }
+    }
 }
 
 // A registration on another thread while the first request is served is seen by that request, or
