@@ -108,9 +108,8 @@ inline std::string key_to_pem(EVP_PKEY* key, const std::string& password = {}) {
 }
 
 #if !defined(_WIN32)
-/// Leaves the controlling terminal and makes standard input a pipe that holds @p input and then
-/// ends. OpenSSL's own passphrase prompt reads standard input when the process has no terminal, so
-/// a child that calls this sees whether a load asked for a passphrase. Exits with code 2 on failure.
+/// Leaves the controlling terminal and makes standard input a pipe holding @p input, which
+/// OpenSSL's own passphrase prompt reads when there is no terminal. Exits with code 2 on failure.
 inline void leave_terminal_with_input(std::string_view input) {
     std::array<int, 2> ends{};
     if (::setsid() < 0 || ::pipe(ends.data()) != 0 ||

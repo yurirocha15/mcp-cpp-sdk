@@ -83,9 +83,8 @@ std::unique_ptr<TlsError> established_failure(const boost::system::error_code& e
 /// A path as OpenSSL's file functions take it: UTF-8 on Windows, the native bytes elsewhere.
 std::string openssl_path(const std::filesystem::path& path);
 
-/// A passphrase callback for OpenSSL's PEM reads that gives no passphrase. Without a callback,
-/// OpenSSL asks on the terminal, or reads standard input when the process has none. Sets the bool
-/// that @p user_data points to, when it is not null.
+/// An OpenSSL PEM passphrase callback that gives none, in place of OpenSSL's prompt on the terminal
+/// or standard input. Sets the bool that @p user_data points to, when it is not null.
 int refuse_passphrase(char* buffer, int size, int rwflag, void* user_data);
 
 }  // namespace mcp::detail

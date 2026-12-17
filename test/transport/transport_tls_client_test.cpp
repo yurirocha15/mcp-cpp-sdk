@@ -733,8 +733,7 @@ TEST(TlsClientRootsDeathTest, TheEnvironmentNamesTheSystemAuthorities) {
         ::testing::ExitedWithCode(0), "");
 }
 
-// Without key_password, an encrypted certificate is not loaded wherever it is named. The child
-// holds a passphrase on standard input, which a load that asked for one would have read.
+// The child holds a passphrase on standard input, which a load that asked for one would read.
 TEST(TlsClientRootsDeathTest, AnEncryptedCertificateIsNotLoaded) {
 #if defined(_WIN32)
     GTEST_SKIP() << "Leaving the terminal needs a POSIX session";
