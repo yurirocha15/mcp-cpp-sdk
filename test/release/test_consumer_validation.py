@@ -17,11 +17,18 @@ class ConsumerValidationTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def test_consumer_sources_require_both_linkages_and_exact_version(self) -> None:
-        cmake, source = consumer_sources(SemVer.parse("0.2.0"))
+        cmake, source, c_cmake, c_source = consumer_sources(SemVer.parse("0.2.0"))
         self.assertIn("COMPONENTS shared static", cmake)
         self.assertIn("mcp::sdk_shared", cmake)
         self.assertIn("mcp::sdk_static", cmake)
         self.assertIn('expected{\"0.2.0\"}', source)
+        self.assertIn("project(mcp_cpp_sdk_package_c_consumer LANGUAGES C)\n", c_cmake)
+        self.assertIn("COMPONENTS shared static", c_cmake)
+        self.assertIn("add_executable(c-shared-consumer main.c)", c_cmake)
+        self.assertIn("target_link_libraries(c-shared-consumer PRIVATE mcp::c_shared)", c_cmake)
+        self.assertIn("add_executable(c-static-consumer main.c)", c_cmake)
+        self.assertIn("target_link_libraries(c-static-consumer PRIVATE mcp::c_static)", c_cmake)
+        self.assertIn('strcmp(mcp_version(), "0.2.0")', c_source)
 
     def test_elf_contract_distinguishes_shared_and_static_sdk_linkage(self) -> None:
         shared = self.base / "shared.readelf"

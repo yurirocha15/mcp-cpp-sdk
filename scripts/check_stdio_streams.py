@@ -43,6 +43,7 @@ CASES = [
     ("example-sync-minimal-server", SERVER_REQUESTS),
     ("example-sync-notes-server", SERVER_REQUESTS),
     ("example-async-notes-server", SERVER_REQUESTS),
+    ("example-c-server", SERVER_REQUESTS),
 ]
 
 

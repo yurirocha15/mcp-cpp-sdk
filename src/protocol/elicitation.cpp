@@ -506,22 +506,33 @@ void from_json(const nlohmann::json& json_obj, ElicitResult& result) {
 }
 
 ElicitationSchema ElicitationSchema::from_json_schema(const nlohmann::json& requested) {
-    if (!requested.is_object() || requested.value("type", "") != "object") {
-        throw std::invalid_argument("An elicitation schema must be an object schema");
-    }
-    ElicitationSchema schema;
-    if (detail::has_json_value(requested, "$schema")) {
-        schema.dialect = requested.at("$schema").get<std::string>();
-    }
-    if (const auto properties = requested.find("properties"); properties != requested.end()) {
-        for (const auto& entry : properties->items()) {
-            schema.fields_.emplace_back(entry.key(), entry.value().get<PrimitiveSchemaDefinition>());
+    try {
+        if (!requested.is_object() || requested.value("type", "") != "object") {
+            throw std::invalid_argument("An elicitation schema must be an object schema");
         }
+        ElicitationSchema schema;
+        if (detail::has_json_value(requested, "$schema")) {
+            schema.dialect = requested.at("$schema").get<std::string>();
+        }
+        if (detail::has_json_value(requested, "properties")) {
+            const auto& properties = requested.at("properties");
+            if (!properties.is_object()) {
+                throw std::invalid_argument(
+                    "The `properties` of an elicitation schema must be an object");
+            }
+            for (const auto& entry : properties.items()) {
+                schema.fields_.emplace_back(entry.key(),
+                                            entry.value().get<PrimitiveSchemaDefinition>());
+            }
+        }
+        if (detail::has_json_value(requested, "required")) {
+            requested.at("required").get_to(schema.required_);
+        }
+        return schema;
+    } catch (const nlohmann::json::exception& error) {
+        throw std::invalid_argument(
+            std::string("An elicitation schema member has the wrong JSON type: ") + error.what());
     }
-    if (detail::has_json_value(requested, "required")) {
-        requested.at("required").get_to(schema.required_);
-    }
-    return schema;
 }
 
 }  // namespace mcp

@@ -45,6 +45,16 @@ URL:
    ./build/release/example-sync-server 8080 &
    ./build/release/example-sync-client http://127.0.0.1:8080/mcp
 
+C Examples
+----------
+
+``examples/c/`` holds a server and a client written in C99, which build as
+``example-c-server`` and ``example-c-client``. :doc:`guides/c-api` shows them:
+
+.. code-block:: bash
+
+   ./build/release/example-c-client ./build/release/example-c-server
+
 Feature Examples
 ----------------
 

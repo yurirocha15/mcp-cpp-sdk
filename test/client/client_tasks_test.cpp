@@ -13,14 +13,17 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <mcp/core/constants.hpp>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -152,6 +155,47 @@ class ClientTasks : public ::testing::Test {
         io_.run();
         EXPECT_FALSE(fired) << "the test did not finish";
     }
+
+    /// Calls "ask" as a task with an elicitation handler that answers only once the call has ended,
+    /// runs @p while_asked on another thread once the handler has the question, and returns the code
+    /// the call failed with, or 0 when it succeeded.
+    int failure_while_answering(mcp::ClientOptions options, const std::function<void()>& while_asked) {
+        options.tasks = mcp::ClientTaskMode::eAuto;
+        options.task_poll_interval = std::chrono::milliseconds(2);
+        connect(std::move(options));
+        asio::steady_timer release(io_, asio::steady_timer::time_point::max());
+        std::promise<void> asked;
+        auto asked_future = asked.get_future();
+        client_->on_elicitation(
+            [&asked, &release](const mcp::ElicitRequestParams&) -> mcp::Task<mcp::ElicitResult> {
+                asked.set_value();
+                boost::system::error_code ignored;
+                co_await release.async_wait(asio::redirect_error(asio::use_awaitable, ignored));
+                mcp::ElicitResult declined;
+                declined.action = mcp::ElicitAction::eDecline;
+                co_return declined;
+            });
+        std::thread other([&asked_future, &while_asked, this] {
+            if (asked_future.wait_for(g_hang_guard) == std::future_status::ready) {
+                held_question_asked_ = true;
+                while_asked();
+            }
+        });
+        int code = 0;
+        run([&]() -> mcp::Task<void> {
+            try {
+                const json arguments = json::object();
+                co_await client_->call_tool("ask", arguments);
+            } catch (const mcp::McpError& error) {
+                code = error.code();
+            }
+            release.cancel();
+        });
+        other.join();
+        return code;
+    }
+
+    std::atomic<bool> held_question_asked_{false};
 };
 
 TEST_F(ClientTasks, CallToolFollowsATaskToItsResult) {
@@ -245,6 +289,18 @@ TEST_F(ClientTasks, ATaskThatAsksForInputIsAnsweredByTheCallsAnswerer) {
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(result->structuredContent->at("name"), "Ada");
     EXPECT_EQ(elicitations_.load(), 0);
+}
+
+TEST_F(ClientTasks, CloseEndsACallWhoseTaskQuestionIsBeingAnswered) {
+    EXPECT_EQ(failure_while_answering({}, [this] { client_->close(); }),
+              mcp::constants::jsonrpc::g_CONNECTION_CLOSED);
+}
+
+TEST_F(ClientTasks, TheTaskTimeoutEndsACallWhoseTaskQuestionIsBeingAnswered) {
+    mcp::ClientOptions options;
+    options.task_timeout = std::chrono::seconds(1);
+    EXPECT_EQ(failure_while_answering(options, [] {}), mcp::constants::jsonrpc::g_REQUEST_TIMEOUT);
+    EXPECT_TRUE(held_question_asked_) << "the task timed out before it asked its question";
 }
 
 TEST_F(ClientTasks, ALegacySessionIgnoresTheOption) {

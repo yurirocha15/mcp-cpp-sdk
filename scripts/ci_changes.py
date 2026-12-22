@@ -66,6 +66,7 @@ LIBRARY = (
 )
 TESTS = (
     "test/auth/*",
+    "test/c/*",
     "test/client/*",
     "test/core/*",
     "test/data/*",

@@ -51,6 +51,7 @@ namespace detail {
 class DeprecationReporter;
 class PushedSession;
 class RunControl;
+struct ServerRunAccess;
 }  // namespace detail
 
 /**
@@ -1271,6 +1272,7 @@ class MCP_API Server {
     friend class SyncServer;
     friend class StreamableHttpSessionManager;
     friend class detail::PushedSession;
+    friend struct detail::ServerRunAccess;
 
     /// Reports each deprecated feature to this server's deprecation handler, once for the servers
     /// sharing its registry.

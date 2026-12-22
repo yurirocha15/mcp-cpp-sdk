@@ -8,6 +8,6 @@ Description: @MCP_CPP_SDK_PC_DESCRIPTION@
 Version: @MCP_CPP_SDK_VERSION_FULL@
 Requires: @MCP_CPP_SDK_PC_REQUIRES@
 Requires.private: @MCP_CPP_SDK_PC_REQUIRES_PRIVATE@
-Libs: -L${libdir} -l@MCP_CPP_SDK_PC_LIBRARY@
+Libs: -L${libdir} @MCP_CPP_SDK_PC_LIBS@
 Libs.private: @MCP_CPP_SDK_PC_LIBS_PRIVATE@
 Cflags: -I${includedir} @MCP_CPP_SDK_PC_CFLAGS@
