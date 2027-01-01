@@ -231,6 +231,7 @@ JOB_INPUTS = {
         "scripts/release/build_deterministic_zip.ps1",
         "scripts/release/build_windows.ps1",
         "scripts/release/install_windows_conan.ps1",
+        "scripts/release/install_windows_tools.ps1",
         "scripts/release/validate_conan_candidate.ps1",
     ),
 }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import re
 import unittest
 
@@ -10,6 +11,8 @@ from release.model import SemVer
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = ROOT / "scripts" / "release" / "build_windows.ps1"
 PROFILE_PATH = ROOT / "release" / "windows" / "conan-msvc-release.profile"
+TOOL_LOCK_PATH = ROOT / "release" / "windows" / "tool-lock.json"
+TOOL_INSTALLER_PATH = ROOT / "scripts" / "release" / "install_windows_tools.ps1"
 
 
 REQUIRED_FRAGMENTS = (
@@ -173,6 +176,58 @@ class WindowsReleaseScriptContractTests(unittest.TestCase):
         assert inventory_match is not None
         names = re.findall(r"\$(identityName|archiveName|nupkgName)\b", inventory_match.group(1))
         self.assertEqual(names, ["identityName", "archiveName", "nupkgName"])
+
+
+def job_block(workflow: str, job: str) -> str:
+    """The lines of one job of @p workflow, after its key up to the next job's."""
+
+    match = re.search(rf"(?ms)^  {re.escape(job)}:\n(.*?)(?=^  [a-z][a-z0-9-]*:\n|\Z)", workflow)
+    if match is None:
+        raise AssertionError(f"job {job!r} is missing")
+    return match.group(1)
+
+
+class WindowsToolInstallerTests(unittest.TestCase):
+    def test_lock_binds_each_tool_version_to_a_sha256(self) -> None:
+        lock = json.loads(TOOL_LOCK_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(set(lock), {"cmake", "chocolatey"})
+        for name, entry in lock.items():
+            with self.subTest(tool=name):
+                self.assertEqual(set(entry), {"version", "sha256"})
+                self.assertRegex(entry["version"], r"^[0-9]+\.[0-9]+\.[0-9]+$")
+                self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
+
+    def test_installer_checks_the_pins_and_hashes_before_installing(self) -> None:
+        installer = TOOL_INSTALLER_PATH.read_text(encoding="utf-8")
+        for fragment in (
+            "Set-StrictMode -Version Latest",
+            "$ErrorActionPreference = 'Stop'",
+            "$entry.version -cne $ExpectedVersion",
+            "Get-FileHash -LiteralPath $file -Algorithm SHA256",
+            "$actual -cne $entry.sha256",
+            "https://github.com/Kitware/CMake/releases/download/v$ExpectedCMakeVersion/$cmakeName.zip",
+            "https://github.com/chocolatey/choco/releases/download/$ExpectedChocolateyVersion/"
+            "chocolatey.$ExpectedChocolateyVersion.nupkg",
+            "cmake version $([regex]::Escape($ExpectedCMakeVersion))",
+            "--allow-downgrade --force",
+            "$GitHubPath,\n    \"$cmakeBin`n\"",
+            "$chocolateyVersion -cne $ExpectedChocolateyVersion",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, installer)
+        self.assertLess(installer.index("$actual -cne $entry.sha256"), installer.index("ExtractToDirectory"))
+
+    def test_windows_builds_install_the_locked_tools_first(self) -> None:
+        workflows = ROOT / ".github" / "workflows"
+        for workflow, job in (("ci.yml", "windows-package"), ("release-candidate.yml", "build-windows")):
+            with self.subTest(workflow=workflow):
+                block = job_block((workflows / workflow).read_text(encoding="utf-8"), job)
+                self.assertIn("-Lock release/windows/tool-lock.json", block)
+                self.assertIn("-ExpectedCMakeVersion $env:WINDOWS_RELEASE_CMAKE_VERSION", block)
+                self.assertIn("-ExpectedChocolateyVersion $env:WINDOWS_RELEASE_CHOCO_VERSION", block)
+                self.assertLess(
+                    block.index("install_windows_tools.ps1"), block.index("build_windows.ps1")
+                )
 
 
 if __name__ == "__main__":
