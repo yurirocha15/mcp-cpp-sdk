@@ -65,6 +65,9 @@ Follow these naming conventions, which ``.clang-tidy`` enforces with
 * **Class constants** (static data members): ``lower_case`` (e.g., ``max_repeat_count``)
 * **Macros**: ``UPPER_CASE`` (e.g., ``MCP_DEPRECATED``)
 * **Namespaces**: ``lower_case`` (e.g., ``namespace mcp { namespace detail { ... } }``)
+* **C API** (``include/mcp/c/``, which has its own ``.clang-tidy``): functions, structs, typedefs
+  and enums are ``mcp_lower_case`` (e.g., ``mcp_server_create()``, ``mcp_status``); enumerators and
+  macros are ``MCP_UPPER_CASE`` (e.g., ``MCP_OK``)
 
 ``make lint`` runs clang-tidy locally over ``include/`` and ``src/`` with the checks
 ``.clang-tidy`` enables, and fails on any warning. The CI ``clang-tidy`` job runs the

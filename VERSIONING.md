@@ -12,6 +12,10 @@ behavior, and documented command-line interfaces. Test helpers, benchmark
 adapters, conformance fixtures, source files under `src/`, and symbols in a
 `detail` namespace are not public API.
 
+The C API in `mcp/c/mcp.h` follows the shared library's SOVERSION, which is
+`MAJOR.MINOR.PATCH` before 1.0, so until then a program that uses it must be
+relinked whenever `MAJOR.MINOR.PATCH` changes.
+
 ## Before 1.0
 
 - Minor releases may make breaking source or behavior changes when the release

@@ -57,6 +57,8 @@ if _has_doxygen:
         'mcp-cpp-sdk': _doxygen_xml_dir,
     }
     breathe_default_project = 'mcp-cpp-sdk'
+    # The C API header is documented in Sphinx's C domain.
+    breathe_domain_by_extension = {'h': 'c'}
 
 # Add any paths that contain templates here, relative to this directory.
 templates_path = ['_templates']
@@ -120,5 +122,5 @@ class _UnavailableDoxygenDirective(Directive):
 def setup(app):
     """Install inert Doxygen directives for the documented fallback build."""
     if not _has_doxygen:
-        for name in ('doxygenclass', 'doxygenstruct', 'doxygentypedef'):
+        for name in ('doxygenclass', 'doxygenstruct', 'doxygentypedef', 'doxygenfile'):
             app.add_directive(name, _UnavailableDoxygenDirective)

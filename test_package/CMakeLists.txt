@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(mcp-cpp-sdk-test-package LANGUAGES CXX)
+project(mcp-cpp-sdk-test-package LANGUAGES C CXX)
 
 set(MCP_CPP_SDK_TEST_COMPONENT
     ""
@@ -22,3 +22,8 @@ endif()
 add_executable(mcp-cpp-sdk-test-package test_package.cpp)
 target_compile_features(mcp-cpp-sdk-test-package PRIVATE cxx_std_20)
 target_link_libraries(mcp-cpp-sdk-test-package PRIVATE mcp::sdk)
+
+# Linked by the C compiler, which links the C++ runtime only when the package
+# names it.
+add_executable(mcp-cpp-sdk-test-package-c test_package.c)
+target_link_libraries(mcp-cpp-sdk-test-package-c PRIVATE mcp::sdk)

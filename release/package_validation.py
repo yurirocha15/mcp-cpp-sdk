@@ -9,7 +9,7 @@ import re
 import subprocess
 from typing import Sequence
 
-from .consumer_validation import write_consumer_project
+from .consumer_validation import C_CONSUMERS, C_PROJECT, write_consumer_project
 from .model import SemVer, ValidationError
 
 
@@ -54,12 +54,16 @@ def validate_homebrew_consumers(*, version_text: str, prefix: Path, work: Path) 
         raise ValidationError("Homebrew consumer work directory must be new")
     write_consumer_project(work, str(version))
     build = work / "build"
-    _run(["cmake", "-S", str(work), "-B", str(build), f"-DCMAKE_PREFIX_PATH={prefix}"])
-    _run(["cmake", "--build", str(build), "--config", "Release"])
+    c_build = work / "build-c"
+    for project, project_build in ((work, build), (work / C_PROJECT, c_build)):
+        _run(
+            ["cmake", "-S", str(project), "-B", str(project_build), f"-DCMAKE_PREFIX_PATH={prefix}"]
+        )
+        _run(["cmake", "--build", str(project_build), "--config", "Release"])
     shared = build / "shared-consumer"
     static = build / "static-consumer"
-    _run([str(shared)])
-    _run([str(static)])
+    for program in (shared, static, *(c_build / name for name in C_CONSUMERS)):
+        _run([str(program)])
     if system == "Darwin":
         shared_inspection = ["otool", "-L", str(shared)]
         static_inspection = ["otool", "-L", str(static)]

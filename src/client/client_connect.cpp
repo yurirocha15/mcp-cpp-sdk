@@ -65,6 +65,8 @@ Task<Client::Impl::ProbePtr> Client::Impl::probe(std::shared_ptr<Impl> state, Ve
         outcome = std::make_shared<ProbeOutcome>();
         if (state->closed.load(std::memory_order_acquire)) {
             outcome->kind = ProbeOutcome::Kind::eClosed;
+        } else {
+            outcome->write_failure = std::current_exception();
         }
     }
     if (answered) {
@@ -214,6 +216,9 @@ Task<ConnectResult> Client::Impl::adopt_discover(std::shared_ptr<Impl> state, Pr
 
 [[noreturn]] void Client::Impl::throw_probe_failure(const ProbeOutcome& outcome,
                                                     const std::string& version) {
+    if (outcome.write_failure) {
+        throw_transport_failure(outcome.write_failure);
+    }
     if (outcome.kind == ProbeOutcome::Kind::eModernError) {
         const auto advertised = advertised_versions(*outcome.error);
         if (outcome.error->code != mcp::constants::jsonrpc::g_UNSUPPORTED_PROTOCOL_VERSION ||

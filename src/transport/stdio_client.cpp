@@ -244,6 +244,22 @@ std::vector<std::string> environment_strings(const StdioProcessOptions& options)
     return strings;
 }
 
+/// Closes each descriptor above standard error but @p keep, with calls that are safe between fork()
+/// and exec(). Without glibc's closefrom() it closes those below @p limit, the parent's
+/// getdtablesize(), one by one.
+void close_inherited_descriptors(int keep, [[maybe_unused]] int limit) {
+    for (int descriptor = STDERR_FILENO + 1; descriptor < keep; ++descriptor) {
+        ::close(descriptor);
+    }
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
+    ::closefrom(keep + 1);
+#else
+    for (int descriptor = keep + 1; descriptor < limit; ++descriptor) {
+        ::close(descriptor);
+    }
+#endif
+}
+
 /// Sets SIGPIPE to ignored once, unless the application chose a disposition of its own.
 void ignore_broken_pipe_signal() {
     static std::once_flag s_once;
@@ -309,6 +325,7 @@ Launched launch_process(const StdioProcessOptions& options, ProcessState& state)
     } else if (options.stderr_mode == StderrMode::eDiscard) {
         stderr_target = null_device.get();
     }
+    const int descriptor_limit = ::getdtablesize();
     // Signals stay blocked across fork() so that no handler of this process runs in the child. The
     // sigset calls are unqualified because macOS defines them as macros.
     sigset_t everything;
@@ -333,6 +350,9 @@ Launched launch_process(const StdioProcessOptions& options, ProcessState& state)
                               (stderr_target < 0 || ::dup2(stderr_target, STDERR_FILENO) >= 0) &&
                               (working_directory.empty() || ::chdir(working_directory.c_str()) == 0);
         if (prepared) {
+            // A descriptor of this process without close-on-exec, such as a listening socket,
+            // would stay open in the server; the report pipe closes at execve().
+            close_inherited_descriptors(report_write.get(), descriptor_limit);
             ::execve(program.c_str(), argv.data(), envp.data());
         }
         const int failure = errno;

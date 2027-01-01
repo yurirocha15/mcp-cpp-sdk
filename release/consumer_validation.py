@@ -13,8 +13,14 @@ _NEEDED_RE = re.compile(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]")
 _SDK_SONAME_RE = re.compile(r"libmcp-cpp-sdk\.so(?:\..+)?")
 
 
-def consumer_sources(version: SemVer) -> tuple[str, str]:
-    """Return one consumer project that exercises both installed linkages."""
+# The C consumers are a separate project that enables only C: in a project that also enables
+# C++, CMake links the C++ runtime into them and hides a C target that leaves it out.
+C_PROJECT = "c"
+C_CONSUMERS = ("c-shared-consumer", "c-static-consumer")
+
+
+def consumer_sources(version: SemVer) -> tuple[str, str, str, str]:
+    """Return the C++ consumer project and the C one, each linking both installed variants."""
 
     cmake = """cmake_minimum_required(VERSION 3.20)
 project(mcp_cpp_sdk_package_consumer LANGUAGES CXX)
@@ -27,6 +33,14 @@ foreach(consumer IN ITEMS shared-consumer static-consumer)
   target_compile_features(${consumer} PRIVATE cxx_std_20)
 endforeach()
 """
+    c_cmake = """cmake_minimum_required(VERSION 3.20)
+project(mcp_cpp_sdk_package_c_consumer LANGUAGES C)
+find_package(mcp-cpp-sdk CONFIG REQUIRED COMPONENTS shared static)
+add_executable(c-shared-consumer main.c)
+target_link_libraries(c-shared-consumer PRIVATE mcp::c_shared)
+add_executable(c-static-consumer main.c)
+target_link_libraries(c-static-consumer PRIVATE mcp::c_static)
+"""
     source = f"""#include <mcp/mcp.hpp>
 #include <string_view>
 
@@ -35,13 +49,20 @@ int main() {{
   return mcp::g_VERSION == expected && mcp::version() == expected ? 0 : 1;
 }}
 """
-    return cmake, source
+    c_source = f"""#include <mcp/c/mcp.h>
+#include <string.h>
+
+int main(void) {{
+  return strcmp(mcp_version(), \"{version}\") == 0 ? 0 : 1;
+}}
+"""
+    return cmake, source, c_cmake, c_source
 
 
 def write_consumer_project(
     directory: Path, version_text: str, *, replace: bool = False
 ) -> None:
-    """Write the canonical consumer project to a new or replaceable directory."""
+    """Write the canonical consumer projects to a new or replaceable directory."""
 
     version = SemVer.parse(version_text, stable_only=True)
     if directory.exists() or directory.is_symlink():
@@ -49,9 +70,12 @@ def write_consumer_project(
             raise ValidationError("consumer output directory is not safely replaceable")
         shutil.rmtree(directory)
     directory.mkdir(parents=True)
-    cmake, source = consumer_sources(version)
+    cmake, source, c_cmake, c_source = consumer_sources(version)
     (directory / "CMakeLists.txt").write_bytes(cmake.encode("utf-8"))
     (directory / "main.cpp").write_bytes(source.encode("utf-8"))
+    (directory / C_PROJECT).mkdir()
+    (directory / C_PROJECT / "CMakeLists.txt").write_bytes(c_cmake.encode("utf-8"))
+    (directory / C_PROJECT / "main.c").write_bytes(c_source.encode("utf-8"))
 
 
 def _needed_libraries(path: Path) -> tuple[str, ...]:

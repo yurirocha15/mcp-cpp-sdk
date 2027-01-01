@@ -33,8 +33,9 @@ endif()
 if(NOT "${MCP_CPP_SDK_GENERATOR_TOOLSET}" STREQUAL "")
   list(APPEND _configure_arguments -T "${MCP_CPP_SDK_GENERATOR_TOOLSET}")
 endif()
-foreach(variable IN ITEMS CMAKE_MAKE_PROGRAM CMAKE_CXX_COMPILER
-                          CMAKE_TOOLCHAIN_FILE CMAKE_BUILD_TYPE)
+foreach(variable IN
+        ITEMS CMAKE_MAKE_PROGRAM CMAKE_C_COMPILER CMAKE_CXX_COMPILER
+              CMAKE_TOOLCHAIN_FILE CMAKE_BUILD_TYPE)
   if(NOT "${MCP_CPP_SDK_${variable}}" STREQUAL "")
     list(APPEND _configure_arguments "-D${variable}=${MCP_CPP_SDK_${variable}}")
   endif()

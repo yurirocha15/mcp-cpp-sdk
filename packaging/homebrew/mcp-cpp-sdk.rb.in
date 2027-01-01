@@ -37,13 +37,31 @@ class McpCppSdk < Formula
       add_executable(static-consumer main.cpp)
       target_link_libraries(static-consumer PRIVATE mcp::sdk_static)
     CMAKE
+    # C gets its own project: one that enables C++ also links the C++ runtime into C programs.
+    (testpath/"c/CMakeLists.txt").write <<~CMAKE
+      cmake_minimum_required(VERSION 3.20)
+      project(mcp_cpp_sdk_c_consumer LANGUAGES C)
+      find_package(mcp-cpp-sdk CONFIG REQUIRED COMPONENTS shared static)
+      add_executable(c-shared-consumer main.c)
+      target_link_libraries(c-shared-consumer PRIVATE mcp::c_shared)
+      add_executable(c-static-consumer main.c)
+      target_link_libraries(c-static-consumer PRIVATE mcp::c_static)
+    CMAKE
     (testpath/"main.cpp").write <<~CPP
       #include <mcp/mcp.hpp>
       int main() { return mcp::version().empty() ? 1 : 0; }
     CPP
+    (testpath/"c/main.c").write <<~C
+      #include <mcp/c/mcp.h>
+      int main(void) { return mcp_version()[0] ? 0 : 1; }
+    C
     system "cmake", "-S", ".", "-B", "build", "-DCMAKE_PREFIX_PATH=#{prefix}"
     system "cmake", "--build", "build"
+    system "cmake", "-S", "c", "-B", "build-c", "-DCMAKE_PREFIX_PATH=#{prefix}"
+    system "cmake", "--build", "build-c"
     system "./build/shared-consumer"
     system "./build/static-consumer"
+    system "./build-c/c-shared-consumer"
+    system "./build-c/c-static-consumer"
   end
 end

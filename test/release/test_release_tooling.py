@@ -701,11 +701,14 @@ class TemplateTests(unittest.TestCase):
         )
         self.assertIn("-DCMAKE_SKIP_INSTALL_ALL_DEPENDENCY=ON", debian_rules)
         # No debug information: the packages ship stripped files and no debug symbol packages.
+        self.assertIn("export DEB_CFLAGS_MAINT_STRIP = -g\n", debian_rules)
         self.assertIn("export DEB_CXXFLAGS_MAINT_STRIP = -g\n", debian_rules)
-        self.assertIn("-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-DNDEBUG ", debian_rules)
+        self.assertIn(" -DCMAKE_C_FLAGS_RELWITHDEBINFO=-DNDEBUG ", debian_rules)
+        self.assertIn(" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-DNDEBUG ", debian_rules)
         rpm_spec = (packaging / "rpm/mcp-cpp-sdk.spec.in").read_text(encoding="utf-8")
         self.assertIn("%global optflags %{optflags} -g0\n", rpm_spec)
-        self.assertIn("-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-DNDEBUG\n", rpm_spec)
+        self.assertIn(" -DCMAKE_C_FLAGS_RELWITHDEBINFO=-DNDEBUG ", rpm_spec)
+        self.assertIn(" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-DNDEBUG\n", rpm_spec)
         self.assertEqual(
             (packaging / "debian/not-installed.in").read_text(encoding="utf-8"),
             "usr/share/licenses/mcp-cpp-sdk/LICENSE\n",
@@ -739,6 +742,7 @@ class TemplateTests(unittest.TestCase):
         )
         cmake_variables = {
             "CMAKE_BUILD_TYPE",
+            "CMAKE_C_FLAGS_RELWITHDEBINFO",
             "CMAKE_CXX_FLAGS_RELWITHDEBINFO",
             "CMAKE_SKIP_INSTALL_ALL_DEPENDENCY",
         }

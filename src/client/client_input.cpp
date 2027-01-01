@@ -85,6 +85,9 @@ Task<nlohmann::json> Client::Impl::answers_by(std::shared_ptr<Impl> state,
                                               std::chrono::steady_clock::time_point deadline,
                                               std::shared_ptr<const InputAnswerer> answerer) {
     auto outcome = std::make_shared<InputAnswers>(state->strand);
+    std::erase_if(state->session_waits, [](const auto& wait) { return wait.expired(); });
+    state->session_waits.emplace_back(
+        std::shared_ptr<boost::asio::steady_timer>(outcome, &outcome->wake));
     auto handlers = boost::asio::make_strand(state->strand.get_inner_executor());
     boost::asio::co_spawn(
         handlers, answer_input_requests(state, std::move(requests), limit, std::move(answerer)),
@@ -95,13 +98,17 @@ Task<nlohmann::json> Client::Impl::answers_by(std::shared_ptr<Impl> state,
                                        outcome->done = true;
                                        outcome->wake.cancel();
                                    }));
-    while (!outcome->done && std::chrono::steady_clock::now() < deadline) {
+    while (!outcome->done && !state->closed.load(std::memory_order_acquire) &&
+           std::chrono::steady_clock::now() < deadline) {
         outcome->wake.expires_at(deadline);
         boost::system::error_code ignored;
         co_await outcome->wake.async_wait(
             boost::asio::redirect_error(boost::asio::use_awaitable, ignored));
     }
     if (!outcome->done) {
+        if (state->closed.load(std::memory_order_acquire)) {
+            throw McpError(mcp::constants::jsonrpc::g_CONNECTION_CLOSED, "Client transport is closed");
+        }
         throw McpError(mcp::constants::jsonrpc::g_REQUEST_TIMEOUT, "Request timed out");
     }
     if (outcome->failure) {

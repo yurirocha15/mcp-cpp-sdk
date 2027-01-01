@@ -59,8 +59,10 @@ Task<nlohmann::json> Client::Impl::wait_for_task(std::shared_ptr<Impl> state, nl
             }
             if (!fresh->empty()) {
                 std::shared_ptr<const nlohmann::json> questions = std::move(fresh);
-                auto responses = co_await answer_input_requests(state, std::move(questions), limit,
-                                                                request_options.input_answerer);
+                auto strand = state->strand;
+                auto responses = co_await detail::spawn_awaitable(
+                    strand, answers_by(state, std::move(questions), limit, deadline,
+                                       request_options.input_answerer));
                 nlohmann::json update = {
                     {"taskId", params.at("taskId")},
                     {"inputResponses", std::move(responses)},

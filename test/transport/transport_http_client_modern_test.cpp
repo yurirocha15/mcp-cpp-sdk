@@ -2155,6 +2155,30 @@ TEST(HttpClientLegacy, ErrorStatusInsideASessionKeepsItsHttpStatus) {
     EXPECT_EQ(data_status, 404u);
 }
 
+// The server/discover of a pinned client has no fallback, so its failed POST is the failure of the
+// connect, as initialize's is for an automatic client.
+TEST(HttpClientPinned, AProbeRefusedWithAnErrorStatusFailsWithThatStatus) {
+    asio::io_context io;
+    RawServer raw(io, [](const Recorded&) { return status_reply(404); });
+    mcp::Client client(make_transport(io, raw.url()), io.get_executor(), modern_options());
+    std::optional<int> code;
+    std::optional<unsigned int> status;
+    std::string message;
+    run_guarded(io, raw, [&]() -> mcp::Task<void> {
+        try {
+            co_await client.connect("pinned", "1.0");
+        } catch (const mcp::McpError& failure) {
+            code = failure.code();
+            status = nested_http_status(failure);
+            message = failure.what();
+        }
+        client.close();
+    });
+    EXPECT_EQ(code, mcp::constants::jsonrpc::g_CONNECTION_CLOSED) << message;
+    EXPECT_EQ(status, 404u) << message;
+    EXPECT_EQ(raw.rpc_methods(), (std::vector<std::string>{"server/discover"}));
+}
+
 // A 2026-07-28 request answered 400, 404 or 405 with a JSON-RPC error fails with that error, even
 // when the body leaves out the request's id or the "jsonrpc" member. A body whose error is not a
 // JSON-RPC error object leaves the HTTP status as the failure.
@@ -2904,6 +2928,18 @@ TEST(HttpClientCustomHeaders, AuthorizationComesFromTheHeadersOrTheBearerProvide
     transport.set_bearer_token_provider(provider);
     EXPECT_THROW(transport.set_custom_headers(basic), std::invalid_argument);
     EXPECT_NO_THROW(transport.set_bearer_token_provider(provider));
+}
+
+TEST(HttpClientUrl, AUrlWithASpaceOrAControlCharacterIsRefused) {
+    asio::io_context io;
+    for (const std::string url :
+         {std::string("http://127.0.0.1:9/mcp HTTP/1.1\r\nX-Injected: yes"),
+          std::string("http://127.0.0.1:9/mcp?q=a b"), std::string("http://127.0.0.1:9/m\tcp"),
+          std::string("http://127.0.0.1:9/m\0cp", 23), std::string("http://127.0.0.1:9/mcp\x7f"),
+          std::string("http://exa\r\nmple.test/mcp")}) {
+        EXPECT_THROW(mcp::HttpClientTransport(io.get_executor(), url), std::invalid_argument) << url;
+    }
+    EXPECT_NO_THROW(mcp::HttpClientTransport(io.get_executor(), "http://127.0.0.1:9/a%20b?c=%0D%0A"));
 }
 
 }  // namespace transport_http_client_modern_test

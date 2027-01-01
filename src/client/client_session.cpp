@@ -296,12 +296,6 @@ void Client::Impl::request_close(const std::shared_ptr<Impl>& state, std::string
                                      });
         state->transport->close();
         state->incoming_requests_wake.cancel();
-        for (const auto& pause : state->poll_pauses) {
-            if (auto timer = pause.lock()) {
-                timer->cancel();
-            }
-        }
-        state->poll_pauses.clear();
     });
 }
 
@@ -471,8 +465,8 @@ Task<void> Client::Impl::pause_unless_cancelled(std::shared_ptr<Impl> state,
         co_return;
     }
     auto timer = std::make_shared<boost::asio::steady_timer>(state->strand, time);
-    std::erase_if(state->poll_pauses, [](const auto& pause) { return pause.expired(); });
-    state->poll_pauses.push_back(timer);
+    std::erase_if(state->session_waits, [](const auto& wait) { return wait.expired(); });
+    state->session_waits.push_back(timer);
     CancellationRegistration cancellation_registration;
     if (cancellation) {
         const auto& token_state = detail::CancellationAccess::state(*cancellation);
@@ -883,6 +877,12 @@ void Client::Impl::erase_pending_request(const std::shared_ptr<Impl>& state,
 
 void Client::Impl::fail_pending_requests(const std::shared_ptr<Impl>& state, const Error& error) {
     end_subscriptions(state, error);
+    for (const auto& wait : state->session_waits) {
+        if (auto timer = wait.lock()) {
+            timer->cancel();
+        }
+    }
+    state->session_waits.clear();
     std::scoped_lock lock(state->pending_requests_mutex);
     for (auto& [id, pending_request] : state->pending_requests) {
         static_cast<void>(id);

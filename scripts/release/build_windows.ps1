@@ -232,14 +232,18 @@ function Assert-InstalledConsumer {
     $consumerBuild = Join-Path $BuildRoot "consumer-$Linkage-build"
     $target = "mcp::sdk_$Linkage"
     $executableName = "mcp-cpp-sdk-$Linkage-consumer"
+    $cTarget = "mcp::c_$Linkage"
+    $cExecutableName = "mcp-cpp-sdk-$Linkage-c-consumer"
 
     $cmakeLists = @(
         'cmake_minimum_required(VERSION 3.25)',
-        "project($executableName LANGUAGES CXX)",
+        "project($executableName LANGUAGES C CXX)",
         'find_package(mcp-cpp-sdk CONFIG REQUIRED)',
         "add_executable($executableName main.cpp)",
         "target_link_libraries($executableName PRIVATE $target)",
         "target_compile_features($executableName PRIVATE cxx_std_20)",
+        "add_executable($cExecutableName main.c)",
+        "target_link_libraries($cExecutableName PRIVATE $cTarget)",
         ''
     ) -join "`n"
     $mainSource = @(
@@ -250,8 +254,17 @@ function Assert-InstalledConsumer {
         '}',
         ''
     ) -join "`n"
+    $cMainSource = @(
+        '#include <mcp/c/mcp.h>',
+        '',
+        'int main(void) {',
+        '    return mcp_version()[0] ? 0 : 1;',
+        '}',
+        ''
+    ) -join "`n"
     Write-Utf8File -Path (Join-Path $consumerSource 'CMakeLists.txt') -Content $cmakeLists
     Write-Utf8File -Path (Join-Path $consumerSource 'main.cpp') -Content $mainSource
+    Write-Utf8File -Path (Join-Path $consumerSource 'main.c') -Content $cMainSource
 
     Invoke-CheckedCommand -FilePath $CMakePath -Arguments @(
         '-S', $consumerSource,
@@ -270,17 +283,24 @@ function Assert-InstalledConsumer {
         '--parallel'
     ) -FailureMessage "Installed $Linkage consumer build failed"
 
-    $executable = Join-Path $consumerBuild "Release\$executableName.exe"
-    if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
-        throw "Installed $Linkage consumer executable is missing"
+    $executables = @(
+        (Join-Path $consumerBuild "Release\$executableName.exe"),
+        (Join-Path $consumerBuild "Release\$cExecutableName.exe")
+    )
+    foreach ($executable in $executables) {
+        if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+            throw "Installed $Linkage consumer executable is missing: $executable"
+        }
     }
 
     $originalPath = $env:PATH
     try {
         $env:PATH = "$(Join-Path $StageRoot 'bin');$originalPath"
-        Invoke-CheckedCommand `
-            -FilePath $executable `
-            -FailureMessage "Installed $Linkage consumer execution failed"
+        foreach ($executable in $executables) {
+            Invoke-CheckedCommand `
+                -FilePath $executable `
+                -FailureMessage "Installed $Linkage consumer execution failed: $executable"
+        }
     }
     finally {
         $env:PATH = $originalPath

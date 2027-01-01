@@ -31,7 +31,5 @@ class McpCppSdkTestPackage(ConanFile):
 
     def test(self):
         if can_run(self):
-            self.run(
-                os.path.join(self.cpp.build.bindirs[0], "mcp-cpp-sdk-test-package"),
-                env="conanrun",
-            )
+            for program in ("mcp-cpp-sdk-test-package", "mcp-cpp-sdk-test-package-c"):
+                self.run(os.path.join(self.cpp.build.bindirs[0], program), env="conanrun")

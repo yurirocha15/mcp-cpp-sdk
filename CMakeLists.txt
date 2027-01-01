@@ -31,7 +31,7 @@ string(CONCAT MCP_CPP_SDK_VERSION_CORE "${MCP_CPP_SDK_VERSION_MAJOR}."
 project(
   mcp-cpp-sdk
   VERSION "${MCP_CPP_SDK_VERSION_CORE}"
-  LANGUAGES CXX)
+  LANGUAGES C CXX)
 
 # Tests, examples and docs default ON only when this is the top-level project,
 # so a FetchContent or add_subdirectory consumer does not need GTest or Doxygen.
@@ -162,6 +162,7 @@ set(MCP_CPP_SDK_SOURCES
     src/client/skills.cpp
     src/server/server_stdio.cpp
     src/server/run_control.cpp
+    src/server/run_signals.cpp
     src/server/server_http.cpp
     src/server/server_tool.cpp
     src/server/apps.cpp
@@ -198,7 +199,15 @@ set(MCP_CPP_SDK_SOURCES
     src/transport/sse_legacy_client.cpp
     src/transport/sse_legacy_server.cpp
     src/transport/modern_exchange.cpp
-    src/transport/websocket.cpp)
+    src/transport/websocket.cpp
+    src/c/common.cpp
+    src/c/server.cpp
+    src/c/client.cpp)
+# mcp_version() returns it.
+set_source_files_properties(
+  src/c/common.cpp
+  PROPERTIES COMPILE_DEFINITIONS
+             "MCP_C_API_VERSION=\"${MCP_CPP_SDK_VERSION_FULL}\"")
 
 # The headers the library's sources share live in src/include and are never
 # installed. They share the mcp/ prefix with the public headers, so no path may
@@ -264,6 +273,42 @@ function(mcp_cpp_sdk_configure_library target)
   endif()
 endfunction()
 
+# The C API's sources call the program's callbacks, which have C linkage, inside
+# try blocks. Under /EHsc, CMake's default, MSVC assumes that functions declared
+# extern "C" never throw; /EHc- turns that assumption off.
+if(MSVC)
+  set(MCP_CPP_SDK_C_API_SOURCES ${MCP_CPP_SDK_SOURCES})
+  list(FILTER MCP_CPP_SDK_C_API_SOURCES INCLUDE REGEX "^src/c/")
+  set_source_files_properties(${MCP_CPP_SDK_C_API_SOURCES}
+                              PROPERTIES COMPILE_OPTIONS /EHc-)
+endif()
+
+# The C++ runtime that a C compiler leaves out of a link, such as stdc++ and m
+# with GCC: the C++ compiler's implicit link libraries that the C compiler does
+# not link.
+set(MCP_CPP_SDK_CXX_RUNTIME)
+foreach(library IN LISTS CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
+  if(NOT library IN_LIST CMAKE_C_IMPLICIT_LINK_LIBRARIES
+     AND NOT library IN_LIST MCP_CPP_SDK_CXX_RUNTIME)
+    list(APPEND MCP_CPP_SDK_CXX_RUNTIME "${library}")
+  endif()
+endforeach()
+
+# Adds mcp::c_${linkage}, the target of the C API: the library and what links
+# it, without its C++ usage requirements (C++20 and the dependencies' headers),
+# so that C programs and C++ programs of any standard can use it.
+function(mcp_cpp_sdk_add_c_target linkage definition)
+  set(target "mcp-cpp-sdk-c-${linkage}")
+  add_library(${target} INTERFACE)
+  target_include_directories(
+    ${target} INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+                        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+  target_compile_definitions(${target} INTERFACE ${definition})
+  target_link_libraries(${target} INTERFACE $<LINK_ONLY:mcp-cpp-sdk-${linkage}>)
+  set_target_properties(${target} PROPERTIES EXPORT_NAME c_${linkage})
+  add_library(mcp::c_${linkage} ALIAS ${target})
+endfunction()
+
 set(MCP_CPP_SDK_INSTALL_TARGETS)
 if(MCP_CPP_SDK_BUILD_SHARED)
   add_library(mcp-cpp-sdk-shared SHARED)
@@ -307,6 +352,7 @@ if(MCP_CPP_SDK_BUILD_SHARED)
   endif()
   add_library(mcp::sdk_shared ALIAS mcp-cpp-sdk-shared)
   list(APPEND MCP_CPP_SDK_INSTALL_TARGETS mcp-cpp-sdk-shared)
+  mcp_cpp_sdk_add_c_target(shared MCP_DLL)
 endif()
 
 if(MCP_CPP_SDK_BUILD_STATIC)
@@ -319,6 +365,9 @@ if(MCP_CPP_SDK_BUILD_STATIC)
                POSITION_INDEPENDENT_CODE "${MCP_CPP_SDK_STATIC_PIC}")
   add_library(mcp::sdk_static ALIAS mcp-cpp-sdk-static)
   list(APPEND MCP_CPP_SDK_INSTALL_TARGETS mcp-cpp-sdk-static)
+  mcp_cpp_sdk_add_c_target(static MCP_STATIC)
+  target_link_libraries(mcp-cpp-sdk-c-static
+                        INTERFACE ${MCP_CPP_SDK_CXX_RUNTIME})
 endif()
 
 add_library(mcp-cpp-sdk INTERFACE)
@@ -417,6 +466,7 @@ if(BUILD_TESTING)
         "-DMCP_CPP_SDK_GENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}"
         "-DMCP_CPP_SDK_GENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}"
         "-DMCP_CPP_SDK_CMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+        "-DMCP_CPP_SDK_CMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
         "-DMCP_CPP_SDK_CMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
         "-DMCP_CPP_SDK_CMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
         "-DMCP_CPP_SDK_CMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
@@ -442,6 +492,8 @@ if(BUILD_TESTING)
      AND NOT CMAKE_CROSSCOMPILING)
     set(MCP_CPP_SDK_PC_TEST_SOURCE
         "${CMAKE_CURRENT_SOURCE_DIR}/test_package/test_package.cpp")
+    set(MCP_CPP_SDK_PC_C_TEST_SOURCE
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_package/test_package.c")
     string(
       CONCAT MCP_CPP_SDK_PC_BOOST_INCLUDES "$<JOIN:"
              "$<TARGET_PROPERTY:Boost::headers,INTERFACE_INCLUDE_DIRECTORIES>"
@@ -460,6 +512,8 @@ if(BUILD_TESTING)
       COMMAND
         ${CMAKE_COMMAND} "-DMCP_CPP_SDK_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
         "-DMCP_CPP_SDK_TEST_SOURCE=${MCP_CPP_SDK_PC_TEST_SOURCE}"
+        "-DMCP_CPP_SDK_C_TEST_SOURCE=${MCP_CPP_SDK_PC_C_TEST_SOURCE}"
+        "-DMCP_CPP_SDK_C_COMPILER=${CMAKE_C_COMPILER}"
         "-DMCP_CPP_SDK_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
         "-DMCP_CPP_SDK_INSTALL_LIBDIR=${CMAKE_INSTALL_LIBDIR}"
         "-DMCP_CPP_SDK_BOOST_INCLUDE_DIRS=${MCP_CPP_SDK_PC_BOOST_INCLUDES}"
@@ -476,6 +530,9 @@ if(BUILD_TESTING)
       test/auth/auth_integration_test.cpp
       test/auth/auth_oauth_test.cpp
       test/auth/auth_token_endpoint_auth_test.cpp
+      test/c/c_api_common_test.cpp
+      test/c/c_api_server_test.cpp
+      test/c/c_api_client_test.cpp
       test/client/client_core_test.cpp
       test/client/client_endpoint_test.cpp
       test/client/client_listen_test.cpp
@@ -619,6 +676,26 @@ if(BUILD_TESTING)
   target_link_libraries(mcp-deprecation-headers PRIVATE mcp-cpp-sdk)
   mcp_cpp_sdk_deprecations_as_errors(mcp-deprecation-headers)
   add_dependencies(mcp-sdk-tests mcp-deprecation-headers)
+  # The C header through the C API's target alone, which carries no C++
+  # standard, with warnings as errors: as C99, and as C++98, for which MSVC uses
+  # its oldest standard, C++14.
+  add_library(mcp-c99-header OBJECT test/headers/c_header_c99.c)
+  set_target_properties(mcp-c99-header PROPERTIES C_STANDARD 99)
+  add_library(mcp-cxx98-header OBJECT test/headers/c_header_cxx98.cpp)
+  set_target_properties(mcp-cxx98-header PROPERTIES CXX_STANDARD 98)
+  foreach(probe IN ITEMS mcp-c99-header mcp-cxx98-header)
+    set_target_properties(${probe} PROPERTIES C_EXTENSIONS OFF CXX_EXTENSIONS
+                                                               OFF)
+    target_link_libraries(
+      ${probe} PRIVATE "mcp-cpp-sdk-c-${MCP_CPP_SDK_DEFAULT_LINKAGE}")
+    if(MSVC)
+      target_compile_options(${probe} PRIVATE /W4 /WX)
+    else()
+      target_compile_options(${probe} PRIVATE -Wall -Wextra -pedantic-errors
+                                              -Werror)
+    endif()
+    add_dependencies(mcp-sdk-tests ${probe})
+  endforeach()
   # A call to a deprecated function fails to compile with the attribute's
   # message, and compiles with MCP_DISABLE_DEPRECATION_ATTRIBUTES. The tests
   # build these targets; RESOURCE_LOCK serializes the builds of the tree.
@@ -859,7 +936,7 @@ endif()
 set(MCP_CPP_SDK_INSTALL_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/mcp-cpp-sdk")
 if(MCP_CPP_SDK_BUILD_SHARED)
   install(
-    TARGETS mcp-cpp-sdk-shared
+    TARGETS mcp-cpp-sdk-shared mcp-cpp-sdk-c-shared
     EXPORT mcp-cpp-sdk-shared-targets
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT Runtime
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
@@ -877,7 +954,7 @@ if(MCP_CPP_SDK_BUILD_SHARED)
 endif()
 if(MCP_CPP_SDK_BUILD_STATIC)
   install(
-    TARGETS mcp-cpp-sdk-static
+    TARGETS mcp-cpp-sdk-static mcp-cpp-sdk-c-static
     EXPORT mcp-cpp-sdk-static-targets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT StaticDevelopment
     INCLUDES
@@ -892,7 +969,8 @@ endif()
 install(
   DIRECTORY include/mcp
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-  COMPONENT Development)
+  COMPONENT Development
+  PATTERN .clang-tidy EXCLUDE)
 install(
   FILES "${MCP_CPP_SDK_GENERATED_INCLUDE_DIR}/mcp/core/version.hpp"
   DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/mcp/core"
@@ -921,7 +999,7 @@ set(MCP_CPP_SDK_PC_LIBS_PRIVATE "")
 mcp_cpp_sdk_pkgconfig_prefix_from_libdir(MCP_CPP_SDK_PC_PREFIX_FROM_PCFILE
                                          "${CMAKE_INSTALL_LIBDIR}")
 if(MCP_CPP_SDK_BUILD_SHARED)
-  set(MCP_CPP_SDK_PC_LIBRARY "mcp-cpp-sdk")
+  set(MCP_CPP_SDK_PC_LIBS "-lmcp-cpp-sdk")
   set(MCP_CPP_SDK_PC_DESCRIPTION "MCP C++ SDK (shared library)")
   set(MCP_CPP_SDK_PC_CFLAGS "-DMCP_DLL")
   configure_file(cmake/mcp-cpp-sdk.pc.in
@@ -935,7 +1013,11 @@ if(MCP_CPP_SDK_BUILD_SHARED)
     COMPONENT Development)
 endif()
 if(MCP_CPP_SDK_BUILD_STATIC)
-  set(MCP_CPP_SDK_PC_LIBRARY "mcp-cpp-sdk-static")
+  set(MCP_CPP_SDK_PC_LIBS "-lmcp-cpp-sdk-static")
+  # The C++ runtime, for a program linked by a C compiler.
+  foreach(library IN LISTS MCP_CPP_SDK_CXX_RUNTIME)
+    string(APPEND MCP_CPP_SDK_PC_LIBS " -l${library}")
+  endforeach()
   set(MCP_CPP_SDK_PC_DESCRIPTION "MCP C++ SDK (static library)")
   set(MCP_CPP_SDK_PC_CFLAGS "-DMCP_STATIC")
   configure_file(cmake/mcp-cpp-sdk.pc.in
@@ -966,6 +1048,20 @@ if(BUILD_EXAMPLES)
     add_executable(${example_target} examples/async/${example}.cpp)
     target_link_libraries(${example_target} PRIVATE mcp-cpp-sdk)
   endforeach()
+
+  # The C programs, linked as a C program links the installed SDK.
+  foreach(example IN ITEMS server client)
+    add_executable(example-c-${example} examples/c/${example}.c)
+    target_link_libraries(example-c-${example}
+                          PRIVATE "mcp::c_${MCP_CPP_SDK_DEFAULT_LINKAGE}")
+    if(ENABLE_SANITIZERS)
+      # The library's UndefinedBehaviorSanitizer checks need the sanitizer's C++
+      # runtime, which a C link leaves out.
+      set_target_properties(example-c-${example} PROPERTIES LINKER_LANGUAGE CXX)
+    endif()
+  endforeach()
+  # Launches the server that is built beside it.
+  add_dependencies(example-c-client example-c-server)
 
   add_executable(example-server-stdio examples/servers/stdio/server_stdio.cpp)
   target_link_libraries(example-server-stdio PRIVATE mcp-cpp-sdk)

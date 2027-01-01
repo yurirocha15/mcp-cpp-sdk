@@ -707,14 +707,15 @@ struct StdioTransport::Impl {
             pump->writing = false;
             auto waiter = std::move(pump->writing_waiter);
             pump->writing_waiter.reset();
-            if (pump->state && waiter) {
-                complete_write(pump->state, std::move(waiter), written);
-            }
             if (!written && pump->state) {
                 // The peer is no longer reading: nothing more can be answered, so the transport
                 // closes and the reader stops instead of starting work whose answers would be lost.
+                // Posted before the write's completion, so that its writer sees the transport closed.
                 boost::asio::post(pump->state->strand,
                                   [shared_state = pump->state] { close_state(shared_state); });
+            }
+            if (pump->state && waiter) {
+                complete_write(pump->state, std::move(waiter), written);
             }
             pump->wake.notify_all();
         }
@@ -827,12 +828,9 @@ struct StdioTransport::Impl {
             co_await waiter->signal.async_wait(
                 boost::asio::redirect_error(boost::asio::use_awaitable, error));
         }
-        if (shared_state->closed.load(std::memory_order_acquire) && !waiter->written) {
-            throw TransportError(TransportError::Kind::eClosed, "StdioTransport is closed");
-        }
+        // A write that fails closes the transport (see write_lines()).
         if (!waiter->written) {
-            throw TransportError(TransportError::Kind::eIo,
-                                 "StdioTransport failed to write to the output stream");
+            throw TransportError(TransportError::Kind::eClosed, "StdioTransport is closed");
         }
     }
 

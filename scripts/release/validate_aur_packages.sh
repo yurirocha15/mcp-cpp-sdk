@@ -66,6 +66,8 @@ python3 -I -S "${root}/scripts/run_release_tool.py" release.aur_validation consu
   --directory "${check}/consumer" --version "${version}"
 cmake -S "${check}/consumer" -B "${check}/consumer-build" -G Ninja
 cmake --build "${check}/consumer-build"
+cmake -S "${check}/consumer/c" -B "${check}/consumer-c-build" -G Ninja
+cmake --build "${check}/consumer-c-build"
 LC_ALL=C readelf --dynamic --wide "${check}/consumer-build/shared-consumer" >"${shared_readelf}"
 LC_ALL=C readelf --dynamic --wide "${check}/consumer-build/static-consumer" >"${static_readelf}"
 python3 -I -S "${root}/scripts/run_release_tool.py" release.aur_validation elf \
@@ -73,3 +75,5 @@ python3 -I -S "${root}/scripts/run_release_tool.py" release.aur_validation elf \
   --version "${version}"
 "${check}/consumer-build/shared-consumer"
 "${check}/consumer-build/static-consumer"
+"${check}/consumer-c-build/c-shared-consumer"
+"${check}/consumer-c-build/c-static-consumer"

@@ -36,10 +36,13 @@ struct HttpUrl {
     bool https{false};
 };
 
+/// Whether @p text holds a byte no URL holds: a space, a control character or DEL.
+bool holds_space_or_control(std::string_view text);
+
 /// Splits @p url, dropping its fragment.
 /// @param subject Names the transport in the error messages, such as "HttpClientTransport".
-/// @throws std::invalid_argument If the URL is malformed, carries credentials, or uses another
-///         scheme.
+/// @throws std::invalid_argument If the URL is malformed, holds a space or a control character,
+///         carries credentials, or uses another scheme.
 HttpUrl parse_http_url(const std::string& url, std::string_view subject);
 
 /// How a client reaches one server: directly or through a proxy, in plain text or over TLS.

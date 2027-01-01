@@ -72,12 +72,18 @@ def program_problems(snippets):
             if code_lines((REPO / name).read_text(encoding="utf-8")) not in blocks]
 
 
+def is_cpp_example(entry):
+    """Whether a compile command builds a C++ example; a C example's names the C compiler."""
+    path = entry["file"].replace("\\", "/")
+    return "/examples/" in path and path.endswith(".cpp")
+
+
 def has_example_entry(database):
     try:
         entries = json.loads(database.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    return any("/examples/" in item["file"].replace("\\", "/") for item in entries)
+    return any(is_cpp_example(item) for item in entries)
 
 
 def find_build_dir(explicit):
@@ -101,16 +107,13 @@ def compile_flags(build_dir):
         )
 
     entries = json.loads(database.read_text(encoding="utf-8"))
-    # Only an example's compile line will do. A snippet is consumer code, and the
+    # Only a C++ example's compile line will do. A snippet is consumer code, and the
     # library's own translation units are compiled with export-side macros that a
     # consumer must never see.
-    entry = next(
-        (item for item in entries if "/examples/" in item["file"].replace("\\", "/")),
-        None,
-    )
+    entry = next((item for item in entries if is_cpp_example(item)), None)
     if entry is None:
         raise RuntimeError(
-            f"{database} holds no compile command for an example, so no consumer-side "
+            f"{database} holds no compile command for a C++ example, so no consumer-side "
             f"flags are available. Build with examples first, "
             f"for example: python scripts/build.py --examples"
         )

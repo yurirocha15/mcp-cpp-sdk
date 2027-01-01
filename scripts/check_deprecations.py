@@ -3,7 +3,8 @@
 
 ``scripts/deprecation_registry.json`` lists the deprecated features: the rows of the
 specification's registry of deprecated features (``kind: "spec"``) and the SDK's own deprecations
-(``kind: "sdk"``). For each row it names the declarations that carry ``MCP_DEPRECATED``, the ones
+(``kind: "sdk"``). For each row it names the declarations that carry ``MCP_DEPRECATED`` (or
+``MCP_C_DEPRECATED`` in the C header), the ones
 that are reported at run time only, and the public identifiers that belong to the feature but stay
 unmarked, each with its reason. The check fails when:
 
@@ -39,7 +40,7 @@ TEST_SUFFIXES = {".cpp"}
 # A Doxygen comment is a ``/** */`` block or a run of consecutive ``///`` or ``//!`` lines.
 _DOC_COMMENT = re.compile(r"/\*\*(?s:.*?)\*/|(?:^[ \t]*//[/!].*(?:\n|\Z))+", re.MULTILINE)
 _TAG = re.compile(r"[@\\]deprecated\b")
-_MARKER = re.compile(r"\bMCP_DEPRECATED\s*\(")
+_MARKER = re.compile(r"\bMCP_(?:C_)?DEPRECATED\s*\(")
 _STANDARD_ATTRIBUTE = re.compile(r"\[\[\s*deprecated\b")
 _COMMENT_OR_STRING = re.compile(
     r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.DOTALL

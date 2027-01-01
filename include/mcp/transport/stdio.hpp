@@ -118,6 +118,8 @@ class MCP_API StdioTransport final : public ITransport {
      * @param message The message to write.
      * @throws std::invalid_argument If @p message contains a newline, which would split it on the
      *         wire.
+     * @throws TransportError TransportError::Kind::eClosed when the transport is closed. A write
+     *         that fails closes it, so it fails with eClosed too.
      */
     Task<void> write_message(std::string_view message) override;
 

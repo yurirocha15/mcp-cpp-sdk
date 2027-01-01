@@ -364,6 +364,19 @@ TEST_F(ServerHttpTest, RunHttpInvalidAddressThrows) {
     EXPECT_THROW(server_->run_http("not-a-valid-address", 18071), std::runtime_error);
 }
 
+TEST_F(ServerHttpTest, RunHttpOnAPortInUseThrows) {
+    mcp::Server first(mcp::Implementation{"first", "1.0"}, mcp::ServerCapabilities{});
+    std::atomic<bool> first_finished{false};
+    std::thread first_thread([&] {
+        first.run_http("127.0.0.1", 0);
+        first_finished = true;
+    });
+    const StopGuard first_guard(first, first_thread, first_finished);
+    const auto port = wait_for_port(first);
+
+    EXPECT_THROW(server_->run_http("127.0.0.1", port), mcp::TransportError);
+}
+
 TEST_F(ServerHttpTest, RunHttpShutdownOnSignal) {
     constexpr uint16_t port = 18072;
 
@@ -382,6 +395,72 @@ TEST_F(ServerHttpTest, RunHttpShutdownOnSignal) {
     mcp::detail::trigger_shutdown_signal();
 
     server_thread.join();
+}
+
+namespace {
+
+volatile std::sig_atomic_t g_handled_signal = 0;
+
+void program_handler(int number) { g_handled_signal = number; }
+
+/// Raises @p number and returns the number program_handler recorded, or 0 when another handler ran.
+int handled_signal(int number) {
+    g_handled_signal = 0;
+    static_cast<void>(std::raise(number));
+    return g_handled_signal;
+}
+
+}  // namespace
+
+TEST_F(ServerHttpTest, RunHttpRestoresTheSignalHandlersItReplaced) {
+    const auto previous_interrupt = std::signal(SIGINT, program_handler);
+    const auto previous_terminate = std::signal(SIGTERM, program_handler);
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0);
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    wait_for_port(*server_);
+
+    server_->stop();
+    server_thread.join();
+
+    EXPECT_EQ(handled_signal(SIGINT), SIGINT);
+    EXPECT_EQ(handled_signal(SIGTERM), SIGTERM);
+    static_cast<void>(std::signal(SIGINT, previous_interrupt));
+    static_cast<void>(std::signal(SIGTERM, previous_terminate));
+}
+
+// The run that replaced the program's handler may end first: the runs still going on keep
+// handling the signals, and the program's handler is back once the last one ends.
+TEST_F(ServerHttpTest, OverlappingRunsRestoreTheSignalHandlerWhenTheLastEnds) {
+    const auto previous_interrupt = std::signal(SIGINT, program_handler);
+    mcp::Server first(mcp::Implementation{"first", "1.0"}, mcp::ServerCapabilities{});
+    std::atomic<bool> first_finished{false};
+    std::thread first_thread([&] {
+        first.run_http("127.0.0.1", 0);
+        first_finished = true;
+    });
+    const StopGuard first_guard(first, first_thread, first_finished);
+    wait_for_port(first);
+    std::atomic<bool> finished{false};
+    std::thread server_thread([&] {
+        server_->run_http("127.0.0.1", 0);
+        finished = true;
+    });
+    const StopGuard guard(*server_, server_thread, finished);
+    wait_for_port(*server_);
+
+    first.stop();
+    first_thread.join();
+    mcp::detail::trigger_shutdown_signal();
+    ASSERT_TRUE(eventually([&] { return finished.load(); }))
+        << "the signal did not end the run still going on";
+    server_thread.join();
+
+    EXPECT_EQ(handled_signal(SIGINT), SIGINT);
+    static_cast<void>(std::signal(SIGINT, previous_interrupt));
 }
 
 // Each older-protocol client gets a session of its own, served with the one server's tools.

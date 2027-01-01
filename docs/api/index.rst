@@ -21,6 +21,7 @@ Overview
 * **mcp::RequestId** - JSON-RPC request identifier wrapper
 * **Protocol Types** - Request/response types for JSON-RPC messages
 * **mcp::auth** - OAuth 2.1 helpers, discovery client, token store, and authenticated transport wrapper
+* **<mcp/c/mcp.h>** - The C API, for C programs and C++ programs of any standard
 
 Core Classes
 ------------
@@ -157,6 +158,13 @@ RequestId
 .. doxygenstruct:: mcp::RequestId
    :members:
    :undoc-members:
+
+C API
+-----
+
+See :doc:`/guides/c-api` for how the functions fit together.
+
+.. doxygenfile:: mcp.h
 
 Complete Index
 --------------

@@ -767,6 +767,8 @@ struct Client::Impl {
 
     static void erase_pending_request(const std::shared_ptr<Impl>& state, const std::string& id_key);
 
+    /// Ends what waits on the session: the pending requests and subscriptions fail with @p error,
+    /// and the waits in session_waits end. Runs on the strand.
     static void fail_pending_requests(const std::shared_ptr<Impl>& state, const Error& error);
 
     /// The requests whose answer may be an input_required result.
@@ -790,8 +792,9 @@ struct Client::Impl {
         bool done{false};
     };
 
-    /// Runs the handlers beside the call on its strand, so @p deadline holds whatever they do. A
-    /// handler still running then cannot be stopped; what it returns is dropped.
+    /// Runs the handlers beside the call on its strand, so @p deadline and the end of the session
+    /// hold whatever they do. A handler still running then cannot be stopped; what it returns is
+    /// dropped.
     static Task<nlohmann::json> answers_by(std::shared_ptr<Impl> state,
                                            std::shared_ptr<const nlohmann::json> requests,
                                            std::size_t limit,
@@ -823,8 +826,9 @@ struct Client::Impl {
                                nlohmann::json params, RequestOptions request_options);
 
     /// Polls the task named by @p params (`{"taskId"}`) until it finishes and returns its final
-    /// `tasks/get` answer. The questions of an `input_required` task are answered once each with
-    /// the registered handlers. The task's `pollIntervalMs` paces the polls.
+    /// `tasks/get` answer. The questions of an `input_required` task are answered once each
+    /// through answers_by(), within ClientOptions::task_timeout. The task's `pollIntervalMs` paces
+    /// the polls.
     static Task<nlohmann::json> wait_for_task(std::shared_ptr<Impl> state, nlohmann::json params,
                                               RequestOptions request_options);
 
@@ -873,7 +877,7 @@ struct Client::Impl {
     static void end_subscriptions(const std::shared_ptr<Impl>& state, const Error& error);
 
     /// What the probe learned. `discover` is set for eDiscover and `error` for the error kinds; a
-    /// probe the transport failed has neither.
+    /// probe the transport failed to send has `write_failure` instead.
     struct ProbeOutcome {
         enum class Kind : std::uint8_t {
             eDiscover,     ///< A DiscoverResult: the server is modern.
@@ -885,6 +889,7 @@ struct Client::Impl {
         Kind kind{Kind::eOtherError};
         std::optional<DiscoverResult> discover;
         std::optional<Error> error;
+        std::exception_ptr write_failure;
     };
 
     /// The outcome of one initialize attempt; `error` is the server's refusal of it.
@@ -984,9 +989,10 @@ struct Client::Impl {
     /// Memory those requests take, as json_memory_cost() estimates it. Touched on the strand only.
     std::size_t incoming_request_bytes{0};
     boost::asio::steady_timer incoming_requests_wake{strand};
-    /// The pauses between the polls of the tasks being waited for, which closing ends. Touched on
+    /// The timers of the waits that end with the session: the pauses between the polls of the
+    /// tasks being waited for, and the waits for the answers to a server's questions. Touched on
     /// the strand only.
-    std::vector<std::weak_ptr<boost::asio::steady_timer>> poll_pauses;
+    std::vector<std::weak_ptr<boost::asio::steady_timer>> session_waits;
     ClientOptions options;
     /// See ClientOptions::on_deprecation; reporting from const members is no change of state.
     mutable detail::DeprecationReporter deprecations{options.on_deprecation};

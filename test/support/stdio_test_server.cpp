@@ -8,8 +8,8 @@
 //                       when it is 2, and exit
 //   grandchild <file>   start a helper process that never exits on its own, write its process id
 //                       to <file>, then serve until standard input ends (POSIX)
-// The tools report what the process sees (arguments, environment, working directory), write to
-// standard error, and end the process.
+// The tools report what the process sees (arguments, environment, working directory, open
+// descriptors), write to standard error, and end the process.
 
 #include <mcp/core/async.hpp>
 #include <mcp/mcp.hpp>
@@ -33,6 +33,7 @@
 #include <fcntl.h>
 #include <io.h>
 #else
+#include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
 #endif
@@ -180,12 +181,25 @@ void add_tools(mcp::Server& server, int argc, char** argv) {
             const auto answer = co_await ctx.elicit(*question);
             co_return json{{"answer", answer.content ? answer.content->value("v", json()) : json()}};
         });
+    server.add_tool<json, json>(
+        "refuse", "Answers with the JSON-RPC error whose code it is given", json{{"type", "object"}},
+        [](mcp::Context&, json args) -> mcp::Task<json> {
+            throw mcp::RequestError(args.value("code", 0), "refused", json{{"reason", "asked to"}});
+            co_return json::object();
+        });
     server.add_tool<json, json>("crash", "Ends the process at once", json{{"type", "object"}},
                                 [](mcp::Context&, json args) -> mcp::Task<json> {
                                     std::cout.flush();
                                     std::_Exit(args.value("status", 7));
                                     co_return json::object();
                                 });
+#if !defined(_WIN32)
+    server.add_tool<json, json>(
+        "descriptor", "Reports whether a file descriptor is open", json{{"type", "object"}},
+        [](mcp::Context&, json args) -> mcp::Task<json> {
+            co_return json{{"open", ::fcntl(args.value("fd", -1), F_GETFD) != -1}};
+        });
+#endif
 }
 
 void wait_forever() {

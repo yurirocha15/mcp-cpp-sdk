@@ -11,8 +11,8 @@
 
 namespace mcp::detail {
 
-/// Opens @p acceptor on @p host, an IP address, and @p port, with address reuse, and starts it
-/// listening.
+/// Opens @p acceptor on @p host, an IP address, and @p port, with address reuse outside Windows,
+/// and starts it listening.
 /// @throws TransportError When @p host is not an IP address or a step fails.
 inline void open_http_acceptor(boost::asio::ip::tcp::acceptor& acceptor, const std::string& host,
                                unsigned short port) {
@@ -29,11 +29,14 @@ inline void open_http_acceptor(boost::asio::ip::tcp::acceptor& acceptor, const s
                              "Failed to open HTTP acceptor: " + ec.message(), ec);
     }
 
+    // Not on Windows, where SO_REUSEADDR lets a socket bind a port that another socket is using.
+#ifndef _WIN32
     (void)acceptor.set_option(boost::asio::socket_base::reuse_address(true), ec);
     if (ec) {
         throw TransportError(TransportError::Kind::eConnect,
                              "Failed to set reuse_address: " + ec.message(), ec);
     }
+#endif
 
     (void)acceptor.bind(endpoint, ec);
     if (ec) {

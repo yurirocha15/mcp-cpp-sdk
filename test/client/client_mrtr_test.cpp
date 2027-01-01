@@ -13,11 +13,13 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <future>
 #include <istream>
 #include <mcp/core/constants.hpp>
 #include <memory>
@@ -1012,6 +1014,80 @@ TEST(ClientMrtr, RoundTripAgainstSdkServerStdio) {
 
     EXPECT_EQ(error, "");
     EXPECT_EQ(answer, (json{{"name", "octocat"}}));
+}
+
+namespace {
+
+/// A 2026-07-28 client of the asking server, whose elicitation handler answers only once released.
+class HeldAnswer {
+   public:
+    HeldAnswer()
+        : transports(mcp::make_memory_transport_pair(io.get_executor())),
+          server(make_asking_server()),
+          client(transports.first, io.get_executor(), modern_options()) {
+        client.on_elicitation([this](const mcp::ElicitRequestParams&) -> mcp::Task<mcp::ElicitResult> {
+            asked.set_value();
+            boost::system::error_code ignored;
+            co_await release.async_wait(
+                boost::asio::redirect_error(boost::asio::use_awaitable, ignored));
+            mcp::ElicitResult answer;
+            answer.action = mcp::ElicitAction::eDecline;
+            co_return answer;
+        });
+    }
+
+    /// Calls the tool, runs @p while_asked on another thread once the handler has the question, and
+    /// returns the code the call failed with, or 0 when it succeeded.
+    int failure_code(const std::function<void()>& while_asked) {
+        std::thread other([this, &while_asked] {
+            if (asked_future.wait_for(g_hang_guard) == std::future_status::ready) {
+                while_asked();
+            }
+        });
+        mcp_test::spawn_detached(io, server->run(transports.second, io.get_executor()));
+        int code = 0;
+        run_guarded(io, guard, fired, [&]() -> mcp::Task<void> {
+            try {
+                static_cast<void>(co_await ask_the_tool(client));
+            } catch (const mcp::McpError& error) {
+                code = error.code();
+            }
+            release.cancel();
+            transports.second->close();
+        });
+        other.join();
+        return code;
+    }
+
+    static mcp::ClientOptions modern_options() {
+        mcp::ClientOptions options;
+        options.protocol = mcp::ClientProtocol::pinned("2026-07-28");
+        return options;
+    }
+
+    boost::asio::io_context io;
+    boost::asio::steady_timer guard{io};
+    bool fired{false};
+    std::pair<std::shared_ptr<mcp::ITransport>, std::shared_ptr<mcp::ITransport>> transports;
+    std::unique_ptr<mcp::Server> server;
+    mcp::Client client;
+    boost::asio::steady_timer release{io, boost::asio::steady_timer::time_point::max()};
+    std::promise<void> asked;
+    std::future<void> asked_future{asked.get_future()};
+};
+
+}  // namespace
+
+TEST(ClientMrtr, CloseEndsACallWhoseQuestionIsBeingAnswered) {
+    HeldAnswer held;
+    EXPECT_EQ(held.failure_code([&held] { held.client.close(); }),
+              mcp::constants::jsonrpc::g_CONNECTION_CLOSED);
+}
+
+TEST(ClientMrtr, TheEndOfTheConnectionEndsACallWhoseQuestionIsBeingAnswered) {
+    HeldAnswer held;
+    EXPECT_EQ(held.failure_code([&held] { held.transports.second->close(); }),
+              mcp::constants::jsonrpc::g_CONNECTION_CLOSED);
 }
 
 }  // namespace client_mrtr_test

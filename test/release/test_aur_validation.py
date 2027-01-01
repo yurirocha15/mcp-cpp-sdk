@@ -29,6 +29,12 @@ class AurValidationTests(unittest.TestCase):
         self.assertIn('expected{\"0.2.0\"}', source)
         self.assertIn("mcp::version()", source)
         self.assertIn("mcp::g_VERSION", source)
+        c_cmake = (consumer / "c/CMakeLists.txt").read_text(encoding="utf-8")
+        c_source = (consumer / "c/main.c").read_text(encoding="utf-8")
+        self.assertIn("LANGUAGES C)\n", c_cmake)
+        self.assertIn("mcp::c_shared", c_cmake)
+        self.assertIn("mcp::c_static", c_cmake)
+        self.assertIn('strcmp(mcp_version(), "0.2.0")', c_source)
 
     def test_validates_exact_two_arch_package_outputs(self) -> None:
         package_directory = self.base / "packages"

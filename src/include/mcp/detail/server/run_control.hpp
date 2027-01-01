@@ -19,6 +19,12 @@
 #include <utility>
 #include <vector>
 
+namespace mcp {
+
+class Server;
+
+}  // namespace mcp
+
 namespace mcp::detail {
 
 /**
@@ -78,6 +84,18 @@ class RunControl : public std::enable_shared_from_this<RunControl> {
     void stop_all();
 
     /**
+     * @brief As stop_all(), and when no run is in progress, ends the next one as it registers.
+     *
+     * @details For a caller that has entered a run and cannot tell whether it has registered yet.
+     * The caller calls drop_pending_stop() once that run has returned, so that a stop no run took
+     * does not end a later one.
+     */
+    void stop_all_or_next();
+
+    /// Forgets the stop that stop_all_or_next() left for the next run.
+    void drop_pending_stop();
+
+    /**
      * @brief Runs the coroutine @p start makes on the loop of run_stdio() or run_http() and waits
      *        for it, rethrowing what it throws.
      *
@@ -105,7 +123,14 @@ class RunControl : public std::enable_shared_from_this<RunControl> {
     std::mutex mutex_;
     std::map<std::uint64_t, Run> runs_;
     std::uint64_t next_id_ = 0;
+    /// Set by stop_all_or_next() when no run was in progress; the next add() takes it.
+    bool stop_pending_ = false;
     std::atomic<std::uint16_t> port_{0};
+};
+
+/// Gives the library's own sources the RunControl of @p server, which is private to it.
+struct ServerRunAccess {
+    [[nodiscard]] static std::shared_ptr<RunControl> control(const Server& server);
 };
 
 /**

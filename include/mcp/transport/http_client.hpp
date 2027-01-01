@@ -77,8 +77,8 @@ class MCP_API HttpClientTransport final : public ITransport {
      * @param url Endpoint URL, `http://` or `https://` (e.g. `https://example.com/mcp`). An IPv6
      *        host is written in brackets.
      *
-     * @throws std::invalid_argument If the URL is malformed, carries credentials, or uses
-     *         another scheme.
+     * @throws std::invalid_argument If the URL is malformed, holds a space or a control
+     *         character, carries credentials, or uses another scheme.
      */
     HttpClientTransport(const Executor& executor, const std::string& url);
 

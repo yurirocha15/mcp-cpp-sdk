@@ -29,7 +29,6 @@
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cctype>
@@ -60,14 +59,6 @@ namespace {
 
 namespace client_constants = mcp::detail::constants::http_client;
 namespace sse_constants = mcp::detail::constants::sse_legacy;
-
-bool has_control_character(std::string_view text) {
-    return std::ranges::any_of(text, [](char symbol) {
-        const auto code = static_cast<unsigned char>(symbol);
-        return code <= sse_constants::g_LAST_SPACE_OR_CONTROL ||
-               code == sse_constants::g_DELETE_CHARACTER;
-    });
-}
 
 /// Whether @p message is a request of protocol revision 2026-07-28, which this transport cannot
 /// carry: server/discover, or a request whose `_meta` names a protocol version.
@@ -151,7 +142,7 @@ std::string resolve_message_target(std::string_view data, const detail::HttpUrl&
     if (reference.empty()) {
         refuse_endpoint("it is empty", data);
     }
-    if (has_control_character(reference)) {
+    if (detail::holds_space_or_control(reference)) {
         refuse_endpoint("it holds a control character or a space", data);
     }
     if (const auto fragment = reference.find('#'); fragment != std::string_view::npos) {
