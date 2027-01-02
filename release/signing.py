@@ -8,12 +8,11 @@ from pathlib import Path
 import re
 from typing import Sequence
 
-from .artifacts import build_sha256sums, write_atomic
+from .artifacts import build_sha256sums, parse_sha256sums, write_atomic
 from .model import ValidationError
 
 
 _ASSET_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,199}")
-_DIGEST_RE = re.compile(r"[0-9a-f]{64}")
 _EXCLUDED_FINAL_NAMES = frozenset({"RELEASE_NOTES.md", "SHA256SUMS", "SHA256SUMS.asc"})
 
 
@@ -30,25 +29,11 @@ def _regular_files(directory: Path) -> tuple[Path, ...]:
     return tuple(files)
 
 
-def _parse_checksums(path: Path) -> dict[str, str]:
+def _read_checksums(path: Path) -> dict[str, str]:
     try:
-        lines = path.read_text(encoding="ascii").splitlines()
+        return parse_sha256sums(path.read_text(encoding="ascii"))
     except UnicodeError as error:
         raise ValidationError(f"{path.name} is not ASCII") from error
-    records: dict[str, str] = {}
-    for line in lines:
-        digest, separator, name = line.partition("  ")
-        if (
-            not separator
-            or _DIGEST_RE.fullmatch(digest) is None
-            or _ASSET_NAME_RE.fullmatch(name) is None
-            or name in records
-        ):
-            raise ValidationError(f"{path.name} contains a malformed or duplicate record")
-        records[name] = digest
-    if not records:
-        raise ValidationError(f"{path.name} is empty")
-    return records
 
 
 def _verify_checksums(
@@ -57,7 +42,7 @@ def _verify_checksums(
     *,
     excluded_names: frozenset[str],
 ) -> None:
-    records = _parse_checksums(checksum_path)
+    records = _read_checksums(checksum_path)
     expected = {
         path.name
         for path in _regular_files(directory)

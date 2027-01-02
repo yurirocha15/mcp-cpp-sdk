@@ -24,7 +24,7 @@
   description: Maintainers welcome community help
 - name: P0
   color: b60205
-  description: Critical; resolve within 14 calendar days
+  description: Critical; see MAINTENANCE.md
 - name: P1
   color: d93f0b
   description: High priority and severe impact

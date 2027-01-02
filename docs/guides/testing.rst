@@ -139,8 +139,8 @@ Scripted tests verify a sequence of interactions between a client and a server. 
 
         // 2. Call a tool and verify the content.
         // Build the arguments into a named variable: an initializer list inside
-        // a co_await expression crashes GCC 12 and 13. See "Compiler Notes" in
-        // the README.
+        // a co_await expression crashes GCC 12 and 13. See "Known Issues" in
+        // the contributing guide.
         nlohmann::json echo_args{{"message", "test"}};
         auto result = co_await client->call_tool("echo", echo_args);
 

@@ -491,6 +491,18 @@ def build_sha256sums(paths: Iterable[Path]) -> bytes:
     return "".join(f"{records[name]}  {name}\n" for name in sorted(records)).encode()
 
 
+def parse_sha256sums(text: str) -> dict[str, str]:
+    records: dict[str, str] = {}
+    for line in text.splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]{0,199})", line)
+        if match is None or match.group(2) in records:
+            raise ValidationError("SHA256SUMS contains a malformed or duplicate record")
+        records[match.group(2)] = match.group(1)
+    if not records:
+        raise ValidationError("SHA256SUMS is empty")
+    return records
+
+
 def build_sboms(
     *, version: SemVer, files: Sequence[Path], root: Path, source_date_epoch: int, namespace_base: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:

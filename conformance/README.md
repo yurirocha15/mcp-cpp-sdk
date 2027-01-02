@@ -50,16 +50,6 @@ always have. `conformance/run_alpha.sh` starts the server with the variable set.
 MCP_CONFORMANCE_SKILLS=1 build/release/mcp-conformance-everything-server
 ```
 
-The requirement set of `2026-07-28` names no Skills scenario, so
-`conformance/run_alpha.sh` also runs the three `sep-2640-skills-*` server
-scenarios and the four `sep-2640-client-*` client scenarios one by one with
-`--force`. The conformance client lists the skills of the server, reads the
-first skill's `SKILL.md` (the SDK checks its size and digest), compares its
-frontmatter with the listed entry, and reads the supporting files only when
-every check holds. Their results are in `server/skills-results` and
-`client/skills-results` of the output directory, and the `Passed:` lines of
-their logs are in `summary.txt`.
-
 ## Alpha runner
 
 `conformance/run_alpha.sh` runs the alpha channel of the official runner
@@ -82,12 +72,12 @@ a new failure and on a stale entry. The exit status of the script is the runner'
 status, and `2` when the harness cannot start. `summary.txt` collects the totals
 the runner prints.
 
-`ci.yml` calls the `conformance-alpha.yml` workflow, which runs the script and
-uploads the results as the `mcp-conformance-alpha` artifact, so a failure fails
-the CI result like one of `run.sh`. `scripts/check_alpha_runner_guard.py` checks
-the lockfile, the exact pin, the `npm ci` install and both requirement sets.
-Alpha results are not tier evidence: that comes from `run.sh` and its pinned
-runner.
+The `conformance.yml` workflow builds the fixtures once, runs both scripts and
+uploads the results of this one as the `mcp-conformance-alpha` artifact. A
+failure of either script fails the CI result.
+`scripts/check_alpha_runner_guard.py` checks the lockfile, the exact pin, the
+`npm ci` install and both requirement sets. Alpha results are not tier evidence:
+that comes from `run.sh` and its pinned runner.
 
 The requirement set of `2026-07-28` names no Skills scenario, so `run_alpha.sh`
 also runs the three `sep-2640-skills-*` server scenarios and the four

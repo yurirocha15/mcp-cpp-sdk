@@ -64,12 +64,6 @@ not use it is listed as reported at run time only, with the reason. Every
 deprecation is listed under `Deprecated` in `CHANGELOG.md` with the release or
 protocol revision that may remove it.
 
-## Release evidence
+## Compatibility exceptions
 
-The release gate requires an updated `CHANGELOG.md`, passing platform and
-package-consumer CI, recorded supported MCP protocol revisions, and reviewed
-client/server conformance results. The current CI artifacts are regression
-evidence with limited retention, not an immutable release archive. Linking
-durable conformance evidence from every release becomes mandatory once release
-automation archives it. Any intentional compatibility exception is called out
-explicitly in the release notes.
+The release notes name any intentional exception to this policy.

@@ -4,6 +4,34 @@ A reproducible, end-to-end benchmark for MCP servers. The workload sends MCP
 requests over HTTP and exercises the same Redis and HTTP application operations
 for every comparable C++ SDK.
 
+## Highlights
+
+Release 0.5.0 at full load, with every server limited to 2 CPUs on the same
+machine ([all results](RESULTS.md)):
+
+- **The highest throughput of every SDK measured, in every session mode**: 16% to
+  18% more operations per second than the official Rust SDK, 3.5 to 5.4 times as
+  many as the Go SDK and 13 to 18 times as many as the Python SDK.
+- **The least memory of every SDK measured**: 9 to 14 MiB at the 95th percentile,
+  against 15 to 22 MiB for Rust, 17 to 18 MiB for Go and over 270 MiB for Python.
+- **A lower p99 latency than the official SDKs**: 3.8 to 4.6 ms, against 5.1 to
+  5.9 ms for Rust, 15 to 28 ms for Go and 79 to 132 ms for Python.
+- **Less CPU per operation than Rust**: 14% to 18% less.
+- **Fast without coroutines too**: in sync mode, with plain-function handlers, it
+  still serves 2% to 6% more operations per second than Rust.
+
+| Operations per second | This SDK | Rust SDK | Go SDK | Python SDK |
+|---|---:|---:|---:|---:|
+| Protocol `2026-07-28` | 26,454 | 22,470 | 5,078 | 1,970 |
+| Older protocol, stateless | 20,115 | 17,087 | 3,690 | 1,098 |
+| Older protocol, with sessions | 14,966 | 12,854 | 4,282 | not measured |
+
+The sync mode line aside, these are the figures of the build with
+[coroutine handlers](#coroutine-workload). The [full results](RESULTS.md) cover
+every build, a fixed moderate load and the other C++ SDKs.
+
+## Origin
+
 The application workload is based on
 [TM Dev Lab v2](https://github.com/thiagomendes/benchmark-mcp-servers-v2), pinned
 to commit `8a9a5f8ef505f46b6079072ef4603304ca672e33`. That repository supplies the API
@@ -58,33 +86,30 @@ cd benchmark
 ./run.sh ours-comparable-stateful ours-sync-stateful
 ```
 
-The publishable C++ comparison uses the production defaults: three measured
-runs per SDK, 50 virtual users, and five minutes of constant load per measured
-run. Environment variables exposed by `run.sh` may shorten a local smoke test,
-but results from a shortened profile must not be published as benchmark data.
-Only one `run.sh` invocation may use the host at a time. An exclusive lock in
-`/tmp` rejects overlapping runs across worktrees before they can share the
-fixed containers or ports.
+The default C++ comparison measures each SDK in three runs, each with 50 virtual
+users and five minutes of constant load. Environment variables that `run.sh`
+reads can shorten a local smoke test, whose results do not compare with
+[RESULTS.md](RESULTS.md). Only one `run.sh` may use the host at a time: an
+exclusive lock in `/tmp` rejects a second one, from any checkout, before the two
+can share the fixed containers or ports.
 
 The result-directory suffix and `run_manifest.json` identify the effective
 profile:
 
-| Invocation | Result profile | Publication status |
+| Invocation | Result profile | What the results are good for |
 |---|---|---|
-| `./run.sh cpp-sdks` with exact defaults | `production` | Publishable candidate after every gate passes |
-| `./run.sh baseline` with exact defaults | `baseline-diagnostic` | Diagnostic only; never an equal-work ranking |
-| `./run.sh full` with exact defaults | `production-full` | Publishable candidate after every gate passes; the pause per iteration caps the offered load at 4,000 operations per second |
-| `BENCHMARK_LOAD_MODEL=capacity ./run.sh full` with exact defaults | `capacity-full` | Publishable candidate after every gate passes; the target's CPU limit sets each cell's throughput |
-| Any parameter override or other server selection | `smoke` | Harness validation only |
-| `BENCHMARK_LOAD_MODEL=capacity` with any parameter override or other server selection | `capacity-smoke` | Harness validation only |
+| `./run.sh cpp-sdks` with exact defaults | `production` | Comparing the C++ SDKs, once every gate passes |
+| `./run.sh baseline` with exact defaults | `baseline-diagnostic` | Diagnosis only; the servers do not do equal work |
+| `./run.sh full` with exact defaults | `production-full` | Comparing all servers, once every gate passes; the pause per iteration caps the offered load at 4,000 operations per second |
+| `BENCHMARK_LOAD_MODEL=capacity ./run.sh full` with exact defaults | `capacity-full` | Comparing all servers, once every gate passes; the target's CPU limit sets each cell's throughput |
+| Any parameter override or other server selection | `smoke` | Checking that the harness works |
+| `BENCHMARK_LOAD_MODEL=capacity` with any parameter override or other server selection | `capacity-smoke` | Checking that the harness works |
 
-`publishable_candidate` remains false while a run is in progress and after any
-failure. It becomes true only when a run of the `production`, `production-full`
-or `capacity-full` profile reaches `status: "complete"`; consumers must require
-both fields and check `failed_cells`, since a capacity run whose only failures
-are cell failures still ends `complete` with exit 0. Generated result
-directories are ignored by default so retaining or publishing an audited bundle
-requires an explicit action.
+In `run_manifest.json`, `publishable_candidate` becomes true when a run of the
+`production`, `production-full` or `capacity-full` profile reaches
+`status: "complete"`. A script that reads a result must check both fields and
+`failed_cells`, since a capacity run whose only failures are cell failures still
+ends `complete` with exit 0. Git ignores the result directories.
 
 ## Comparable C++ scope
 
@@ -389,8 +414,7 @@ keeps 2 CPUs and 2 GiB. The model is fixed per run: `BENCHMARK_THINK_TIME` and t
 limits above are not read from the environment by `run.sh`. A capacity run is
 labeled `capacity-full` when it selects `full` with the production round and
 duration settings and `capacity-smoke` otherwise; it is never labeled `production`
-or `production-full`. A complete `capacity-full` run is a publishable candidate and
-`capacity-smoke` is harness validation only. Beside the server's two CPUs and
+or `production-full`. Beside the server's two CPUs and
 their idle hardware threads, the preflight requires as many CPUs as the shared
 containers' limits add up to: 7 for the paced model and 17 for the capacity
 model.
@@ -420,7 +444,7 @@ frozen so the aggregate stays monotonic and the retirement is recorded in the
 collector audit. Interfaces created after the baseline are not adopted, and a
 counter reset on an interface that remains present still invalidates collection.
 
-## Corrected run procedure
+## Run procedure
 
 The C++ SDK comparison follows this sequence:
 

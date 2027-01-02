@@ -530,7 +530,6 @@ jobs:
         PYTHONPATH=scripts python3 -m unittest -v \
           scripts.test_release_dispatch_contract \
           scripts.test_release_workflow_policy \
-          scripts.test_check_json_matrix \
           scripts.test_check_readme_snippets \
           scripts.test_ci_changes \
           scripts.test_ir_gate
@@ -703,7 +702,7 @@ jobs:
       run: python3 -I scripts/package_build.py build "$ROUTE_ID" --core core --output out
 
   homebrew-package:
-    # Audits, builds, tests and consumes the release formula on the release's four Homebrew
+    # Audits, builds, tests and consumes the release formula on the release's Homebrew
     # runners, with the script and timeout the release workflow uses.
     name: Homebrew package (${{ matrix.bottle_tag }})
     needs: [changes, package-core]
@@ -917,19 +916,12 @@ jobs:
         exit "$status"
 
   conformance:
-    # The pinned conformance suites (conformance.yml), called so that a failure fails the CI result.
+    # The pinned conformance suites and the alpha runner (conformance.yml), called so that a failure
+    # fails the CI result.
     name: Conformance
     needs: changes
     if: needs.changes.outputs.conformance == 'true'
     uses: ./.github/workflows/conformance.yml
-
-  conformance-alpha:
-    # The alpha runner over the requirement sets of 2026-07-28 and 2025-11-25
-    # (conformance-alpha.yml), called here for the same reason.
-    name: Conformance, alpha runner
-    needs: changes
-    if: needs.changes.outputs.conformance == 'true'
-    uses: ./.github/workflows/conformance-alpha.yml
 
   conformance-guards:
     # The repository guard scripts (conformance-guards.yml), called here for the same reason.
@@ -972,7 +964,6 @@ jobs:
       - windows-package
       - performance
       - conformance
-      - conformance-alpha
       - conformance-guards
       - docs
     runs-on: ubuntu-slim

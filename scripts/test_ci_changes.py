@@ -134,9 +134,7 @@ class ClassifierTests(unittest.TestCase):
                             {"conformance", "conformance_guards"}),
                            ("conformance/runner-alpha/package.json",
                             {"conformance", "conformance_guards"}),
-                           ("conformance/expected-failures-alpha.yml", {"conformance", "conformance_guards"}),
-                           (".github/workflows/conformance-alpha.yml",
-                            {"release", "conformance", "conformance_guards"})):
+                           ("conformance/expected-failures-alpha.yml", {"conformance", "conformance_guards"})):
             for event in ("pull_request", "push"):
                 with self.subTest(path=path, event=event):
                     self.assertEqual(self.jobs_for_change(path, event), jobs)

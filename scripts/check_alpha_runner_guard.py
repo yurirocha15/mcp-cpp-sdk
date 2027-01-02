@@ -12,7 +12,7 @@ over the requirement sets of 2026-07-28 and 2025-11-25:
         that same version, and ``conformance/run_alpha.sh`` must read the pin, run the runner
         from the install (no ``npx``), run both requirement sets and pass the baseline
         ``conformance/expected-failures-alpha.yml`` with ``--expected-failures``.
-  (iii) the alpha workflow must install the runner with ``npm ci --ignore-scripts`` into
+  (iii) the conformance workflow must install the runner with ``npm ci --ignore-scripts`` into
         ``conformance/runner-alpha``.
 """
 
@@ -38,7 +38,7 @@ ALPHA_REQUIREMENT_SETS = ("2026-07-28", "2025-11-25")
 
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
-ALPHA_WORKFLOW_PATH = WORKFLOWS_DIR / "conformance-alpha.yml"
+WORKFLOW_PATH = WORKFLOWS_DIR / "conformance.yml"
 
 class GuardError(RuntimeError):
     """Raised when a conformance runner is not installed from its pin."""
@@ -140,7 +140,7 @@ def check_alpha_harness(
         raise GuardError(f"{baseline} does not exist")
 
 
-def check_alpha_install_step(workflow: Path = ALPHA_WORKFLOW_PATH) -> None:
+def check_alpha_install_step(workflow: Path = WORKFLOW_PATH) -> None:
     if not workflow.is_file():
         raise GuardError(f"{workflow} does not exist")
     text = workflow.read_text(encoding="utf-8")

@@ -1,4 +1,4 @@
-name: MCP conformance regression baseline
+name: MCP conformance
 
 on:
   # ci.yml calls this workflow when a file it reads changed (scripts/ci_changes.py), so a failure
@@ -13,8 +13,8 @@ permissions:
 # here would equal ci.yml's own and queue or cancel this run behind it.
 
 jobs:
-  conformance-2025-11-25:
-    name: Pinned client/server baseline (2025-11-25)
+  conformance:
+    name: Pinned and alpha runners
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
@@ -33,7 +33,9 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: conformance/runner/package-lock.json
+          cache-dependency-path: |
+            conformance/runner/package-lock.json
+            conformance/runner-alpha/package-lock.json
 
       - name: Set up ccache
         uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2.28
@@ -58,16 +60,35 @@ jobs:
         run: python3 scripts/init.py
 
       - name: Build conformance fixtures
+        id: build
         run: python3 scripts/build.py --conformance --jobs "$(nproc)"
 
-      - name: Install locked official runner
-        run: npm ci --ignore-scripts --prefix conformance/runner
+      - name: Install the locked runners
+        run: |
+          npm ci --ignore-scripts --prefix conformance/runner
+          npm ci --ignore-scripts --prefix conformance/runner-alpha
 
       - name: Test the pending-suite check
         run: PYTHONPATH=conformance python3 -m unittest -v test_check_pending_sse
 
-      - name: Run pinned regression suites
+      - name: Run pinned regression suites (2025-11-25)
         run: bash conformance/run.sh build/release build/conformance-results
+
+      - name: Run the alpha runner (requirement sets 2026-07-28 and 2025-11-25)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash conformance/run_alpha.sh build/release build/conformance-results-alpha
+
+      - name: Report the alpha totals
+        if: always()
+        run: |
+          if [ -f build/conformance-results-alpha/summary.txt ]; then
+            {
+              echo '### Alpha runner, requirement sets 2026-07-28 and 2025-11-25'
+              echo '```'
+              cat build/conformance-results-alpha/summary.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload conformance evidence
         if: always()
@@ -76,6 +97,15 @@ jobs:
           name: mcp-conformance-2025-11-25
           path: build/conformance-results
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload alpha results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mcp-conformance-alpha
+          path: build/conformance-results-alpha
+          if-no-files-found: ignore
           retention-days: 30
 
       - name: Drop Conan build trees before saving the cache

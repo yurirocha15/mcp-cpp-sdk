@@ -45,7 +45,9 @@ jobs:
           sudo apt-get install -y doxygen
           python3 scripts/init.py --docs
       - name: Check the feature matrix
-        run: python3 scripts/check_feature_matrix.py
+        run: |
+          python3 scripts/check_feature_matrix.py
+          python3 -m unittest scripts.test_check_feature_matrix
       - name: Build Doxygen and Sphinx documentation
         run: python3 scripts/build.py --docs --jobs "$(nproc)"
       - name: Save Conan packages

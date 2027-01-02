@@ -279,7 +279,7 @@ class MCP_API Client {
      * @details As call_tool() above. Null arguments, which `{}` makes, are sent as an empty object.
      * Build other arguments in a variable before the co_await, such as
      * `nlohmann::json arguments{{"a", 1}, {"b", 2}}; co_await client.call_tool("add", arguments);`:
-     * GCC 12 and 13 crash on a braced list inside a co_await (see the README's compiler notes).
+     * GCC 12 and 13 crash on a braced list inside a co_await (docs/contributing.rst "Known Issues").
      */
     Task<CallToolResult> call_tool(const std::string& name, const nlohmann::json& arguments,
                                    const RequestOptions& request_options = {});
