@@ -4,6 +4,34 @@ A reproducible, end-to-end benchmark for MCP servers. The workload sends MCP
 requests over HTTP and exercises the same Redis and HTTP application operations
 for every comparable C++ SDK.
 
+## Highlights
+
+Release 0.5.0 at full load, with every server limited to 2 CPUs on the same
+machine ([all results](RESULTS.md)):
+
+- **The highest throughput of every SDK measured, in every session mode**: 16% to
+  18% more operations per second than the official Rust SDK, 3.5 to 5.4 times as
+  many as the Go SDK and 13 to 18 times as many as the Python SDK.
+- **The least memory of every SDK measured**: 9 to 14 MiB at the 95th percentile,
+  against 15 to 22 MiB for Rust, 17 to 18 MiB for Go and over 270 MiB for Python.
+- **A lower p99 latency than the official SDKs**: 3.8 to 4.6 ms, against 5.1 to
+  5.9 ms for Rust, 15 to 28 ms for Go and 79 to 132 ms for Python.
+- **Less CPU per operation than Rust**: 14% to 18% less.
+- **Fast without coroutines too**: in sync mode, with plain-function handlers, it
+  still serves 2% to 6% more operations per second than Rust.
+
+| Operations per second | This SDK | Rust SDK | Go SDK | Python SDK |
+|---|---:|---:|---:|---:|
+| Protocol `2026-07-28` | 26,454 | 22,470 | 5,078 | 1,970 |
+| Older protocol, stateless | 20,115 | 17,087 | 3,690 | 1,098 |
+| Older protocol, with sessions | 14,966 | 12,854 | 4,282 | not measured |
+
+The sync mode line aside, these are the figures of the build with
+[coroutine handlers](#coroutine-workload). The [full results](RESULTS.md) cover
+every build, a fixed moderate load and the other C++ SDKs.
+
+## Origin
+
 The application workload is based on
 [TM Dev Lab v2](https://github.com/thiagomendes/benchmark-mcp-servers-v2), pinned
 to commit `8a9a5f8ef505f46b6079072ef4603304ca672e33`. That repository supplies the API
