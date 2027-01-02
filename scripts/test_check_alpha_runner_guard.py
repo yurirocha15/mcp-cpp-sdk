@@ -103,7 +103,7 @@ class AlphaInstallTest(unittest.TestCase):
         self.lockfile = self.root / "package-lock.json"
         self.run_sh = self.root / "run_alpha.sh"
         self.baseline = self.root / "expected-failures-alpha.yml"
-        self.workflow = self.root / "conformance-alpha.yml"
+        self.workflow = self.root / "conformance.yml"
         self.run_sh.write_text(ALPHA_RUN_SH_TEXT, encoding="utf-8")
         self.baseline.write_text("client: []\nserver: []\n", encoding="utf-8")
         self.workflow.write_text(workflow(ALPHA_JOB_TEXT + ALPHA_INSTALL_STEP), encoding="utf-8")

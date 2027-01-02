@@ -257,15 +257,15 @@ Which CI Jobs Run
 Each job of ``.github/workflows/ci.yml`` runs only when a file it reads changed;
 ``scripts/ci_changes.py`` lists those files per job. A skipped job passes, and
 the ``CI result`` check, the one check ``main`` requires, fails when any job that
-ran fails. Besides the build, lint and package jobs, the CI workflow calls four
+ran fails. Besides the build, lint and package jobs, the CI workflow calls three
 reusable workflows, so a failure in one of them blocks a merge:
 
 * ``conformance.yml`` runs the pinned official conformance runner against the
   conformance fixtures (``npm ci --ignore-scripts --prefix conformance/runner``,
   then ``bash conformance/run.sh``). The runner version and its dependencies
-  come from ``conformance/runner/package-lock.json``.
-* ``conformance-alpha.yml`` runs the alpha channel of the runner, installed
-  from ``conformance/runner-alpha/package-lock.json``, for the requirement sets
+  come from ``conformance/runner/package-lock.json``. It then runs the alpha
+  channel of the runner (``bash conformance/run_alpha.sh``), installed from
+  ``conformance/runner-alpha/package-lock.json``, for the requirement sets
   ``2026-07-28`` and ``2025-11-25`` against
   ``conformance/expected-failures-alpha.yml``.
 * ``conformance-guards.yml`` runs the repository guard scripts and their tests.

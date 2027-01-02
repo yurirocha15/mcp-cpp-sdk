@@ -31,84 +31,22 @@ PORT="${MCP_CONFORMANCE_ALPHA_PORT:-3002}"
 SERVER_TIMEOUT="${MCP_CONFORMANCE_SERVER_TIMEOUT:-15m}"
 CLIENT_TIMEOUT="${MCP_CONFORMANCE_CLIENT_TIMEOUT:-10m}"
 
-if [[ ! -x "$RUNNER" ]]; then
-    echo "Alpha conformance runner is not installed; run: npm ci --ignore-scripts --prefix conformance/runner-alpha" >&2
-    exit 2
-fi
-runner_version="$("$RUNNER" --version)"
-expected_version="$(python3 -c '
-import json, sys
-print(json.load(open(sys.argv[1]))["dependencies"]["@modelcontextprotocol/conformance"])
-' "$SCRIPT_DIR/runner-alpha/package.json")"
-if [[ "$runner_version" != "$expected_version" ]]; then
-    echo "Unexpected alpha conformance runner version: $runner_version (expected $expected_version)" >&2
-    exit 2
-fi
-if [[ ! -x "$SERVER" || ! -x "$CLIENT" ]]; then
-    echo "Conformance fixtures are missing at $BUILD_DIR/conformance;" \
-         "this harness runs against the already-built fixtures and does NOT rebuild them." >&2
-    echo "Build them first with: python3 scripts/build.py --conformance" >&2
-    exit 2
-fi
-if [[ -d "$OUTPUT_DIR" ]] && [[ -n "$(find "$OUTPUT_DIR" -mindepth 1 -print -quit)" ]]; then
-    echo "Alpha conformance output directory must be empty: $OUTPUT_DIR" >&2
-    exit 2
-fi
+# shellcheck source=conformance/lib.sh
+source "$SCRIPT_DIR/lib.sh"
+require_runner "$RUNNER" "$SCRIPT_DIR/runner-alpha/package.json"
+require_fixtures
+require_empty_output_dir
 
 mkdir -p "$OUTPUT_DIR"
 
-revision="unknown"
-if revision_value="$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null)"; then
-    revision="$revision_value"
-fi
-dirty="unknown"
-if status_output="$(git -C "$PROJECT_DIR" status --porcelain 2>/dev/null)"; then
-    if [[ -n "$status_output" ]]; then
-        dirty="true"
-    else
-        dirty="false"
-    fi
-fi
 {
     echo "# NEVER TIER EVIDENCE"
     echo "runner=@modelcontextprotocol/conformance@$runner_version"
     echo "requirement_sets=${REQUIREMENT_SETS[*]}"
-    echo "source_revision=$revision"
-    echo "source_tree_dirty=$dirty"
-    echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    print_source_metadata
 } >"$OUTPUT_DIR/metadata.txt"
 
-server_pid=""
-stop_server() {
-    if [[ -n "$server_pid" ]] && kill -0 "$server_pid" 2>/dev/null; then
-        kill "$server_pid" 2>/dev/null || true
-        wait "$server_pid" 2>/dev/null || true
-    fi
-    server_pid=""
-}
 trap stop_server EXIT
-
-# Starts a fresh fixture server and waits until it answers. The Skills fixtures are served only
-# when the second argument is non-empty, the switch conformance/everything_server.cpp reads.
-start_server() {
-    local set_dir="$1" skills="$2"
-    MCP_CONFORMANCE_SKILLS="$skills" "$SERVER" "$PORT" \
-        >"$set_dir/server/stdout.txt" 2>"$set_dir/server/stderr.txt" &
-    server_pid=$!
-    for _ in {1..100}; do
-        if ! kill -0 "$server_pid" 2>/dev/null; then
-            echo "Conformance server exited before becoming ready" >&2
-            return 1
-        fi
-        if curl --silent --show-error --connect-timeout 1 --max-time 1 --output /dev/null \
-            "http://127.0.0.1:$PORT/mcp"; then
-            return 0
-        fi
-        sleep 0.1
-    done
-    echo "Conformance server did not become ready" >&2
-    return 1
-}
 
 overall_status=0
 note_status() {
@@ -124,7 +62,8 @@ for set in "${REQUIREMENT_SETS[@]}"; do
     if [[ "$set" == "2026-07-28" ]]; then
         skills=1
     fi
-    start_server "$set_dir" "$skills" || exit 2
+    # conformance/everything_server.cpp serves the Skills fixtures when this is non-empty.
+    MCP_CONFORMANCE_SKILLS="$skills" start_server "$set_dir/server" || exit 2
 
     set +e
     timeout --signal=INT --kill-after=10s "$SERVER_TIMEOUT" "$RUNNER" server \
