@@ -21,6 +21,8 @@ Versioning; a `0.x` version is a stable release unless its version has an
 
 ### Fixed
 
+- With Boost 1.93, `Server::run_http()` runs the handlers still queued at
+  shutdown before it returns.
 - `Server::run_stdio()` and `run_http()` put back the program's `SIGINT` and
   `SIGTERM` handlers when they return, instead of leaving the default ones.
 - `Client::close()` and the end of the connection fail a 2026-07-28 call at once

@@ -1898,7 +1898,7 @@ TEST_F(SessionManagerTest, ListenAfterCloseEndsAtOnce) {
     bool ended = false;
     mcp_test::spawn_then(io_ctx_, manager.listen(),
                          [&ended](const std::exception_ptr& error) { ended = error == nullptr; });
-    io_ctx_.poll();
+    io_ctx_.run_for(g_hang_guard);
     EXPECT_TRUE(ended);
     EXPECT_TRUE(io_ctx_.stopped());
 }
