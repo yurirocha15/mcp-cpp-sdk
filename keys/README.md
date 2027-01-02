@@ -1,12 +1,6 @@
-# Release verification material
+# Release signing key
 
-Published releases use `release-signing-key.asc` as their canonical OpenPGP
-verification key. The file contains only the release primary public key and
-the active public tag/artifact signing subkeys.
-
-Private keys, passphrases, revocation certificates, recovery material, tokens,
-and exported secret-key packets must never be committed here or anywhere else
-in the repository.
-
-The release workflow verifies its configured public fingerprints against this
-file before it makes any publisher credential available.
+`release-signing-key.asc` is the OpenPGP public key that signs the published
+releases: the primary key and its active signing subkeys. The
+[installation guide](https://mcp-cpp-sdk.yurirocha.com/installation/source.html#verify-release-files)
+gives its fingerprint and shows how to check a release with it.
