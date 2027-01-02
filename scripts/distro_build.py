@@ -8,7 +8,6 @@ compiler flags: scripts/package_build.py builds the packages themselves. The rel
 tests run with the image's Python as well, since the package builds run that tooling there.
 
   python3 scripts/distro_build.py ubuntu-jammy-amd64
-  python3 scripts/distro_build.py --matrix    # one x86_64 image per distribution, as JSON
 """
 import argparse
 import json
@@ -35,15 +34,6 @@ def load_targets():
     return json.loads(LOCK.read_text(encoding="utf-8"))["targets"]
 
 
-def matrix(targets):
-    # The Conan image builds with Conan's Boost, which the Conan CI jobs already cover.
-    return [
-        {"id": target["id"], "runner": target["runner"]}
-        for target in targets
-        if target["architecture"] == "x86_64" and target["kind"] != "conan"
-    ]
-
-
 def container_script(jobs):
     configure = " ".join(["cmake -S /source -B /out -G Ninja", *CMAKE_OPTIONS])
     return "\n".join([
@@ -59,9 +49,7 @@ def container_script(jobs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("target", nargs="?", help="target id from release/native-builders/lock.json")
-    parser.add_argument("--matrix", action="store_true",
-                        help="print the CI matrix as JSON and exit")
+    parser.add_argument("target", help="target id from release/native-builders/lock.json")
     parser.add_argument("--jobs", type=int, default=4,
                         help="parallel compile and test jobs (default: 4)")
     parser.add_argument("--build-dir", type=Path,
@@ -70,13 +58,7 @@ def main():
                         help="extra `docker run` argument, e.g. --docker-arg=--memory=12g")
     args = parser.parse_args()
 
-    targets = load_targets()
-    if args.matrix:
-        print(json.dumps(matrix(targets), separators=(",", ":")))
-        return 0
-    if not args.target:
-        parser.error("a target id is required")
-    by_id = {target["id"]: target for target in targets}
+    by_id = {target["id"]: target for target in load_targets()}
     if args.target not in by_id:
         parser.error(f"unknown target {args.target}; known: {', '.join(by_id)}")
     target = by_id[args.target]

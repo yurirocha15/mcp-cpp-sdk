@@ -18,6 +18,7 @@ from release.artifacts import (  # noqa: E402
     ArtifactRecord,
     NativeRoute,
     load_conan_requirements,
+    parse_sha256sums,
     public_dependency_closure,
     sha256_file,
     validate_candidate_inventory,
@@ -103,18 +104,6 @@ def server_asset_digests(pages: object) -> dict[str, str]:
     return assets
 
 
-def _parse_checksums(text: str) -> dict[str, str]:
-    checksums: dict[str, str] = {}
-    for line in text.splitlines():
-        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._+-]{0,199})", line)
-        if match is None or match.group(2) in checksums:
-            raise ValidationError("SHA256SUMS contains a malformed or duplicate record")
-        checksums[match.group(2)] = match.group(1)
-    if not checksums:
-        raise ValidationError("SHA256SUMS is empty")
-    return checksums
-
-
 def _verify_signature(
     *, home: Path, signed: Path, signature: Path, artifact_fingerprint: str, primary_fingerprint: str
 ) -> None:
@@ -175,7 +164,7 @@ def _authenticate_checksums(
         text = checksum_path.read_text(encoding="ascii")
     except UnicodeError as error:
         raise ValidationError("SHA256SUMS is not ASCII") from error
-    for name, digest in _parse_checksums(text).items():
+    for name, digest in parse_sha256sums(text).items():
         path = directory / name
         if path.is_symlink() or not path.is_file() or sha256_file(path) != digest:
             raise ValidationError(f"candidate checksum mismatch: {name}")
@@ -352,7 +341,7 @@ def verify_candidate(
     if include_release_notes and not (directory / "RELEASE_NOTES.md").read_text(encoding="utf-8").strip():
         raise ValidationError("release notes are empty")
 
-    checksums = _parse_checksums((directory / "SHA256SUMS").read_text(encoding="ascii"))
+    checksums = parse_sha256sums((directory / "SHA256SUMS").read_text(encoding="ascii"))
     expected_checksum_files = actual_files - {"RELEASE_NOTES.md", "SHA256SUMS", "SHA256SUMS.asc"}
     if set(checksums) != expected_checksum_files:
         raise ValidationError("SHA256SUMS does not cover the exact signed candidate")

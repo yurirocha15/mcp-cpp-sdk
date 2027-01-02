@@ -10,7 +10,6 @@ the candidate before the immutable release exists.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -18,6 +17,7 @@ import subprocess
 import sys
 from typing import Sequence
 
+from .artifacts import sha256_file
 from .github_publication import PublicationPolicyError, release_assets
 from .model import SemVer, ValidationError
 
@@ -27,14 +27,6 @@ PUBLISHER_KEY = Path("keys/release-signing-key.asc")
 
 class ChocolateyValidationError(ValueError):
     """Raised when the publisher refuses the candidate's package."""
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def stage_release_assets(candidate: Path, destination: Path) -> Path:
@@ -102,7 +94,7 @@ def validate(
             "--commit",
             commit,
             "--manifest-sha256",
-            _sha256(manifest),
+            sha256_file(manifest),
             "--primary-fingerprint",
             primary_fingerprint,
             "--artifact-fingerprint",
@@ -130,7 +122,7 @@ def validate(
         raise ChocolateyValidationError(
             f"the publisher accepted {values.get('package_name')!r} instead of {expected!r}"
         )
-    if values.get("package_sha256") != _sha256(candidate / expected):
+    if values.get("package_sha256") != sha256_file(candidate / expected):
         raise ChocolateyValidationError("the publisher accepted a package other than the candidate's")
     return expected
 
