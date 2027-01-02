@@ -374,7 +374,9 @@ void Server::run_http(const std::string& host, uint16_t port, const HttpRunOptio
         manager->close();
         for (auto* each : loops.all()) {
             each->restart();
-            each->poll();
+            // From Asio 1.40 on, poll() can return while handlers are still queued.
+            while (each->poll() != 0) {
+            }
         }
         if (run->failure) {
             ep = run->failure;

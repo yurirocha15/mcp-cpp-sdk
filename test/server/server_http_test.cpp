@@ -20,6 +20,7 @@
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/query.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
@@ -2091,6 +2092,64 @@ class ServerHttpDrainTest : public ServerHttpTest {
         EXPECT_FALSE(run_error_);
     }
 
+    /// Expects a handler that waits for its client's answer at the shutdown timeout to clean up
+    /// before run_http() returns.
+    void expect_waiting_handler_cleans_up(mcp::HttpRunOptions options) {
+        const auto cleaned_up = std::make_shared<std::atomic<bool>>(false);
+        server_->add_tool<nlohmann::json, mcp::CallToolResult>(
+            "ask-and-clean-up", "Asks, then cleans up when the question fails",
+            nlohmann::json{{"type", "object"}},
+            [cleaned_up](mcp::Context& context,
+                         const nlohmann::json&) -> mcp::Task<mcp::CallToolResult> {
+                const auto executor = co_await asio::this_coro::executor;
+                mcp::ElicitRequestFormParams question;
+                question.message = "Your name?";
+                question.requestedSchema = {{"type", "object"},
+                                            {"properties", {{"name", {{"type", "string"}}}}}};
+                const auto params = std::make_shared<const mcp::ElicitRequestParams>(question);
+                bool failed = false;
+                try {
+                    static_cast<void>(co_await context.elicit(*params));
+                } catch (const std::exception&) {
+                    failed = true;
+                }
+                if (failed) {
+                    co_await asio::post(executor, asio::use_awaitable);
+                    co_await asio::post(executor, asio::use_awaitable);
+                    *cleaned_up = true;
+                }
+                co_return mcp::make_tool_text_result("done");
+            });
+        options.drain_timeout = std::chrono::milliseconds(50);
+        options.shutdown_timeout = std::chrono::milliseconds(300);
+        const auto port = start(options);
+
+        mcp::Client client(mcp::Endpoint::http("http://127.0.0.1:" + std::to_string(port) + "/mcp"));
+        const auto asked = std::make_shared<std::atomic<bool>>(false);
+        client.on_elicitation(
+            [asked, gate = gate_](const mcp::ElicitRequestParams&) -> mcp::Task<mcp::ElicitResult> {
+                *asked = true;
+                co_await wait_for_release(gate);
+                co_return mcp::ElicitResult{};
+            });
+        client.sync().connect("drain-test", "1.0");
+        auto call = std::async(std::launch::async, [&client] {
+            try {
+                static_cast<void>(
+                    client.sync().call_tool("ask-and-clean-up", nlohmann::json::object()));
+            } catch (const std::exception&) {
+                // The server ended the run before it answered.
+            }
+        });
+        ASSERT_TRUE(eventually([&] { return asked->load(); }));
+        server_->stop();
+        join();
+        EXPECT_TRUE(cleaned_up->load());
+        gate_->release = true;
+        call.wait();
+        client.close();
+    }
+
     /// Adds a tool that waits for the gate and then asks its client for a name through elicitation.
     void add_ask_tool() {
         server_->add_tool<nlohmann::json, mcp::CallToolResult>(
@@ -2445,6 +2504,10 @@ TEST_F(ServerHttpDrainTest, AnAnswerProducedDuringOnShutdownIsDelivered) {
     EXPECT_NE(answers.first.body.find("done"), std::string::npos) << answers.first.body;
     join();
     EXPECT_FALSE(run_error_);
+}
+
+TEST_F(ServerHttpDrainTest, AHandlerWaitingForItsClientFinishesBeforeRunHttpReturns) {
+    expect_waiting_handler_cleans_up({});
 }
 
 // An on_shutdown that does not return is cut off at the shutdown timeout.
@@ -2903,6 +2966,13 @@ TEST_P(ServerHttpTwoThreadsTest, ServeModernAndLegacySessionsAndRefuseSync) {
     join();
     EXPECT_FALSE(run_error_);
     EXPECT_EQ(events(), (std::vector<std::string>{"drain"}));
+}
+
+TEST_P(ServerHttpTwoThreadsTest, AHandlerWaitingForItsClientFinishesBeforeRunHttpReturns) {
+    mcp::HttpRunOptions options;
+    options.io_threads = 2;
+    options.loop_per_thread = GetParam();
+    expect_waiting_handler_cleans_up(options);
 }
 
 INSTANTIATE_TEST_SUITE_P(LoopModes, ServerHttpTwoThreadsTest, ::testing::Bool(),
