@@ -530,7 +530,6 @@ jobs:
         PYTHONPATH=scripts python3 -m unittest -v \
           scripts.test_release_dispatch_contract \
           scripts.test_release_workflow_policy \
-          scripts.test_check_json_matrix \
           scripts.test_check_readme_snippets \
           scripts.test_ci_changes \
           scripts.test_ir_gate

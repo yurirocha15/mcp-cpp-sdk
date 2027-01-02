@@ -668,8 +668,24 @@ class FunctionInfo:
     name: str
     file: str
     block: Block
-    body: str
-    calls: set[str]
+    file_text: str
+
+
+@dataclass
+class CallIndex:
+    """Calls by the name of the called function, each with its offset in the caller's body."""
+
+    calls: dict[str, list[tuple[FunctionInfo, int]]] = field(default_factory=dict)
+
+    def callers(self, fn_name: str, current_file: str) -> list[tuple[FunctionInfo, int]]:
+        """Calls in the translation unit of ``current_file``, or all calls when it has none.
+
+        ``dispatch_response`` exists in both the client and the server: by name alone, the
+        client's read loop would decide the server's blast radius.
+        """
+        calls = self.calls.get(fn_name, [])
+        unit = unit_key(current_file)
+        return [call for call in calls if unit_key(call[0].file) == unit] or calls
 
 
 def unit_key(rel_path: str) -> str:
@@ -727,7 +743,7 @@ def resolve_fatality(
     text: str,
     chain: list[Block],
     fn_name: str,
-    index: dict[str, list[FunctionInfo]],
+    index: CallIndex,
     current_file: str,
     depth: int = 0,
     seen: Optional[set[str]] = None,
@@ -743,43 +759,26 @@ def resolve_fatality(
         return FATAL_UNKNOWN
     seen.add(fn_name)
 
-    # Prefer callers in the same translation unit.  `dispatch_response` exists
-    # in both the client and the server; resolving by name alone would let the
-    # client's read loop decide the server's blast radius.
-    unit = unit_key(current_file)
-    same_file = {
-        name: [i for i in infos if unit_key(i.file) == unit]
-        for name, infos in index.items()
-    }
-    scope = {n: i for n, i in same_file.items() if i}
-    if not any(
-        re.search(rf"\b{re.escape(fn_name)}\s*\(", i.body) for l in scope.values() for i in l
-    ):
-        scope = index
-
     outcomes = set()
-    for caller_name, infos in scope.items():
-        for info in infos:
-            for m in re.finditer(rf"\b{re.escape(fn_name)}\s*\(", info.body):
-                call_off = info.block.start + m.start()
-                call_chain = enclosing_chain(info.block, call_off)
-                sub = local_barrier(info.body_text, [info.block] + call_chain)  # type: ignore[attr-defined]
-                if sub is not None:
-                    outcomes.add(sub)
-                elif caller_name in SESSION_LOOP_FUNCTIONS:
-                    outcomes.add(FATAL_SESSION)
-                else:
-                    outcomes.add(
-                        resolve_fatality(
-                            info.body_text,  # type: ignore[attr-defined]
-                            [info.block] + call_chain,
-                            caller_name,
-                            index,
-                            info.file,
-                            depth + 1,
-                            set(seen),
-                        )
-                    )
+    for info, offset in index.callers(fn_name, current_file):
+        call_chain = enclosing_chain(info.block, info.block.start + offset)
+        sub = local_barrier(info.file_text, [info.block] + call_chain)
+        if sub is not None:
+            outcomes.add(sub)
+        elif info.name in SESSION_LOOP_FUNCTIONS:
+            outcomes.add(FATAL_SESSION)
+        else:
+            outcomes.add(
+                resolve_fatality(
+                    info.file_text,
+                    [info.block] + call_chain,
+                    info.name,
+                    index,
+                    info.file,
+                    depth + 1,
+                    set(seen),
+                )
+            )
     if not outcomes:
         return FATAL_UNKNOWN
     # Report the worst barrier actually found.  A chain that also has an
@@ -826,7 +825,7 @@ REGISTRY_LOOKUP = re.compile(
 def indirect_dispatch_radius(
     text: str,
     root: Block,
-    index: dict[str, list[FunctionInfo]],
+    index: CallIndex,
     rel: str,
 ) -> str:
     """Blast radius of the worst function that dispatches to a stored handler.
@@ -898,7 +897,7 @@ def lambda_block_after(root: Block, offset: int) -> Optional[Block]:
 
 
 def scan_file(
-    path: str, rel: str, index: dict[str, list[FunctionInfo]]
+    path: str, rel: str, index: CallIndex
 ) -> tuple[list[Row], dict[str, list[tuple[str, str]]]]:
     raw = Path(path).read_text(encoding="utf-8", errors="replace")
     text = strip_comments(raw)
@@ -1119,7 +1118,7 @@ def scan_envelope_predicates(
     raw: str,
     starts: list[int],
     root: Block,
-    index: dict[str, list[FunctionInfo]],
+    index: CallIndex,
     rel: str,
     indirect_regions: list[tuple[int, int, str]],
     helpers: dict[str, str],
@@ -1265,9 +1264,9 @@ def early_return_null_guards(
     return found
 
 
-def build_index(files: list[tuple[str, str]]) -> dict[str, list[FunctionInfo]]:
-    """Name -> function bodies, for the call-graph walk used by fatality."""
-    index: dict[str, list[FunctionInfo]] = {}
+def build_index(files: list[tuple[str, str]]) -> CallIndex:
+    """The call graph that resolve_fatality() walks."""
+    index = CallIndex()
     for path, rel in files:
         raw = Path(path).read_text(encoding="utf-8", errors="replace")
         text = strip_comments(raw)
@@ -1280,15 +1279,9 @@ def build_index(files: list[tuple[str, str]]) -> dict[str, list[FunctionInfo]]:
                     blk.header.strip(),
                 )
                 if m:
-                    info = FunctionInfo(
-                        name=m.group(1),
-                        file=rel,
-                        block=blk,
-                        body=text[blk.start : blk.end],
-                        calls=set(),
-                    )
-                    info.body_text = text  # type: ignore[attr-defined]
-                    index.setdefault(m.group(1), []).append(info)
+                    info = FunctionInfo(name=m.group(1), file=rel, block=blk, file_text=text)
+                    for call in re.finditer(r"\b(\w+)\s*\(", text[blk.start : blk.end]):
+                        index.calls.setdefault(call.group(1), []).append((info, call.start()))
             for child in blk.children:
                 walk(child)
 
