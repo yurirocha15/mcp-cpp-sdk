@@ -15,7 +15,7 @@ A C++20 SDK for the [Model Context Protocol](https://modelcontextprotocol.io) (M
 - **Typed protocol models**: MCP messages are C++ types that convert to and from `nlohmann/json`.
 - **Three transports**: Stdio, WebSocket and Streamable HTTP.
 - **Protocol revisions**: A `Server` serves revision `2026-07-28` alongside `2025-11-25` and earlier on the same transport. A `Client` detects which one the server speaks when it connects.
-- **Tested against the spec**: The official MCP conformance suites run in CI against protocol `2025-11-25`, and [known gaps](conformance/expected-failures.yml) are listed. The alpha runner's `2026-07-28` scenarios also run in CI, and a new failure blocks merges. This is not an official SDK tier rating.
+- **Tested against the spec**: The official MCP conformance suites for protocol `2025-11-25` run and pass in CI. The alpha runner's `2026-07-28` scenarios run too: [those that fail](conformance/expected-failures-alpha.yml) are listed, and a new failure blocks merges. This is not an official SDK tier rating.
 - **Fast**: At full load in our [benchmark](benchmark/RESULTS.md), it serves more requests per second than the official Rust SDK with lower p99 latency, and with coroutine handlers it uses less memory.
 
 ## Quick Start
@@ -271,45 +271,21 @@ Guides, API reference and integration details are on the [documentation site](ht
 
 ## Compiler Notes
 
-### GCC 12 and 13: initializer lists inside a `co_await` expression
-
-GCC 12 and GCC 13 crash with an internal compiler error when a `co_await`
-expression contains an initializer list with non-trivial elements. GCC 13 is the
-default compiler on Ubuntu 24.04, so the default toolchain there is affected.
-Build the value into a named variable first:
+GCC 11, 12 and 13 miscompile or reject some coroutines, and GCC 13 is the default compiler of
+Ubuntu 24.04. In async mode, build the arguments of a `co_await` in named variables, and keep
+`co_await` out of `if` conditions:
 
 ```cpp
 // Crashes GCC 12 and GCC 13
 auto result = co_await client.call_tool("hello", nlohmann::json{{"name", "World"}});
-auto prompt = co_await client.get_prompt("greet", std::map<std::string, std::string>{{"who", "you"}});
 
 // Compiles
 nlohmann::json arguments{{"name", "World"}};
 auto result = co_await client.call_tool("hello", arguments);
 ```
 
-This is a compiler bug, not an SDK one.
-
-### GCC 11: temporaries inside a `co_await`
-
-GCC releases before 13 can destroy a temporary created inside a `co_await`
-expression twice
-([GCC bug 101367](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=101367)). With
-GCC 11 a braced aggregate argument such as `mcp::Implementation{...}` crashes
-the program. Build such a value as a named variable before the `co_await`:
-
-```cpp
-// Crashes with GCC 11
-co_await client.connect(mcp::Implementation{"my-client", "1.0.0"}, capabilities);
-
-// Works
-mcp::Implementation client_info{"my-client", "1.0.0"};
-co_await client.connect(client_info, capabilities);
-```
-
-The contributing guide's
-[Known Issues](https://mcp-cpp-sdk.yurirocha.com/contributing.html#known-issues)
-section has the full list of affected code for both compiler bugs.
+[Known Issues](https://mcp-cpp-sdk.yurirocha.com/contributing.html#known-issues) lists the affected
+code and the fix for each compiler bug.
 
 ---
 
@@ -327,29 +303,13 @@ python scripts/init.py
 python scripts/build.py --examples --test
 ```
 
-### Build Commands Reference
-
-| Flag | Description |
-|------|-------------|
-| `--debug` | Build in debug mode |
-| `--test` | Build and run unit tests |
-| `--examples` | Build example applications |
-| `--conformance` | Build fixtures for the official MCP conformance runner |
-| `--linkage {both,shared,static}` | Select which SDK linkage variants to build |
-| `--cppstd {20,23}` | Select the C++ consumer standard (default: C++20) |
-| `--sanitize` | Build with ASan/UBSan (Linux/macOS) |
-| `--docs` | Generate local Doxygen + Sphinx documentation |
-| `--clean` | Clean build artifacts |
-
-### Code Quality & Standards
-
-- **Formatting**: `make format` (requires `pre-commit`, which `python scripts/init.py --dev` installs)
-- **Linting**: `make lint` (requires `clang-tidy`)
-- **Testing**: We use GoogleTest for all unit and integration tests.
+`python scripts/build.py --help` lists the other builds, such as the sanitizer and documentation
+builds.
 
 ### Contributing
 
-See the [CONTRIBUTING guide](docs/contributing.rst) for the full process.
+The [contributing guide](docs/contributing.rst) covers the setup, code style, tests and the
+pull request process.
 
 Project policies: [maintenance](MAINTENANCE.md), [dependencies](DEPENDENCY_POLICY.md),
 [versioning](VERSIONING.md), [security](SECURITY.md) and the [roadmap](ROADMAP.md).

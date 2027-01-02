@@ -252,7 +252,8 @@ so a request being served when the shutdown begins is answered instead of cut of
 
 ``shutdown_timeout``, five seconds unless set, is measured from the start of the shutdown and ends every step at
 once: what is unfinished by then, which includes an ``on_shutdown`` that does not return, is abandoned.
-``drain_timeout`` is half of it unless set, so that ``on_shutdown`` always has time to run. A timeout beyond ten
+``drain_timeout`` is half of it unless set, so that ``on_shutdown`` always has time to run. It must not be
+longer than ``shutdown_timeout``, and must be shorter when ``on_shutdown`` is set. A timeout beyond ten
 years, such as ``std::chrono::milliseconds::max()``, waits ten years: it never ends a step.
 
 .. literalinclude:: ../../examples/features/http_server_convenience.cpp
@@ -266,7 +267,17 @@ listens, so that a client that connects finds what it sets up. An exception it t
 steps, without a listener, and ``run_http()`` rethrows it. Once a shutdown has begun, ``run_http()`` returns
 normally, even when ``on_start`` then fails because the shutdown closed what it waited on. An exception from
 ``on_drain_start`` or ``on_shutdown`` does not stop the shutdown either: ``run_http()`` rethrows the run's first
-exception once the shutdown has run. ``io_threads`` runs the event loop on more than one thread: the coroutine handlers of one
+exception once the shutdown has run.
+
+A program that runs a :cpp:class:`mcp::StreamableHttpSessionManager` on its own event loop drains it with
+:cpp:func:`mcp::StreamableHttpSessionManager::drain`, which performs step 2 and waits as step 3 does, and then
+calls ``close()``. ``run_http()`` has no asynchronous form: it blocks the calling thread, and the callbacks above
+run on the event loop.
+
+Serving on several threads
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``io_threads`` runs the event loop on more than one thread: the coroutine handlers of one
 server can then run at the same time, which a program with one loop thread never had to consider.
 ``Server::sync()`` refuses on each of the loop's threads. With ``loop_per_thread`` set, ``run_http()`` starts
 ``io_threads`` threads that each run an event loop of their own, and the calling thread only accepts connections
@@ -276,11 +287,6 @@ connections by count, not by load, so a few busy connections can keep one loop b
 handler that blocks holds up every connection of its loop: ``Server::set_handler_executor()`` moves such handlers
 to a pool, as :doc:`async-mode` shows. :cpp:func:`mcp::StreamableHttpSessionManager::connection_executors` names
 the loops, for a program that keeps something for each loop, such as a client of an upstream server.
-
-A program that runs a :cpp:class:`mcp::StreamableHttpSessionManager` on its own event loop drains it with
-:cpp:func:`mcp::StreamableHttpSessionManager::drain`, which performs step 2 and waits as step 3 does, and then
-calls ``close()``. ``run_http()`` has no asynchronous form: it blocks the calling thread, and the callbacks above
-run on the event loop.
 
 Production Considerations
 -------------------------

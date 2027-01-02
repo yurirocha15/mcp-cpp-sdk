@@ -731,8 +731,8 @@ metadata-fetch policy that every ``OAuthHttpClient`` request passes admits
 ``allow_plain_http_loopback`` is set. Private, link-local and other internal
 addresses are always refused, so an authorization server on an internal network
 cannot be reached directly; through a proxy, the proxy resolves names and the
-policy checks only addresses written in a URL. Never log access tokens, refresh tokens,
-authorization codes, client secrets, or PKCE verifiers.
+policy checks only addresses written in a URL. :doc:`/guides/oauth-security`
+covers token storage and what never to log.
 
 .. _oauth-low-level-building-blocks:
 

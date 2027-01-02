@@ -8,7 +8,7 @@ directory.
 Overview
 --------
 
-The SDK builds nine core examples plus 21 specialized feature examples:
+The standalone programs are:
 
 1. **server_stdio** - Full-featured MCP server over stdio
 2. **server_simple** - Minimal MCP server over stdio
@@ -58,7 +58,7 @@ C Examples
 Feature Examples
 ----------------
 
-The ``examples/features/`` directory contains 21 specialized examples. They use
+Each program in ``examples/features/`` shows one feature. They use
 small, self-contained setups to demonstrate individual capabilities; some use
 in-memory loopback and others exercise local network transports.
 

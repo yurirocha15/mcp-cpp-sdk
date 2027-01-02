@@ -23,7 +23,7 @@ To set up your development environment:
 
 The ``python scripts/init.py --dev`` target installs all development dependencies including:
 
-* Conan packages (Boost, nlohmann_json, GTest)
+* Conan packages (Boost, nlohmann_json, OpenSSL, GoogleTest)
 * Git hooks for pre-commit checks
 * Development tools (clang-format, clang-tidy, gcovr for coverage reports)
 
@@ -164,7 +164,8 @@ files in its group.
 Code Coverage
 ^^^^^^^^^^^^^
 
-Aim for >80% code coverage for new features:
+Add tests for the behaviour you change. The coverage report shows which lines no
+test reaches:
 
 .. code-block:: bash
 
@@ -228,8 +229,7 @@ The builds above use Conan's Boost. When a push to ``main`` changes the source
 or the packaging, CI also builds the Homebrew formula, the Windows payload and
 the native ``.deb`` and ``.rpm`` packages. A pull request builds a package only
 when it changes that package's own inputs, such as its packaging files, and not
-for the source and build files every package builds; running the CI workflow by
-hand on a branch builds them all. The native packages
+for the source and build files every package builds. The native packages
 cover every x86_64 release route, built exactly as a release does: inside the
 locked release builder images (``release/native-builders/lock.json``),
 with each distribution's compiler, Boost, Python and packaging flags, from
@@ -272,9 +272,6 @@ reusable workflows, so a failure in one of them blocks a merge:
 * ``docs-build.yml`` checks the feature matrix and builds the Doxygen and Sphinx
   documentation. A change to ``docs/``, ``examples/`` or ``include/`` runs it.
   ``docs.yml`` calls the same workflow on ``main`` and deploys the site.
-
-Every workflow named here except ``docs-build.yml`` also runs by hand on any
-branch. A manual run of ``docs.yml`` deploys the site only from ``main``.
 
 The ``performance`` job builds the change and its base with
 ``scripts/build.py --workloads`` and runs ``scripts/ir_gate.py --workload
@@ -397,8 +394,11 @@ Report a security vulnerability privately, as ``SECURITY.md`` describes.
 Known Issues
 ------------
 
+GCC 11, 12 and 13 miscompile or reject some coroutines. The patterns below apply
+to programs that use the SDK's async mode as well as to the SDK itself.
+
 GCC 11 SSO Coroutine Bug
-------------------------
+^^^^^^^^^^^^^^^^^^^^^^^^
 
 **When writing coroutines (``Task<T>`` functions), never store ``std::string`` locals
 in the coroutine frame across a ``co_await`` suspension on GCC 11.**
@@ -483,7 +483,7 @@ The crash manifests as ``munmap_chunk(): invalid pointer`` at process exit, not 
 point of access, making it hard to debug without valgrind.
 
 GCC 12 and 13 Initializer-List Coroutine ICE
----------------------------------------------
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 **Never write an initializer list inside a co_await expression when its elements
 have non-trivial destructors.** GCC 12 and GCC 13 crash outright:
@@ -530,7 +530,7 @@ except Windows: GCC on Linux and Clang on macOS. A change to the README's C++ al
 runs it once, in the README snippets job, with GCC on Ubuntu.
 
 GCC 12 co_await in a Condition
-------------------------------
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 **Never co_await inside an** ``if`` **condition.** GCC 12.2, the compiler of
 Debian 12, miscompiles a coroutine whose ``if`` condition contains a ``co_await``:

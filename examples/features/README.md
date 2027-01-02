@@ -441,65 +441,6 @@ done
 
 ---
 
-## Common Patterns
-
-### Loopback Pattern (Non-Interactive Testing)
-
-Many examples use the loopback pattern for fast, deterministic testing:
-
-```cpp
-asio::io_context io_ctx;
-
-// Create bidirectional memory transport pair
-auto [server_transport, client_transport] = make_memory_transport_pair(io_ctx.get_executor());
-
-// Run server and client in the same process
-asio::co_spawn(io_ctx, server.run(server_transport, io_ctx.get_executor()), asio::detached);
-asio::co_spawn(io_ctx, client_task(client_transport), asio::detached);
-
-io_ctx.run();
-```
-
-This approach:
-- Is fast (no network overhead)
-- Is deterministic (no timing issues)
-- Requires no external services
-- Can run in CI without network access
-
-Examples such as ``http_server_convenience.cpp`` and ``graceful_shutdown.cpp`` demonstrate transport and shutdown behavior directly instead of using ``MemoryTransport``, but they are still written to run unattended in CI.
-
-### Async Handler Pattern
-
-Async tool handlers with Context:
-
-```cpp
-server.add_tool<nlohmann::json, mcp::CallToolResult>("my_tool", "Description", schema,
-    [](mcp::Context& ctx, nlohmann::json args) -> mcp::Task<mcp::CallToolResult> {
-        co_await ctx.log_info("Starting work...");
-
-        if (ctx.is_cancelled()) {
-            co_return mcp::make_tool_error_result("Cancelled");
-        }
-
-        co_await ctx.report_progress(50, 100);
-        co_return mcp::make_tool_text_result("Done");
-    });
-```
-
-## Building Notes
-
-### Build with Examples
-
-```bash
-python scripts/build.py --examples
-```
-
-### Build with Tests and Examples
-
-```bash
-python scripts/build.py --examples --test
-```
-
 ## Troubleshooting
 
 ### Example hangs or times out
@@ -510,15 +451,6 @@ example hangs or times out:
 - Check for missing server/client initialization
 - Verify transport is properly connected
 - Check for uncaught exceptions
-
-### Link errors
-
-Build the mcp-cpp-sdk library first:
-
-```bash
-python scripts/init.py  # Install dependencies
-python scripts/build.py --examples
-```
 
 ## Next Steps
 
