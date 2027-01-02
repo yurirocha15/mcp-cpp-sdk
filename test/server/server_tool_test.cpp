@@ -10,19 +10,24 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <limits>
 #include <mcp/core/constants.hpp>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -616,6 +621,7 @@ TEST(ServerToolsList, ListsTheSchemasEachServerWasGiven) {
     const nlohmann::json fraction = {{"type", "object"}, {"maxProperties", 1.0}};
     const nlohmann::json output = {{"type", "object"}, {"minProperties", 0}};
     const auto handler = [](const nlohmann::json&) { return nlohmann::json::object(); };
+    // Tools are listed by name.
     const auto listed = [](mcp::Server& server, std::size_t index) {
         return list_tools_directly(server)["result"]["tools"].at(index);
     };
@@ -627,9 +633,9 @@ TEST(ServerToolsList, ListsTheSchemasEachServerWasGiven) {
     second.add_tool("plain", "d", whole, handler);
     EXPECT_EQ(listed(first, 0)["inputSchema"].dump(), whole.dump());
     EXPECT_FALSE(listed(first, 0).contains("outputSchema"));
-    EXPECT_EQ(listed(second, 0)["inputSchema"].dump(), fraction.dump());
-    EXPECT_EQ(listed(second, 0)["outputSchema"].dump(), output.dump());
-    EXPECT_EQ(listed(second, 1)["inputSchema"].dump(), whole.dump());
+    EXPECT_EQ(listed(second, 1)["inputSchema"].dump(), fraction.dump());
+    EXPECT_EQ(listed(second, 1)["outputSchema"].dump(), output.dump());
+    EXPECT_EQ(listed(second, 0)["inputSchema"].dump(), whole.dump());
 
     auto raw = named_tool("raw");
     raw.outputSchema = output;
@@ -637,10 +643,10 @@ TEST(ServerToolsList, ListsTheSchemasEachServerWasGiven) {
     second.set_page_size(2);
     const auto page = list_tools_directly(second)["result"];
     ASSERT_TRUE(page.contains("nextCursor")) << page.dump();
-    EXPECT_EQ(page["tools"].at(0)["outputSchema"].dump(), output.dump());
-    EXPECT_EQ(page["tools"].at(1)["inputSchema"].dump(), whole.dump());
+    EXPECT_EQ(page["tools"].at(0)["inputSchema"].dump(), whole.dump());
+    EXPECT_EQ(page["tools"].at(1)["outputSchema"].dump(), output.dump());
     second.set_page_size(0);
-    EXPECT_EQ(listed(second, 2), nlohmann::json(raw));
+    EXPECT_EQ(listed(second, 1), nlohmann::json(raw));
 }
 
 // The listing writes each schema from a text shared between servers, spliced in where a
@@ -659,7 +665,7 @@ TEST(ServerToolsList, ToolHoldingThePlaceholderTextIsListedAsItSerializes) {
         server.add_raw_tool(*tool, raw_result);
     }
     EXPECT_EQ(list_tools_directly(server)["result"]["tools"],
-              nlohmann::json::array({input_text, output_text, both}));
+              nlohmann::json::array({both, input_text, output_text}));
 
     auto other = make_tool_server();
     other.add_raw_tool(both, raw_result);
@@ -748,7 +754,8 @@ TEST(ServerToolsList, ListingIsTheToolsOwnTextForEverySchemaForm) {
         EXPECT_NE(first_page.find(R"("tools":[)" + nlohmann::json(tools[0]).dump() + "]"),
                   std::string::npos)
             << first_page;
-        const auto second_page = list_tools_wire(*servers[index], {{"cursor", "1"}});
+        const auto cursor = nlohmann::json::parse(first_page)["result"]["nextCursor"];
+        const auto second_page = list_tools_wire(*servers[index], {{"cursor", cursor}});
         EXPECT_NE(second_page.find(R"("tools":[)" + nlohmann::json(tools[1]).dump() + "]"),
                   std::string::npos)
             << second_page;
@@ -1320,6 +1327,390 @@ TEST_F(ToolsStructured, OutputSchemaArrayAndScalarValidated) {
             EXPECT_EQ(setup.server.tool_validation_stats().structured_content_rejections, 1U);
         }
     }
+}
+
+namespace {
+
+/// The answer to @p method with @p params, sent straight to @p server.
+nlohmann::json answer_directly(mcp::Server& server, const std::string& method,
+                               nlohmann::json params = nlohmann::json::object()) {
+    boost::asio::io_context io_ctx;
+    nlohmann::json response;
+    mcp_test::spawn_then(
+        io_ctx,
+        server.dispatch_request_direct(
+            {{"jsonrpc", "2.0"}, {"id", 1}, {"method", method}, {"params", std::move(params)}}),
+        [&response](std::exception_ptr error, std::string wire) {
+            EXPECT_EQ(error, nullptr);
+            if (!error) {
+                response = nlohmann::json::parse(wire);
+            }
+        });
+    io_ctx.run();
+    return response;
+}
+
+/// The names of the tools a tools/list answer lists, in order.
+std::vector<std::string> names_on(const nlohmann::json& response) {
+    std::vector<std::string> names;
+    EXPECT_TRUE(response.contains("result")) << response;
+    for (const auto& tool :
+         response.value("result", nlohmann::json::object()).value("tools", nlohmann::json::array())) {
+        names.push_back(tool.at("name").get<std::string>());
+    }
+    return names;
+}
+
+/// The names that a tools/list sent straight to @p server lists, in order.
+std::vector<std::string> listed_tool_names(mcp::Server& server) {
+    return names_on(list_tools_directly(server));
+}
+
+/// Registers a tool named @p name whose result is the text @p text.
+void add_text_tool(mcp::Server& server, const std::string& name, const std::string& text) {
+    server.add_tool<nlohmann::json, mcp::CallToolResult>(
+        name, "Answers with its text", nlohmann::json{{"type", "object"}},
+        [text](const nlohmann::json&) { return mcp::make_tool_text_result(text); });
+}
+
+}  // namespace
+
+TEST(ServerCatalog, AChangeIsSeenWhenItReturns) {
+    auto server = make_tool_server();
+    add_text_tool(server, "old", "old");
+    ASSERT_EQ(listed_tool_names(server), std::vector<std::string>{"old"});
+
+    std::vector<std::string> during;
+    server.change_catalog([&] {
+        server.remove_tool("old");
+        add_text_tool(server, "new", "new");
+        during = listed_tool_names(server);
+    });
+
+    EXPECT_EQ(during, std::vector<std::string>{"old"});
+    EXPECT_EQ(listed_tool_names(server), std::vector<std::string>{"new"});
+    const auto refused = answer_directly(server, "tools/call",
+                                         {{"name", "old"}, {"arguments", nlohmann::json::object()}});
+    EXPECT_EQ(refused["error"]["code"], mcp::constants::jsonrpc::g_INVALID_PARAMS) << refused;
+}
+
+TEST(ServerCatalog, AChangeThatThrowsChangesNothing) {
+    auto server = make_tool_server();
+    add_text_tool(server, "kept", "kept");
+    ASSERT_EQ(listed_tool_names(server), std::vector<std::string>{"kept"});
+
+    EXPECT_THROW(server.change_catalog([&] {
+        server.remove_tool("kept");
+        add_text_tool(server, "added", "added");
+        throw std::runtime_error("the change fails");
+    }),
+                 std::runtime_error);
+
+    EXPECT_EQ(listed_tool_names(server), std::vector<std::string>{"kept"});
+    // The change's edits are dropped, not published with the next one.
+    add_text_tool(server, "later", "later");
+    EXPECT_EQ(listed_tool_names(server), (std::vector<std::string>{"kept", "later"}));
+}
+
+TEST(ServerCatalog, AChangeThatThrowsSetsNoCapability) {
+    mcp::Server server(mcp::Implementation{.name = "no-capabilities", .version = "1.0"},
+                       mcp::ServerCapabilities{});
+
+    EXPECT_THROW(server.change_catalog([&] {
+        add_text_tool(server, "never", "never");
+        throw std::runtime_error("the change fails");
+    }),
+                 std::runtime_error);
+
+    EXPECT_FALSE(server.capabilities().tools.has_value());
+}
+
+TEST(ServerCatalog, ANestedChangeThatThrowsKeepsTheEnclosingEdits) {
+    auto server = make_tool_server();
+
+    server.change_catalog([&] {
+        add_text_tool(server, "outer", "outer");
+        EXPECT_THROW(server.change_catalog([&] {
+            add_text_tool(server, "inner", "inner");
+            throw std::runtime_error("the inner change fails");
+        }),
+                     std::runtime_error);
+    });
+
+    EXPECT_EQ(listed_tool_names(server), std::vector<std::string>{"outer"});
+}
+
+TEST(ServerCatalog, ARemovalOnItsOwnIsListed) {
+    auto server = make_tool_server();
+    add_text_tool(server, "kept", "kept");
+    add_text_tool(server, "removed", "removed");
+    ASSERT_EQ(listed_tool_names(server), (std::vector<std::string>{"kept", "removed"}));
+
+    server.remove_tool("removed");
+
+    EXPECT_EQ(listed_tool_names(server), std::vector<std::string>{"kept"});
+}
+
+TEST(ServerCatalog, EachListIsSortedByItsKey) {
+    mcp::ServerCapabilities caps;
+    caps.tools = mcp::ServerCapabilities::ToolsCapability{};
+    caps.prompts = mcp::ServerCapabilities::PromptsCapability{};
+    caps.resources = mcp::ServerCapabilities::ResourcesCapability{};
+    mcp::Server server(mcp::Implementation{"catalog-server", "1.0"}, caps);
+    for (const std::string name : {"b", "a"}) {
+        add_text_tool(server, name, name);
+        server.add_text_prompt(name, "", {},
+                               [](const mcp::Server::PromptArguments&) { return std::string(); });
+        server.add_text_resource("mcp://" + name, name, [] { return std::string(); });
+        mcp::ResourceTemplate files;
+        files.uriTemplate = "mcp://" + name + "/{path}";
+        files.name = name;
+        server.add_resource_template(files);
+    }
+    const auto keys = [&server](const std::string& method, const char* list, const char* key) {
+        const auto response = answer_directly(server, method);
+        EXPECT_TRUE(response.contains("result")) << response;
+        std::vector<std::string> found;
+        for (const auto& entry :
+             response.value("result", nlohmann::json::object()).value(list, nlohmann::json::array())) {
+            found.push_back(entry.at(key).get<std::string>());
+        }
+        return found;
+    };
+
+    EXPECT_EQ(keys("tools/list", "tools", "name"), (std::vector<std::string>{"a", "b"}));
+    EXPECT_EQ(keys("prompts/list", "prompts", "name"), (std::vector<std::string>{"a", "b"}));
+    EXPECT_EQ(keys("resources/list", "resources", "uri"),
+              (std::vector<std::string>{"mcp://a", "mcp://b"}));
+    EXPECT_EQ(keys("resources/templates/list", "resourceTemplates", "uriTemplate"),
+              (std::vector<std::string>{"mcp://a/{path}", "mcp://b/{path}"}));
+}
+
+TEST(ServerCatalog, ARemovalBeforeTheCursorSkipsNoTool) {
+    auto server = make_tool_server();
+    for (const std::string name : {"t1", "t2", "t3", "t4", "t5"}) {
+        add_text_tool(server, name, name);
+    }
+    server.set_page_size(2);
+    const auto first = answer_directly(server, "tools/list");
+    ASSERT_EQ(names_on(first), (std::vector<std::string>{"t1", "t2"}));
+
+    server.remove_tool("t1");
+
+    const auto second =
+        answer_directly(server, "tools/list", {{"cursor", first["result"]["nextCursor"]}});
+    EXPECT_EQ(names_on(second), (std::vector<std::string>{"t3", "t4"}));
+}
+
+TEST(ServerCatalog, ACursorPastTheShortenedListEndsTheListing) {
+    auto server = make_tool_server();
+    for (const std::string name : {"t1", "t2", "t3", "t4"}) {
+        add_text_tool(server, name, name);
+    }
+    server.set_page_size(2);
+    const auto first = answer_directly(server, "tools/list");
+    ASSERT_EQ(names_on(first), (std::vector<std::string>{"t1", "t2"}));
+
+    server.change_catalog([&server] {
+        server.remove_tool("t1");
+        server.remove_tool("t2");
+        server.remove_tool("t3");
+    });
+
+    const auto second =
+        answer_directly(server, "tools/list", {{"cursor", first["result"]["nextCursor"]}});
+    EXPECT_EQ(names_on(second), std::vector<std::string>{"t4"});
+    EXPECT_FALSE(second.value("result", nlohmann::json::object()).contains("nextCursor")) << second;
+}
+
+TEST(ServerCatalog, ARequestDoesNotWaitForAChangeOnAnotherThread) {
+    auto server = make_tool_server();
+    add_text_tool(server, "before", "before");
+    (void)answer_directly(server, "ping");
+
+    // Outside the change, so that a request that waits for it ends the test instead of hanging it.
+    std::future<std::vector<std::string>> listed;
+    bool answered = false;
+    server.change_catalog([&] {
+        add_text_tool(server, "during", "during");
+        listed = std::async(std::launch::async, [&server] { return listed_tool_names(server); });
+        answered = listed.wait_for(g_hang_guard) == std::future_status::ready;
+    });
+
+    ASSERT_TRUE(answered);
+    EXPECT_EQ(listed.get(), std::vector<std::string>{"before"});
+    EXPECT_EQ(listed_tool_names(server), (std::vector<std::string>{"before", "during"}));
+}
+
+TEST(ServerCatalog, FirstRequestsOnSeveralThreadsSeeTheToolsRegisteredBefore) {
+    constexpr int rounds = 20;
+    constexpr int threads = 4;
+    for (int round = 0; round < rounds; ++round) {
+        auto server = make_tool_server();
+        add_text_tool(server, "before", "before");
+        std::promise<void> go;
+        const auto started = go.get_future().share();
+        std::vector<std::future<std::vector<std::string>>> listed;
+        for (int thread = 0; thread < threads; ++thread) {
+            listed.push_back(std::async(std::launch::async, [&server, started] {
+                started.wait();
+                return listed_tool_names(server);
+            }));
+        }
+        go.set_value();
+        for (auto& names : listed) {
+            EXPECT_EQ(names.get(), std::vector<std::string>{"before"}) << "round " << round;
+        }
+    }
+}
+
+// A registration never sets a capability that the request has already copied.
+TEST(ServerCatalog, ARegistrationDuringTheFirstRequestIsSeenOrRefused) {
+    constexpr int rounds = 20;
+    for (int round = 0; round < rounds; ++round) {
+        auto server = make_tool_server();
+        std::atomic<bool> go{false};
+        bool registered = false;
+        std::thread registering([&] {
+            while (!go.load()) {
+            }
+            try {
+                server.add_text_prompt(
+                    "late", "Registered while the server starts", {},
+                    [](const mcp::Server::PromptArguments&) { return std::string("late"); });
+                registered = true;
+            } catch (const std::logic_error&) {
+            }
+        });
+        go = true;
+        const auto initialized =
+            answer_directly(server, "initialize", make_initialize_request("1")["params"]);
+        registering.join();
+        EXPECT_EQ(initialized["result"]["capabilities"].contains("prompts"), registered) << initialized;
+    }
+}
+
+TEST(ServerCatalog, ACallInFlightFinishesWithTheToolItStartedWith) {
+    auto server = make_tool_server();
+    boost::asio::io_context io_ctx;
+    boost::asio::steady_timer gate(io_ctx, std::chrono::steady_clock::time_point::max());
+    bool started = false;
+    server.add_tool<nlohmann::json, mcp::CallToolResult>(
+        "work", "Answers once the gate opens", nlohmann::json{{"type", "object"}},
+        [&gate, &started](const nlohmann::json&) -> mcp::Task<mcp::CallToolResult> {
+            started = true;
+            boost::system::error_code opened;
+            co_await gate.async_wait(boost::asio::redirect_error(boost::asio::use_awaitable, opened));
+            co_return mcp::make_tool_text_result("first");
+        });
+    nlohmann::json answer;
+    mcp_test::spawn_then(io_ctx,
+                         server.dispatch_request_direct(
+                             {{"jsonrpc", "2.0"},
+                              {"id", 1},
+                              {"method", "tools/call"},
+                              {"params", {{"name", "work"}, {"arguments", nlohmann::json::object()}}}}),
+                         [&answer](std::exception_ptr error, std::string wire) {
+                             EXPECT_EQ(error, nullptr);
+                             if (!error) {
+                                 answer = nlohmann::json::parse(wire);
+                             }
+                         });
+    while (!started && io_ctx.run_one() > 0) {
+    }
+    ASSERT_TRUE(started);
+
+    server.change_catalog([&server] {
+        server.remove_tool("work");
+        add_text_tool(server, "work", "second");
+    });
+    gate.cancel();
+    io_ctx.run();
+
+    EXPECT_EQ(answer["result"]["content"][0]["text"], "first") << answer;
+    const auto next = answer_directly(server, "tools/call",
+                                      {{"name", "work"}, {"arguments", nlohmann::json::object()}});
+    EXPECT_EQ(next["result"]["content"][0]["text"], "second") << next;
+}
+
+TEST(ServerCatalog, PromptsResourcesAndTemplatesAreRemoved) {
+    mcp::ServerCapabilities caps;
+    caps.prompts = mcp::ServerCapabilities::PromptsCapability{};
+    caps.resources = mcp::ServerCapabilities::ResourcesCapability{};
+    mcp::Server server(mcp::Implementation{"catalog-server", "1.0"}, caps);
+    server.add_text_prompt("greeting", "Greets", {},
+                           [](const mcp::Server::PromptArguments&) { return std::string("hi"); });
+    server.add_text_resource("mcp://notes", "notes", [] { return std::string("text"); });
+    mcp::ResourceTemplate files;
+    files.uriTemplate = "file:///{path}";
+    files.name = "files";
+    server.add_resource_template(files);
+    ASSERT_EQ(answer_directly(server, "prompts/list")["result"]["prompts"].size(), 1U);
+
+    server.change_catalog([&server] {
+        server.remove_prompt("greeting");
+        server.remove_resource("mcp://notes");
+        server.remove_resource_template("file:///{path}");
+    });
+
+    EXPECT_EQ(answer_directly(server, "prompts/list")["result"]["prompts"], nlohmann::json::array());
+    EXPECT_EQ(answer_directly(server, "resources/list")["result"]["resources"],
+              nlohmann::json::array());
+    EXPECT_EQ(answer_directly(server, "resources/templates/list")["result"]["resourceTemplates"],
+              nlohmann::json::array());
+    EXPECT_THROW(server.remove_prompt("greeting"), std::invalid_argument);
+    EXPECT_THROW(server.remove_resource("mcp://notes"), std::invalid_argument);
+    EXPECT_THROW(server.remove_resource_template("file:///{path}"), std::invalid_argument);
+    EXPECT_THROW(server.remove_tool("never-registered"), std::invalid_argument);
+}
+
+// Clients that initialized hold the capabilities already, so once the server serves, a registration
+// that would set one is refused.
+TEST(ServerCatalog, AServerThatServesRegistersOnlyWhatItDeclares) {
+    auto server = make_tool_server();
+    ASSERT_EQ(listed_tool_names(server), std::vector<std::string>{});
+
+    EXPECT_THROW(
+        server.add_text_prompt("late", "Too late", {},
+                               [](const mcp::Server::PromptArguments&) { return std::string("x"); }),
+        std::logic_error);
+
+    EXPECT_FALSE(server.capabilities().prompts.has_value());
+    add_text_tool(server, "declared", "ok");
+    EXPECT_EQ(listed_tool_names(server), std::vector<std::string>{"declared"});
+}
+
+TEST(ServerCatalog, ListsDuringChangesSeeWholeCatalogs) {
+    auto server = make_tool_server();
+    add_text_tool(server, "a1", "a");
+    add_text_tool(server, "a2", "a");
+    ASSERT_EQ(listed_tool_names(server).size(), 2U);
+    const std::vector<std::string> first{"a1", "a2"};
+    const std::vector<std::string> second{"b1", "b2"};
+    constexpr int rounds = 200;
+
+    std::atomic<bool> done{false};
+    std::thread changer([&server, &done] {
+        for (int round = 0; round < rounds; ++round) {
+            const bool to_second = round % 2 == 0;
+            server.change_catalog([&server, to_second] {
+                const char* from = to_second ? "a" : "b";
+                const char* to = to_second ? "b" : "a";
+                server.remove_tool(std::string(from) + "1");
+                server.remove_tool(std::string(from) + "2");
+                add_text_tool(server, std::string(to) + "1", to);
+                add_text_tool(server, std::string(to) + "2", to);
+            });
+        }
+        done = true;
+    });
+    int lists = 0;
+    while (!done.load() || lists == 0) {
+        const auto names = listed_tool_names(server);
+        ASSERT_TRUE(names == first || names == second) << ::testing::PrintToString(names);
+        ++lists;
+    }
+    changer.join();
 }
 
 }  // namespace server_tool_test

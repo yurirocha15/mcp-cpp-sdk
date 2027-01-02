@@ -2,6 +2,7 @@
 
 #include "mcp/core/async.hpp"
 #include "mcp/core/runtime.hpp"
+#include "mcp/detail/text/encoding.hpp"
 #include "mcp/server/server.hpp"
 #include "support/spawn.hpp"
 
@@ -958,7 +959,7 @@ TEST_F(ServerHandlersTest, ToolsListReturnsRegisteredTools) {
     EXPECT_EQ(tools[0]["description"], "Adds two numbers");
 }
 
-TEST_F(ServerHandlersTest, ToolsListReturnsToolsInRegistrationOrder) {
+TEST_F(ServerHandlersTest, ToolsListReturnsToolsByName) {
     mcp::ServerCapabilities caps;
     mcp::ServerCapabilities::ToolsCapability tools_cap;
     caps.tools = std::move(tools_cap);
@@ -982,9 +983,9 @@ TEST_F(ServerHandlersTest, ToolsListReturnsToolsInRegistrationOrder) {
     ASSERT_EQ(responses.size(), 2);
     auto& tools = responses[1]["result"]["tools"];
     ASSERT_EQ(tools.size(), 3);
-    EXPECT_EQ(tools[0]["name"], "charlie");
-    EXPECT_EQ(tools[1]["name"], "alpha");
-    EXPECT_EQ(tools[2]["name"], "bravo");
+    EXPECT_EQ(tools[0]["name"], "alpha");
+    EXPECT_EQ(tools[1]["name"], "bravo");
+    EXPECT_EQ(tools[2]["name"], "charlie");
 }
 
 TEST_F(ServerHandlersTest, ResourcesReadReturnsContent) {
@@ -1904,18 +1905,6 @@ TEST_F(ServerHandlersTest, ToolsListPagesThroughTheToolsByCursor) {
             [](AddParams p) -> AddResult { return AddResult{p.augend + p.addend}; });
     }
 
-    std::map<std::string, nlohmann::json> responses;
-    setup.raw_transport->set_on_write([&responses, &setup](std::string_view msg) {
-        auto response = nlohmann::json::parse(msg);
-        const auto id = response.at("id").get<std::string>();
-        responses[id] = std::move(response);
-        if (responses.size() == 5) {
-            setup.raw_transport->close();
-        }
-    });
-
-    setup.raw_transport->enqueue_message(make_initialize_request("1").dump());
-    setup.raw_transport->enqueue_message(make_initialized_notification().dump());
     const auto list = [&setup](const std::string& id, std::optional<nlohmann::json> params) {
         nlohmann::json list_req;
         list_req["jsonrpc"] = "2.0";
@@ -1926,9 +1915,25 @@ TEST_F(ServerHandlersTest, ToolsListPagesThroughTheToolsByCursor) {
         }
         setup.raw_transport->enqueue_message(list_req.dump());
     };
+    std::map<std::string, nlohmann::json> responses;
+    setup.raw_transport->set_on_write([&responses, &setup, &list](std::string_view msg) {
+        auto response = nlohmann::json::parse(msg);
+        const auto id = response.at("id").get<std::string>();
+        const auto next = response.value("result", nlohmann::json::object()).value("nextCursor", "");
+        responses[id] = std::move(response);
+        if (id == "first") {
+            list("middle", nlohmann::json{{"cursor", next}});
+        } else if (id == "middle") {
+            list("last", nlohmann::json{{"cursor", next}});
+        }
+        if (responses.size() == 5) {
+            setup.raw_transport->close();
+        }
+    });
+
+    setup.raw_transport->enqueue_message(make_initialize_request("1").dump());
+    setup.raw_transport->enqueue_message(make_initialized_notification().dump());
     list("first", std::nullopt);
-    list("middle", nlohmann::json{{"cursor", "2"}});
-    list("last", nlohmann::json{{"cursor", "4"}});
     // Only reachable with a page size set and a non-empty collection: paginate() returns the
     // whole slice before it ever looks at the cursor when either is absent.
     list("null", nlohmann::json{{"cursor", nullptr}});
@@ -1945,16 +1950,15 @@ TEST_F(ServerHandlersTest, ToolsListPagesThroughTheToolsByCursor) {
     EXPECT_EQ(first["tools"][0]["name"], "tool_0");
     EXPECT_EQ(first["tools"][1]["name"], "tool_1");
     ASSERT_TRUE(first.contains("nextCursor"));
-    EXPECT_EQ(first["nextCursor"], "2");
 
     const auto& middle = responses["middle"]["result"];
-    ASSERT_EQ(middle["tools"].size(), 2);
+    ASSERT_EQ(middle["tools"].size(), 2) << responses["middle"];
     EXPECT_EQ(middle["tools"][0]["name"], "tool_2");
     EXPECT_EQ(middle["tools"][1]["name"], "tool_3");
-    EXPECT_EQ(middle["nextCursor"], "4");
+    ASSERT_TRUE(middle.contains("nextCursor"));
 
     const auto& last = responses["last"]["result"];
-    ASSERT_EQ(last["tools"].size(), 1);
+    ASSERT_EQ(last["tools"].size(), 1) << responses["last"];
     EXPECT_EQ(last["tools"][0]["name"], "tool_4");
     EXPECT_FALSE(last.contains("nextCursor"));
 
@@ -1962,13 +1966,10 @@ TEST_F(ServerHandlersTest, ToolsListPagesThroughTheToolsByCursor) {
     ASSERT_FALSE(null_cursor.contains("error")) << "actual error: " << null_cursor["error"].dump();
     ASSERT_EQ(null_cursor["result"]["tools"].size(), 2);
     EXPECT_EQ(null_cursor["result"]["tools"][0]["name"], "tool_0");
-    ASSERT_TRUE(null_cursor["result"].contains("nextCursor"));
-    EXPECT_EQ(null_cursor["result"]["nextCursor"], "2");
+    EXPECT_EQ(null_cursor["result"]["nextCursor"], first["nextCursor"]);
 }
 
-// The server hands out decimal offsets as cursors. A cursor that is not a string, not wholly a
-// decimal number, too large to be an offset, or past the end of the list is one it never issued,
-// and is refused with -32602 instead of being read as some page.
+// A cursor is the canonical unpadded base64url of a key, so none of these is one.
 TEST_F(ServerHandlersTest, ToolsListRefusesCursorsTheServerCannotHaveIssued) {
     mcp::ServerCapabilities caps;
     caps.tools = mcp::ServerCapabilities::ToolsCapability{};
@@ -1980,15 +1981,12 @@ TEST_F(ServerHandlersTest, ToolsListRefusesCursorsTheServerCannotHaveIssued) {
             [](AddParams p) -> AddResult { return AddResult{p.augend + p.addend}; });
     }
 
-    const std::map<std::string, nlohmann::json> cursors = {{"word", "next"},
-                                                           {"integer", 2},
-                                                           {"empty", ""},
-                                                           {"trailing-letters", "2abc"},
-                                                           {"signed", "+2"},
-                                                           {"negative", "-1"},
-                                                           {"leading-space", " 2"},
-                                                           {"end-of-list", "3"},
-                                                           {"too-large", "99999999999999999999999"}};
+    const std::map<std::string, nlohmann::json> cursors = {{"integer", 2},
+                                                           {"standard-alphabet", "dG9v+2"},
+                                                           {"padded", "dG9vbA=="},
+                                                           {"leading-space", " dG9v"},
+                                                           {"one-character-left", "dG9vb"},
+                                                           {"non-zero-trailing-bits", "dG9vbB"}};
     std::map<std::string, nlohmann::json> responses;
     setup.raw_transport->set_on_write([&](std::string_view msg) {
         auto response = nlohmann::json::parse(msg);
@@ -2074,7 +2072,7 @@ TEST_F(ServerHandlersTest, ToolsListResultIsTheListToolsResultOfTheRegisteredToo
 
     mcp::ListToolsResult expected;
     expected.tools = {typed, raw};
-    expected.nextCursor = "2";
+    expected.nextCursor = mcp::detail::base64url_encode("raw");
     ASSERT_EQ(responses.size(), 2);
     EXPECT_EQ(responses[1],
               (nlohmann::json{{"jsonrpc", "2.0"}, {"id", "2"}, {"result", nlohmann::json(expected)}}));
@@ -2171,7 +2169,7 @@ TEST_F(ServerHandlersTest, ResourcesListPagination) {
     auto& result = responses[1]["result"];
     ASSERT_EQ(result["resources"].size(), 1);
     EXPECT_EQ(result["resources"][0]["name"], "r0");
-    EXPECT_EQ(result["nextCursor"], "1");
+    EXPECT_EQ(result["nextCursor"], mcp::detail::base64url_encode("file:///r0.txt"));
 }
 
 TEST_F(ServerHandlersTest, ToolWithOutputSchemaIncludesStructuredContent) {

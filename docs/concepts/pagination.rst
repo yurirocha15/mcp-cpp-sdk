@@ -88,6 +88,12 @@ The SDK validates the cursor, calculates the current slice, and returns an
 opaque next cursor only when another page remains. Once ``set_page_size()`` is
 called, this is transparent to the server developer.
 
+Tools and prompts are listed by name, resources by URI and resource templates by
+URI template. A cursor holds the name or URI of the last entry of its page, and
+the next page starts after that entry, so tools, prompts or resources added or
+removed between two pages do not make the listing skip or repeat the entries
+that follow.
+
 Client-side Example
 -------------------
 

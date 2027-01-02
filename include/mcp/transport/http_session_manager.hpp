@@ -504,9 +504,28 @@ class MCP_API StreamableHttpSessionManager {
     /**
      * @brief The executor the manager runs on, for objects that belong on the same event loop.
      *
-     * @return The executor that serves the manager's connections.
+     * @return The executor that serves the manager's listener, and its connections unless
+     *         set_connection_executors() names others.
      */
     [[nodiscard]] Executor get_executor() const;
+
+    /**
+     * @brief Serves new connections on @p executors in turn rather than on get_executor().
+     *
+     * @details A connection is served on its executor, and so is a session of protocol revision
+     * 2025-11-25 or earlier that it opens, whichever connection the session's later requests come
+     * on. Give executors of event loops that one thread each runs, so that the handlers of a
+     * connection stay on its thread. Server::run_http() sets them when
+     * HttpRunOptions::loop_per_thread is set.
+     *
+     * @param executors None to serve every connection on get_executor().
+     * @throws std::logic_error If listen() has already been called or the manager is closed.
+     */
+    void set_connection_executors(const std::vector<Executor>& executors);
+
+    /// @brief The executors new connections are served on, in the order they take them.
+    /// @return Those of set_connection_executors(), or get_executor() alone.
+    [[nodiscard]] std::vector<Executor> connection_executors() const;
 
     /**
      * @brief Starts a graceful shutdown and waits for the requests being served.

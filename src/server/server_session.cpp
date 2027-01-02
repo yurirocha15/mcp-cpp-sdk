@@ -206,6 +206,7 @@ Task<nlohmann::json> Server::Impl::await_reverse_response_on_strand(
 
 Task<nlohmann::json> Server::invoke_tool(const std::string& tool_name, const nlohmann::json& args) {
     return impl_->invoke_tool_impl(
+        impl_->current_catalog(),
         CallToolParams{.name = tool_name, .arguments = args, .meta = std::nullopt}, nullptr,
         std::nullopt);
 }
