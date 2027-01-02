@@ -15,7 +15,7 @@
 #
 # The exit status is 0 when every requirement-set run exits 0 and 2 when the harness cannot start
 # (missing runner or fixtures, busy output directory); any other value is the highest non-zero
-# runner status. The workflow job that calls this script reports the result without gating on it.
+# runner status.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

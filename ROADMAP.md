@@ -15,8 +15,7 @@ and the non-experimental features of the tier assessment.
   and 18 client scenarios that CI runs pass, with no expected failures.
 - Conformance runner 0.2.0-alpha.12: every scenario that the requirement sets
   of 2026-07-28 and 2025-11-25 score passes (37 server and 32 client scenarios
-  for 2026-07-28, 30 and 18 for 2025-11-25). This run reports results but does
-  not block merges.
+  for 2026-07-28, 30 and 18 for 2025-11-25), and a new failure blocks merges.
 - CI compiles the documentation examples and builds an installed-package
   consumer.
 - Releases are project-stable `0.x` versions. The tier rules ask for `1.0.0` or
@@ -62,7 +61,7 @@ Each item is Planned, In progress or Done.
 | Run the pending and back-compat scenarios in CI | Done |
 | Make the conformance and repository guard checks block merges | Done |
 | Install the 2026-07-28 runner from a lockfile and run the 2025-11-25 and 2026-07-28 requirement sets | Done |
-| Make the 2026-07-28 run block merges once it has stayed green on main | Planned |
+| Make the 2026-07-28 run block merges once it has stayed green on main | Done |
 
 ### Deprecated features
 
