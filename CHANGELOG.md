@@ -41,6 +41,12 @@ Versioning; a `0.x` version is a stable release unless its version has an
   `HttpServerTransport` fail on a port that another socket is using, instead of
   sharing it.
 
+### Fixed
+
+- An encrypted TLS key or certificate without `key_password`, or an encrypted
+  `private_key_jwt` key, is refused instead of OpenSSL asking for its passphrase
+  on the terminal or on standard input.
+
 ## [0.5.0] - 2026-12-14
 
 ### Highlights

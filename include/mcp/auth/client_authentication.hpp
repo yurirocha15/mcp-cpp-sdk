@@ -20,7 +20,7 @@ namespace mcp::auth {
 
 /// A private key and the JWT assertion settings built on it.
 struct PrivateKeyJwtConfig {
-    /// The private key as PEM: an RSA key (RS256, PS256) or an EC key on P-256 (ES256).
+    /// The unencrypted private key as PEM: an RSA key (RS256, PS256) or an EC key on P-256 (ES256).
     std::string private_key_pem;
     /// Put in the JWT header as `kid`, so the authorization server finds the matching public key.
     std::optional<std::string> key_id;

@@ -51,7 +51,7 @@ Each item is Planned, In progress or Done.
 | Less memory for each idle 2025-11-25 session | Done |
 | Change a running server's tools, prompts and resources as one update, removals included, so that no list shows half of it | Planned |
 | An event loop per I/O thread in `run_http()`, so that the handlers of one request stay on one thread | Planned |
-| Refuse an encrypted key without `key_password` with `TlsConfigError`, instead of OpenSSL asking for its passphrase on the terminal | Planned |
+| Refuse an encrypted key without `key_password` with `TlsConfigError`, instead of OpenSSL asking for its passphrase on the terminal | Done |
 
 ### Conformance
 

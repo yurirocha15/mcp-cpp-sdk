@@ -38,6 +38,10 @@
 #include <utility>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
 namespace transport_tls_client_test {
 
 namespace {
@@ -727,6 +731,53 @@ TEST(TlsClientRootsDeathTest, TheEnvironmentNamesTheSystemAuthorities) {
             exit_reporting(failure);
         },
         ::testing::ExitedWithCode(0), "");
+}
+
+// The child holds a passphrase on standard input, which a load that asked for one would read.
+TEST(TlsClientRootsDeathTest, AnEncryptedCertificateIsNotLoaded) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Leaving the terminal needs a POSIX session";
+#else
+    use_threadsafe_death_tests();
+    const auto encrypted = [](const Issued& issued) {
+        return mcp_test::tls::cert_to_pem(issued.cert.get(), "secret");
+    };
+    mcp::TlsServerOptions server;
+    server.certificate_chain_pem = encrypted(certs().server);
+    server.private_key_pem = certs().server.key_pem;
+    mcp::TlsClientOptions authority;
+    authority.ca_pem = {encrypted(certs().ca)};
+    auto client = trusting(certs().ca);
+    client.client_certificate_file = write_temp("encrypted-client.pem", encrypted(certs().client));
+    client.client_key_file = write_temp("encrypted-client-key.pem", certs().client.key_pem);
+    const auto roots = write_temp("encrypted-roots.pem", encrypted(certs().ca));
+
+    const auto load_without_terminal = [&] {
+        mcp_test::tls::leave_terminal_with_input("secret\n");
+        set_variable(X509_get_default_cert_file_env(), roots.string().c_str());
+        set_variable(X509_get_default_cert_dir_env(), "");
+        std::string failure;
+        const auto expect_refused = [&failure](const char* name, const std::function<void()>& create) {
+            try {
+                create();
+            } catch (const mcp::TlsConfigError&) {
+                return;
+            }
+            failure += std::string(name) + " loaded. ";
+        };
+        expect_refused("certificate_chain_pem", [&] { (void)mcp::TlsServerContext::create(server); });
+        expect_refused("ca_pem", [&] { (void)mcp::TlsClientContext::create(authority); });
+        expect_refused("client_certificate_file", [&] { (void)mcp::TlsClientContext::create(client); });
+        // SSL_CERT_FILE then names no readable authority, which create() accepts.
+        (void)mcp::TlsClientContext::create(mcp::TlsClientOptions{});
+        std::array<char, 8> left{};
+        if (::read(STDIN_FILENO, left.data(), left.size()) != 7) {
+            failure += "Standard input was read.";
+        }
+        exit_reporting(failure);
+    };
+    EXPECT_EXIT(load_without_terminal(), ::testing::ExitedWithCode(0), "");
+#endif
 }
 
 // A host name written with a trailing dot is the same name; the certificate is checked, and the
