@@ -58,33 +58,30 @@ cd benchmark
 ./run.sh ours-comparable-stateful ours-sync-stateful
 ```
 
-The publishable C++ comparison uses the production defaults: three measured
-runs per SDK, 50 virtual users, and five minutes of constant load per measured
-run. Environment variables exposed by `run.sh` may shorten a local smoke test,
-but results from a shortened profile must not be published as benchmark data.
-Only one `run.sh` invocation may use the host at a time. An exclusive lock in
-`/tmp` rejects overlapping runs across worktrees before they can share the
-fixed containers or ports.
+The default C++ comparison measures each SDK in three runs, each with 50 virtual
+users and five minutes of constant load. Environment variables that `run.sh`
+reads can shorten a local smoke test, whose results do not compare with
+[RESULTS.md](RESULTS.md). Only one `run.sh` may use the host at a time: an
+exclusive lock in `/tmp` rejects a second one, from any checkout, before the two
+can share the fixed containers or ports.
 
 The result-directory suffix and `run_manifest.json` identify the effective
 profile:
 
-| Invocation | Result profile | Publication status |
+| Invocation | Result profile | What the results are good for |
 |---|---|---|
-| `./run.sh cpp-sdks` with exact defaults | `production` | Publishable candidate after every gate passes |
-| `./run.sh baseline` with exact defaults | `baseline-diagnostic` | Diagnostic only; never an equal-work ranking |
-| `./run.sh full` with exact defaults | `production-full` | Publishable candidate after every gate passes; the pause per iteration caps the offered load at 4,000 operations per second |
-| `BENCHMARK_LOAD_MODEL=capacity ./run.sh full` with exact defaults | `capacity-full` | Publishable candidate after every gate passes; the target's CPU limit sets each cell's throughput |
-| Any parameter override or other server selection | `smoke` | Harness validation only |
-| `BENCHMARK_LOAD_MODEL=capacity` with any parameter override or other server selection | `capacity-smoke` | Harness validation only |
+| `./run.sh cpp-sdks` with exact defaults | `production` | Comparing the C++ SDKs, once every gate passes |
+| `./run.sh baseline` with exact defaults | `baseline-diagnostic` | Diagnosis only; the servers do not do equal work |
+| `./run.sh full` with exact defaults | `production-full` | Comparing all servers, once every gate passes; the pause per iteration caps the offered load at 4,000 operations per second |
+| `BENCHMARK_LOAD_MODEL=capacity ./run.sh full` with exact defaults | `capacity-full` | Comparing all servers, once every gate passes; the target's CPU limit sets each cell's throughput |
+| Any parameter override or other server selection | `smoke` | Checking that the harness works |
+| `BENCHMARK_LOAD_MODEL=capacity` with any parameter override or other server selection | `capacity-smoke` | Checking that the harness works |
 
-`publishable_candidate` remains false while a run is in progress and after any
-failure. It becomes true only when a run of the `production`, `production-full`
-or `capacity-full` profile reaches `status: "complete"`; consumers must require
-both fields and check `failed_cells`, since a capacity run whose only failures
-are cell failures still ends `complete` with exit 0. Generated result
-directories are ignored by default so retaining or publishing an audited bundle
-requires an explicit action.
+In `run_manifest.json`, `publishable_candidate` becomes true when a run of the
+`production`, `production-full` or `capacity-full` profile reaches
+`status: "complete"`. A script that reads a result must check both fields and
+`failed_cells`, since a capacity run whose only failures are cell failures still
+ends `complete` with exit 0. Git ignores the result directories.
 
 ## Comparable C++ scope
 
@@ -389,8 +386,7 @@ keeps 2 CPUs and 2 GiB. The model is fixed per run: `BENCHMARK_THINK_TIME` and t
 limits above are not read from the environment by `run.sh`. A capacity run is
 labeled `capacity-full` when it selects `full` with the production round and
 duration settings and `capacity-smoke` otherwise; it is never labeled `production`
-or `production-full`. A complete `capacity-full` run is a publishable candidate and
-`capacity-smoke` is harness validation only. Beside the server's two CPUs and
+or `production-full`. Beside the server's two CPUs and
 their idle hardware threads, the preflight requires as many CPUs as the shared
 containers' limits add up to: 7 for the paced model and 17 for the capacity
 model.
@@ -420,7 +416,7 @@ frozen so the aggregate stays monotonic and the retirement is recorded in the
 collector audit. Interfaces created after the baseline are not adopted, and a
 counter reset on an interface that remains present still invalidates collection.
 
-## Corrected run procedure
+## Run procedure
 
 The C++ SDK comparison follows this sequence:
 
